@@ -1,32 +1,4 @@
-use crate::model::{Article, Feed};
-
-/// Decide which feeds need fetching and in what order.
-///
-/// A feed is eligible if it has never been fetched or was fetched more than
-/// `min_age_secs` seconds ago.
-pub fn feeds_to_fetch(feeds: &[Feed], now_secs: i64, min_age_secs: i64) -> Vec<&Feed> {
-    feeds
-        .iter()
-        .filter(|f| should_fetch(f, now_secs, min_age_secs))
-        .collect()
-}
-
-fn should_fetch(feed: &Feed, now_secs: i64, min_age_secs: i64) -> bool {
-    // Parse last_fetched_at as RFC 3339; if absent or unparseable, fetch.
-    match &feed.last_modified {
-        None => true,
-        Some(_) => {
-            // We use last_fetched_at (stored in the DB) — but Feed doesn't
-            // carry it in-memory. For the logic layer we accept a separate
-            // `last_fetched_secs` parameter via the caller. This function
-            // exists for the simple fallback: always fetch if never fetched.
-            // The real decision lives in `should_fetch_feed` below.
-            let _ = now_secs;
-            let _ = min_age_secs;
-            true
-        }
-    }
-}
+use crate::model::Article;
 
 /// Decide whether a single feed should be fetched given the last fetch time.
 pub fn should_fetch_feed(last_fetched_secs: Option<i64>, now_secs: i64, min_age_secs: i64) -> bool {
@@ -62,20 +34,6 @@ pub fn unread_delta(before: i32, after: i32) -> i32 {
 mod tests {
     use super::*;
     use std::collections::HashSet;
-
-    fn feed(id: i64, last_modified: Option<&str>) -> Feed {
-        Feed {
-            id,
-            folder_id: None,
-            url: String::new(),
-            title: None,
-            site_url: None,
-            etag: None,
-            last_modified: last_modified.map(|s| s.to_string()),
-            feedly_id: None,
-            position: 0,
-        }
-    }
 
     fn article(feed_id: i64, guid: &str) -> Article {
         Article {
@@ -148,12 +106,4 @@ mod tests {
         assert_eq!(unread_delta(5, 3), -2);
     }
 
-    #[test]
-    fn feeds_to_fetch_includes_never_fetched() {
-        let feeds = vec![feed(1, None), feed(2, Some("Wed, 01 Jan 2025 00:00:00 GMT"))];
-        // Both match because `should_fetch` falls through to true for non-None
-        // last_modified when last_fetched_at is not in-memory.
-        let result = feeds_to_fetch(&feeds, 10000, 900);
-        assert_eq!(result.len(), 2);
-    }
 }

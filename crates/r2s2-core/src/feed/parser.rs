@@ -3,18 +3,32 @@ use feed_rs::parser as feed_parser;
 use crate::feed::html::html_to_display_text;
 use crate::model::Article;
 
-/// Parse raw feed bytes (RSS or Atom) into a list of articles.
+/// Feed-level metadata extracted alongside articles.
+pub struct ParsedFeed {
+    pub articles: Vec<Article>,
+    /// Title sourced from the feed's channel/feed element (not an article title).
+    pub title: Option<String>,
+    /// Primary link for the feed's website.
+    pub site_url: Option<String>,
+}
+
+/// Parse raw feed bytes (RSS or Atom).
 ///
-/// `feed_id` is assigned to every article. `id` is set to 0 — the DB assigns
-/// the real row ID on upsert.
-pub fn parse_feed(bytes: &[u8], feed_id: i64) -> anyhow::Result<Vec<Article>> {
+/// `feed_id` is stamped onto every article. `Article::id` is set to 0 — the DB
+/// assigns the real row ID on upsert.
+pub fn parse_feed(bytes: &[u8], feed_id: i64) -> anyhow::Result<ParsedFeed> {
     let feed = feed_parser::parse(bytes)?;
+
+    let title = feed.title.map(|t| t.content).filter(|s| !s.is_empty());
+    let site_url = feed.links.into_iter().next().map(|l| l.href);
+
     let articles = feed
         .entries
         .into_iter()
         .map(|entry| entry_to_article(entry, feed_id))
         .collect();
-    Ok(articles)
+
+    Ok(ParsedFeed { articles, title, site_url })
 }
 
 fn entry_to_article(entry: feed_rs::model::Entry, feed_id: i64) -> Article {
@@ -25,11 +39,7 @@ fn entry_to_article(entry: feed_rs::model::Entry, feed_id: i64) -> Article {
         .map(|t| t.content)
         .filter(|s| !s.is_empty());
 
-    let link = entry
-        .links
-        .into_iter()
-        .next()
-        .map(|l| l.href);
+    let link = entry.links.into_iter().next().map(|l| l.href);
 
     // Prefer content over summary; convert HTML to plain text.
     let body = entry
@@ -45,7 +55,7 @@ fn entry_to_article(entry: feed_rs::model::Entry, feed_id: i64) -> Article {
         .map(|dt| dt.with_timezone(&chrono::Utc));
 
     Article {
-        id: 0,
+        id: 0, // DB assigns the real ID on upsert
         feed_id,
         guid,
         title,
@@ -96,35 +106,42 @@ mod tests {
 
     #[test]
     fn parses_rss_items() {
-        let articles = parse_feed(RSS_FIXTURE, 1).unwrap();
-        assert_eq!(articles.len(), 2);
-        assert_eq!(articles[0].title.as_deref(), Some("Article One"));
-        assert_eq!(articles[0].link.as_deref(), Some("https://example.com/1"));
-        assert!(articles[0].body.as_ref().unwrap().contains("Body of article one"));
-        assert_eq!(articles[0].feed_id, 1);
-        assert!(!articles[0].is_read);
+        let parsed = parse_feed(RSS_FIXTURE, 1).unwrap();
+        assert_eq!(parsed.articles.len(), 2);
+        assert_eq!(parsed.articles[0].title.as_deref(), Some("Article One"));
+        assert_eq!(parsed.articles[0].link.as_deref(), Some("https://example.com/1"));
+        assert!(parsed.articles[0].body.as_ref().unwrap().contains("Body of article one"));
+        assert_eq!(parsed.articles[0].feed_id, 1);
+        assert!(!parsed.articles[0].is_read);
+    }
+
+    #[test]
+    fn extracts_feed_title_and_site_url() {
+        let parsed = parse_feed(RSS_FIXTURE, 1).unwrap();
+        assert_eq!(parsed.title.as_deref(), Some("Test Feed"));
+        assert!(parsed.site_url.as_deref().unwrap_or("").starts_with("https://example.com"));
     }
 
     #[test]
     fn parses_atom_entries() {
-        let articles = parse_feed(ATOM_FIXTURE, 2).unwrap();
-        assert_eq!(articles.len(), 1);
-        assert_eq!(articles[0].title.as_deref(), Some("Atom Article"));
-        assert!(articles[0].body.as_ref().unwrap().contains("Atom body"));
-        assert_eq!(articles[0].feed_id, 2);
+        let parsed = parse_feed(ATOM_FIXTURE, 2).unwrap();
+        assert_eq!(parsed.articles.len(), 1);
+        assert_eq!(parsed.articles[0].title.as_deref(), Some("Atom Article"));
+        assert!(parsed.articles[0].body.as_ref().unwrap().contains("Atom body"));
+        assert_eq!(parsed.articles[0].feed_id, 2);
+        assert_eq!(parsed.title.as_deref(), Some("Atom Feed"));
     }
 
     #[test]
     fn article_ids_are_zero_before_db_insert() {
-        let articles = parse_feed(RSS_FIXTURE, 1).unwrap();
-        assert!(articles.iter().all(|a| a.id == 0));
+        let parsed = parse_feed(RSS_FIXTURE, 1).unwrap();
+        assert!(parsed.articles.iter().all(|a| a.id == 0));
     }
 
     #[test]
     fn article_with_no_body_has_none() {
-        let articles = parse_feed(RSS_FIXTURE, 1).unwrap();
-        // "Article Two" has no description
-        let two = articles.iter().find(|a| a.guid.contains("/2")).unwrap();
+        let parsed = parse_feed(RSS_FIXTURE, 1).unwrap();
+        let two = parsed.articles.iter().find(|a| a.guid.contains("/2")).unwrap();
         assert!(two.body.is_none());
     }
 

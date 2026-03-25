@@ -17,6 +17,18 @@ pub trait ArticleStore {
 
 // ── Feed store ────────────────────────────────────────────────────────────────
 
+/// Owned update payload for `FeedStore::update_feed_meta`.
+///
+/// All fields are optional; `None` means "leave the existing value unchanged".
+#[derive(Debug, Default)]
+pub struct FeedMetaUpdate {
+    pub title: Option<String>,
+    pub site_url: Option<String>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub last_fetched_at: Option<String>,
+}
+
 pub trait FeedStore {
     fn get_folders(&self) -> anyhow::Result<Vec<Folder>>;
     fn get_feeds(&self) -> anyhow::Result<Vec<Feed>>;
@@ -24,15 +36,7 @@ pub trait FeedStore {
     fn delete_folder(&self, folder_id: i64) -> anyhow::Result<()>;
     fn insert_feed(&self, url: &str, folder_id: Option<i64>) -> anyhow::Result<i64>;
     fn delete_feed(&self, feed_id: i64) -> anyhow::Result<()>;
-    fn update_feed_meta(
-        &self,
-        feed_id: i64,
-        title: Option<&str>,
-        site_url: Option<&str>,
-        etag: Option<&str>,
-        last_modified: Option<&str>,
-        last_fetched_at: Option<&str>,
-    ) -> anyhow::Result<()>;
+    fn update_feed_meta(&self, feed_id: i64, update: FeedMetaUpdate) -> anyhow::Result<()>;
     fn get_folder_expanded(&self, folder_id: i64) -> anyhow::Result<bool>;
     fn set_folder_expanded(&self, folder_id: i64, expanded: bool) -> anyhow::Result<()>;
 }
@@ -44,8 +48,8 @@ pub enum FetchResult {
     /// Server returned 304 Not Modified; no new content.
     NotModified,
     /// New content returned, along with updated caching headers.
-    Articles {
-        articles: Vec<Article>,
+    Feed {
+        parsed: crate::feed::parser::ParsedFeed,
         etag: Option<String>,
         last_modified: Option<String>,
     },
@@ -111,16 +115,8 @@ impl FeedStore for SqliteStore {
     fn delete_feed(&self, feed_id: i64) -> anyhow::Result<()> {
         self.delete_feed(feed_id)
     }
-    fn update_feed_meta(
-        &self,
-        feed_id: i64,
-        title: Option<&str>,
-        site_url: Option<&str>,
-        etag: Option<&str>,
-        last_modified: Option<&str>,
-        last_fetched_at: Option<&str>,
-    ) -> anyhow::Result<()> {
-        self.update_feed_meta(feed_id, title, site_url, etag, last_modified, last_fetched_at)
+    fn update_feed_meta(&self, feed_id: i64, update: FeedMetaUpdate) -> anyhow::Result<()> {
+        self.update_feed_meta(feed_id, update)
     }
     fn get_folder_expanded(&self, folder_id: i64) -> anyhow::Result<bool> {
         self.get_folder_expanded(folder_id)

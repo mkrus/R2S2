@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use reqwest::{Client, StatusCode};
 
@@ -17,6 +19,7 @@ impl HttpFetcher {
     pub fn new() -> anyhow::Result<Self> {
         let client = Client::builder()
             .user_agent(concat!("r2s2/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(30))
             .build()?;
         Ok(Self { client })
     }
@@ -68,12 +71,12 @@ impl FeedFetcher for HttpFetcher {
             .map(|s| s.to_string());
 
         let bytes = response.bytes().await?;
-        // feed_id is unknown here; caller replaces 0 with the real feed id
-        // after matching the URL to its DB row.
-        let articles = parse_feed(&bytes, 0)?;
+        // feed_id is unknown at this layer; the sync loop stamps the correct id
+        // onto each article after matching the URL to its DB row.
+        let parsed = parse_feed(&bytes, 0)?;
 
-        Ok(FetchResult::Articles {
-            articles,
+        Ok(FetchResult::Feed {
+            parsed,
             etag: new_etag,
             last_modified: new_last_modified,
         })

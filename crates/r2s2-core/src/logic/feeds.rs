@@ -2,12 +2,12 @@ use crate::model::{Feed, Folder, FolderState};
 use crate::store::FeedStore;
 
 /// Validate a URL string minimally (must have http/https scheme).
-pub fn validate_feed_url(url: &str) -> Result<String, String> {
+pub fn validate_feed_url(url: &str) -> anyhow::Result<String> {
     let trimmed = url.trim().to_string();
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         Ok(trimmed)
     } else {
-        Err(format!("URL must start with http:// or https://: {url}"))
+        anyhow::bail!("URL must start with http:// or https://: {url}")
     }
 }
 
@@ -18,7 +18,7 @@ pub fn add_feed(
     folder_id: Option<i64>,
     store: &dyn FeedStore,
 ) -> anyhow::Result<i64> {
-    let url = validate_feed_url(url).map_err(|e| anyhow::anyhow!(e))?;
+    let url = validate_feed_url(url)?;
     store.insert_feed(&url, folder_id)
 }
 
@@ -88,7 +88,8 @@ mod tests {
 
     #[test]
     fn validate_rejects_bare_domain() {
-        assert!(validate_feed_url("example.com/rss").is_err());
+        let err = validate_feed_url("example.com/rss").unwrap_err();
+        assert!(err.to_string().contains("http"));
     }
 
     #[test]
@@ -123,7 +124,7 @@ mod tests {
         fn delete_feed(&self, _: i64) -> anyhow::Result<()> {
             Ok(())
         }
-        fn update_feed_meta(&self, _: i64, _: Option<&str>, _: Option<&str>, _: Option<&str>, _: Option<&str>, _: Option<&str>) -> anyhow::Result<()> {
+        fn update_feed_meta(&self, _: i64, _: crate::store::FeedMetaUpdate) -> anyhow::Result<()> {
             Ok(())
         }
         fn get_folder_expanded(&self, _: i64) -> anyhow::Result<bool> {

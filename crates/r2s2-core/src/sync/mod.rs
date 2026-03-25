@@ -7,7 +7,7 @@ use tokio::sync::mpsc as tmpsc;
 
 use crate::db::SqliteStore;
 use crate::model::Article;
-use crate::store::{FeedFetcher, FetchResult};
+use crate::store::{FeedFetcher, FeedMetaUpdate, FetchResult};
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
@@ -94,10 +94,15 @@ async fn run_sync(
                         refresh_feed(id, &store, &*fetcher, &tx_ui).await;
                     }
                     Some(SyncCommand::AddFeed(url)) => {
-                        if let Ok(feeds) = store.get_feeds() {
-                            if let Some(feed) = feeds.into_iter().find(|f| f.url == url) {
-                                refresh_feed(feed.id, &store, &*fetcher, &tx_ui).await;
+                        match store.get_feeds() {
+                            Ok(feeds) => {
+                                if let Some(feed) = feeds.into_iter().find(|f| f.url == url) {
+                                    refresh_feed(feed.id, &store, &*fetcher, &tx_ui).await;
+                                } else {
+                                    log::warn!("sync: AddFeed: no feed found with url {url}");
+                                }
                             }
+                            Err(e) => log::error!("sync: AddFeed: get_feeds failed: {e}"),
                         }
                     }
                     None => {
@@ -133,17 +138,16 @@ async fn refresh_feed(
     fetcher: &dyn FeedFetcher,
     tx_ui: &mpsc::Sender<UiUpdate>,
 ) {
-    let feeds = match store.get_feeds() {
-        Ok(f) => f,
+    let feed = match store.get_feeds() {
+        Ok(feeds) => match feeds.into_iter().find(|f| f.id == feed_id) {
+            Some(f) => f,
+            None => {
+                log::warn!("sync: feed {feed_id} not found");
+                return;
+            }
+        },
         Err(e) => {
-            log::error!("sync: get_feeds for refresh failed: {e}");
-            return;
-        }
-    };
-    let feed = match feeds.into_iter().find(|f| f.id == feed_id) {
-        Some(f) => f,
-        None => {
-            log::warn!("sync: feed {feed_id} not found");
+            log::error!("sync: get_feeds for refresh of {feed_id}: {e}");
             return;
         }
     };
@@ -158,52 +162,68 @@ async fn refresh_feed(
         Ok(FetchResult::NotModified) => {
             log::debug!("sync: feed {feed_id} not modified");
         }
-        Ok(FetchResult::Articles { mut articles, etag, last_modified }) => {
+        Ok(FetchResult::Feed { mut parsed, etag, last_modified }) => {
             let now = Utc::now().to_rfc3339();
 
             // Stamp articles with the correct feed_id (fetcher sets it to 0).
-            for a in &mut articles {
+            for a in &mut parsed.articles {
                 a.feed_id = feed_id;
             }
 
-            // Extract title/site_url from first article's feed metadata.
-            // feed-rs surfaces feed-level metadata via the feed struct, but we
-            // only have articles here. Title update is done via update_feed_meta.
-            let _ = store.update_feed_meta(
-                feed_id,
-                None, // title updated separately if changed
-                None,
-                etag.as_deref(),
-                last_modified.as_deref(),
-                Some(&now),
-            );
+            let meta_update = FeedMetaUpdate {
+                title: parsed.title.clone(),
+                site_url: parsed.site_url.clone(),
+                etag,
+                last_modified,
+                last_fetched_at: Some(now),
+            };
 
-            if !articles.is_empty() {
-                if let Err(e) = store.upsert_articles(&articles) {
-                    log::error!("sync: upsert_articles for feed {feed_id}: {e}");
-                    let _ = tx_ui.send(UiUpdate::SyncError {
-                        feed_id,
-                        message: e.to_string(),
-                    });
-                    return;
-                }
-
-                let _ = tx_ui.send(UiUpdate::ArticlesAdded {
-                    feed_id,
-                    articles,
-                });
+            if let Err(e) = store.update_feed_meta(feed_id, meta_update) {
+                log::warn!("sync: update_feed_meta for feed {feed_id}: {e}");
             }
 
-            if let Ok(unread) = store.unread_count_for_feed(feed_id) {
-                let _ = tx_ui.send(UiUpdate::UnreadCountChanged { feed_id, unread });
+            // Notify UI if feed title/site_url was set for the first time.
+            if let Some(title) = parsed.title {
+                send_or_log(
+                    tx_ui,
+                    UiUpdate::FeedMetaUpdated {
+                        feed_id,
+                        title,
+                        site_url: parsed.site_url,
+                    },
+                );
+            }
+
+            if !parsed.articles.is_empty() {
+                if let Err(e) = store.upsert_articles(&parsed.articles) {
+                    log::error!("sync: upsert_articles for feed {feed_id}: {e}");
+                    send_or_log(
+                        tx_ui,
+                        UiUpdate::SyncError { feed_id, message: e.to_string() },
+                    );
+                    return;
+                }
+                send_or_log(
+                    tx_ui,
+                    UiUpdate::ArticlesAdded { feed_id, articles: parsed.articles },
+                );
+            }
+
+            match store.unread_count_for_feed(feed_id) {
+                Ok(unread) => send_or_log(tx_ui, UiUpdate::UnreadCountChanged { feed_id, unread }),
+                Err(e) => log::warn!("sync: unread_count_for_feed {feed_id}: {e}"),
             }
         }
         Err(e) => {
             log::warn!("sync: fetch failed for feed {feed_id}: {e}");
-            let _ = tx_ui.send(UiUpdate::SyncError {
-                feed_id,
-                message: e.to_string(),
-            });
+            send_or_log(tx_ui, UiUpdate::SyncError { feed_id, message: e.to_string() });
         }
+    }
+}
+
+/// Send a UI update, logging if the receiver has been dropped.
+fn send_or_log(tx: &mpsc::Sender<UiUpdate>, update: UiUpdate) {
+    if let Err(_e) = tx.send(update) {
+        log::debug!("sync: UI update channel closed");
     }
 }

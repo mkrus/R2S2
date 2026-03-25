@@ -8,6 +8,7 @@ use anyhow::Context;
 use rusqlite::Connection;
 
 use crate::model::{Article, Feed, Folder};
+use crate::store::FeedMetaUpdate;
 
 /// Wraps a SQLite connection and exposes all persistence operations.
 pub struct SqliteStore {
@@ -55,24 +56,8 @@ impl SqliteStore {
         queries::delete_feed(&self.conn, feed_id)
     }
 
-    pub fn update_feed_meta(
-        &self,
-        feed_id: i64,
-        title: Option<&str>,
-        site_url: Option<&str>,
-        etag: Option<&str>,
-        last_modified: Option<&str>,
-        last_fetched_at: Option<&str>,
-    ) -> anyhow::Result<()> {
-        queries::update_feed_meta(
-            &self.conn,
-            feed_id,
-            title,
-            site_url,
-            etag,
-            last_modified,
-            last_fetched_at,
-        )
+    pub fn update_feed_meta(&self, feed_id: i64, update: FeedMetaUpdate) -> anyhow::Result<()> {
+        queries::update_feed_meta(&self.conn, feed_id, &update)
     }
 
     // ── Articles ──────────────────────────────────────────────────────────────

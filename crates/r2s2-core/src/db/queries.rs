@@ -2,6 +2,7 @@ use anyhow::Context;
 use rusqlite::{params, Connection};
 
 use crate::model::{Article, Feed, Folder};
+use crate::store::FeedMetaUpdate;
 
 // ── Folders ──────────────────────────────────────────────────────────────────
 
@@ -82,11 +83,7 @@ pub fn delete_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<()> {
 pub fn update_feed_meta(
     conn: &Connection,
     feed_id: i64,
-    title: Option<&str>,
-    site_url: Option<&str>,
-    etag: Option<&str>,
-    last_modified: Option<&str>,
-    last_fetched_at: Option<&str>,
+    u: &FeedMetaUpdate,
 ) -> anyhow::Result<()> {
     conn.execute(
         "UPDATE feeds
@@ -96,7 +93,7 @@ pub fn update_feed_meta(
              last_modified = ?5,
              last_fetched_at = ?6
          WHERE id = ?1",
-        params![feed_id, title, site_url, etag, last_modified, last_fetched_at],
+        params![feed_id, u.title, u.site_url, u.etag, u.last_modified, u.last_fetched_at],
     )
     .context("update_feed_meta")?;
     Ok(())
