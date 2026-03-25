@@ -1,5 +1,83 @@
-export component MainWindow inherits Window {
+import { FeedListItem, ArticleItem } from "types.slint";
+import { FeedList } from "feed_list.slint";
+import { ArticleList } from "article_list.slint";
+import { ArticleView } from "article_view.slint";
+import { Splitter } from "splitter.slint";
+
+export component AppWindow inherits Window {
     title: "R2S2";
-    preferred-width: 1200px;
-    preferred-height: 800px;
+    min-width: 600px;
+    min-height: 400px;
+    preferred-width: 1100px;
+    preferred-height: 700px;
+
+    // ── Panel widths (persisted in ui_state) ─────────────────────────────────
+    in-out property <length> sidebar-width: 220px;
+    in-out property <length> article-list-width: 320px;
+
+    // ── Feed / folder sidebar ─────────────────────────────────────────────────
+    in property <[FeedListItem]> feed-items;
+    in property <int> selected-feed-id: -1;
+    in property <int> selected-folder-id: -1;
+
+    callback feed-selected(int);
+    callback folder-selected(int);
+    callback folder-toggled(int);
+    callback add-feed(string);
+
+    // ── Article list ──────────────────────────────────────────────────────────
+    in property <[ArticleItem]> article-items;
+    in property <int> selected-article-id: -1;
+
+    callback article-selected(int);
+
+    // ── Article view ──────────────────────────────────────────────────────────
+    in property <string> article-title: "";
+    in property <string> article-body: "";
+    in property <string> article-published-at: "";
+    in property <bool> article-has-content: false;
+
+    callback open-in-browser();
+
+    // ── Layout ────────────────────────────────────────────────────────────────
+    HorizontalLayout {
+        spacing: 0;
+
+        FeedList {
+            width: sidebar-width;
+            items: feed-items;
+            selected-feed-id: selected-feed-id;
+            selected-folder-id: selected-folder-id;
+            feed-selected(id) => { root.feed-selected(id); }
+            folder-selected(id) => { root.folder-selected(id); }
+            folder-toggled(id) => { root.folder-toggled(id); }
+            add-feed(url) => { root.add-feed(url); }
+        }
+
+        Splitter {
+            panel-width: sidebar-width;
+            resized(w) => { sidebar-width = w; }
+        }
+
+        ArticleList {
+            width: article-list-width;
+            items: article-items;
+            selected-article-id: selected-article-id;
+            article-selected(id) => { root.article-selected(id); }
+        }
+
+        Splitter {
+            panel-width: article-list-width;
+            resized(w) => { article-list-width = w; }
+        }
+
+        ArticleView {
+            horizontal-stretch: 1;
+            title: article-title;
+            body: article-body;
+            published-at: article-published-at;
+            has-article: article-has-content;
+            open-in-browser() => { root.open-in-browser(); }
+        }
+    }
 }

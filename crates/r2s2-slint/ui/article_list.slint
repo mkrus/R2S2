@@ -1,0 +1,51 @@
+import { ArticleItem } from "types.slint";
+import { ListView } from "std-widgets.slint";
+
+export component ArticleList {
+    in property <[ArticleItem]> items;
+    in property <int> selected-article-id: -1;
+
+    callback article-selected(int);
+
+    ListView {
+        for item in root.items : Rectangle {
+            height: 56px;
+            background: item.id == root.selected-article-id ? #3584e4 : transparent;
+
+            TouchArea {
+                clicked => { root.article-selected(item.id); }
+
+                VerticalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 3px;
+
+                    Text {
+                        text: item.title;
+                        font-size: 13px;
+                        font-weight: item.is-read ? 400 : 700;
+                        overflow: elide;
+                        color: item.id == root.selected-article-id
+                            ? #ffffff
+                            : (item.is-read ? #888888 : #222222);
+                    }
+
+                    Text {
+                        text: item.published-at;
+                        font-size: 11px;
+                        color: item.id == root.selected-article-id ? #ffffffaa : #aaaaaa;
+                    }
+                }
+            }
+
+            // Bottom border
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: #e0e0e0;
+            }
+        }
+    }
+}

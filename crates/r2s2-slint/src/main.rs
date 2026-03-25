@@ -2,7 +2,7 @@ slint::include_modules!();
 
 fn main() -> anyhow::Result<()> {
     env_logger::init();
-    let window = MainWindow::new()?;
+    let window = AppWindow::new()?;
     window.run()?;
     Ok(())
 }
