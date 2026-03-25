@@ -4,8 +4,8 @@ use rusqlite::Connection;
 const CURRENT_VERSION: u32 = 1;
 
 pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
-    conn.execute_batch("PRAGMA foreign_keys = ON;")
-        .context("enable foreign keys")?;
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys = ON;")
+        .context("enable WAL and foreign keys")?;
 
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
