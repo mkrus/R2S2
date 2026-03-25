@@ -1,0 +1,131 @@
+use async_trait::async_trait;
+
+use crate::model::{Article, Feed, Folder};
+
+// ── Article store ─────────────────────────────────────────────────────────────
+
+pub trait ArticleStore {
+    fn get_articles_for_feed(&self, feed_id: i64) -> anyhow::Result<Vec<Article>>;
+    fn get_articles_for_folder(&self, folder_id: i64) -> anyhow::Result<Vec<Article>>;
+    fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>>;
+    fn unread_count_for_feed(&self, feed_id: i64) -> anyhow::Result<i32>;
+    fn mark_read(&self, article_id: i64) -> anyhow::Result<()>;
+    fn mark_all_read_feed(&self, feed_id: i64) -> anyhow::Result<()>;
+    fn mark_all_read_folder(&self, folder_id: i64) -> anyhow::Result<()>;
+    fn upsert_articles(&self, articles: &[Article]) -> anyhow::Result<()>;
+}
+
+// ── Feed store ────────────────────────────────────────────────────────────────
+
+pub trait FeedStore {
+    fn get_folders(&self) -> anyhow::Result<Vec<Folder>>;
+    fn get_feeds(&self) -> anyhow::Result<Vec<Feed>>;
+    fn insert_folder(&self, name: &str) -> anyhow::Result<i64>;
+    fn delete_folder(&self, folder_id: i64) -> anyhow::Result<()>;
+    fn insert_feed(&self, url: &str, folder_id: Option<i64>) -> anyhow::Result<i64>;
+    fn delete_feed(&self, feed_id: i64) -> anyhow::Result<()>;
+    fn update_feed_meta(
+        &self,
+        feed_id: i64,
+        title: Option<&str>,
+        site_url: Option<&str>,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+        last_fetched_at: Option<&str>,
+    ) -> anyhow::Result<()>;
+    fn get_folder_expanded(&self, folder_id: i64) -> anyhow::Result<bool>;
+    fn set_folder_expanded(&self, folder_id: i64, expanded: bool) -> anyhow::Result<()>;
+}
+
+// ── Feed fetcher ──────────────────────────────────────────────────────────────
+
+/// Result of attempting to fetch a feed URL.
+pub enum FetchResult {
+    /// Server returned 304 Not Modified; no new content.
+    NotModified,
+    /// New content returned, along with updated caching headers.
+    Articles {
+        articles: Vec<Article>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+#[async_trait]
+pub trait FeedFetcher: Send + Sync {
+    async fn fetch(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> anyhow::Result<FetchResult>;
+}
+
+// ── SqliteStore impls ─────────────────────────────────────────────────────────
+
+use crate::db::SqliteStore;
+
+impl ArticleStore for SqliteStore {
+    fn get_articles_for_feed(&self, feed_id: i64) -> anyhow::Result<Vec<Article>> {
+        self.get_articles_for_feed(feed_id)
+    }
+    fn get_articles_for_folder(&self, folder_id: i64) -> anyhow::Result<Vec<Article>> {
+        self.get_articles_for_folder(folder_id)
+    }
+    fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>> {
+        self.first_unread_article(feed_id)
+    }
+    fn unread_count_for_feed(&self, feed_id: i64) -> anyhow::Result<i32> {
+        self.unread_count_for_feed(feed_id)
+    }
+    fn mark_read(&self, article_id: i64) -> anyhow::Result<()> {
+        self.mark_read(article_id)
+    }
+    fn mark_all_read_feed(&self, feed_id: i64) -> anyhow::Result<()> {
+        self.mark_all_read_feed(feed_id)
+    }
+    fn mark_all_read_folder(&self, folder_id: i64) -> anyhow::Result<()> {
+        self.mark_all_read_folder(folder_id)
+    }
+    fn upsert_articles(&self, articles: &[Article]) -> anyhow::Result<()> {
+        self.upsert_articles(articles)
+    }
+}
+
+impl FeedStore for SqliteStore {
+    fn get_folders(&self) -> anyhow::Result<Vec<Folder>> {
+        self.get_folders()
+    }
+    fn get_feeds(&self) -> anyhow::Result<Vec<Feed>> {
+        self.get_feeds()
+    }
+    fn insert_folder(&self, name: &str) -> anyhow::Result<i64> {
+        self.insert_folder(name)
+    }
+    fn delete_folder(&self, folder_id: i64) -> anyhow::Result<()> {
+        self.delete_folder(folder_id)
+    }
+    fn insert_feed(&self, url: &str, folder_id: Option<i64>) -> anyhow::Result<i64> {
+        self.insert_feed(url, folder_id)
+    }
+    fn delete_feed(&self, feed_id: i64) -> anyhow::Result<()> {
+        self.delete_feed(feed_id)
+    }
+    fn update_feed_meta(
+        &self,
+        feed_id: i64,
+        title: Option<&str>,
+        site_url: Option<&str>,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+        last_fetched_at: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.update_feed_meta(feed_id, title, site_url, etag, last_modified, last_fetched_at)
+    }
+    fn get_folder_expanded(&self, folder_id: i64) -> anyhow::Result<bool> {
+        self.get_folder_expanded(folder_id)
+    }
+    fn set_folder_expanded(&self, folder_id: i64, expanded: bool) -> anyhow::Result<()> {
+        self.set_folder_expanded(folder_id, expanded)
+    }
+}
