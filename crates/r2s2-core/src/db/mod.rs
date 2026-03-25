@@ -1,0 +1,131 @@
+pub mod queries;
+pub mod schema;
+pub mod session;
+
+use std::path::Path;
+
+use anyhow::Context;
+use rusqlite::Connection;
+
+use crate::model::{Article, Feed, Folder};
+
+/// Wraps a SQLite connection and exposes all persistence operations.
+pub struct SqliteStore {
+    conn: Connection,
+}
+
+impl SqliteStore {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let conn = Connection::open(path).context("open SQLite database")?;
+        schema::run_migrations(&conn)?;
+        Ok(Self { conn })
+    }
+
+    pub fn open_in_memory() -> anyhow::Result<Self> {
+        let conn = Connection::open_in_memory().context("open in-memory SQLite")?;
+        schema::run_migrations(&conn)?;
+        Ok(Self { conn })
+    }
+
+    // ── Folders ───────────────────────────────────────────────────────────────
+
+    pub fn get_folders(&self) -> anyhow::Result<Vec<Folder>> {
+        queries::get_folders(&self.conn)
+    }
+
+    pub fn insert_folder(&self, name: &str) -> anyhow::Result<i64> {
+        queries::insert_folder(&self.conn, name)
+    }
+
+    pub fn delete_folder(&self, folder_id: i64) -> anyhow::Result<()> {
+        queries::delete_folder(&self.conn, folder_id)
+    }
+
+    // ── Feeds ─────────────────────────────────────────────────────────────────
+
+    pub fn get_feeds(&self) -> anyhow::Result<Vec<Feed>> {
+        queries::get_feeds(&self.conn)
+    }
+
+    pub fn insert_feed(&self, url: &str, folder_id: Option<i64>) -> anyhow::Result<i64> {
+        queries::insert_feed(&self.conn, url, folder_id)
+    }
+
+    pub fn delete_feed(&self, feed_id: i64) -> anyhow::Result<()> {
+        queries::delete_feed(&self.conn, feed_id)
+    }
+
+    pub fn update_feed_meta(
+        &self,
+        feed_id: i64,
+        title: Option<&str>,
+        site_url: Option<&str>,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+        last_fetched_at: Option<&str>,
+    ) -> anyhow::Result<()> {
+        queries::update_feed_meta(
+            &self.conn,
+            feed_id,
+            title,
+            site_url,
+            etag,
+            last_modified,
+            last_fetched_at,
+        )
+    }
+
+    // ── Articles ──────────────────────────────────────────────────────────────
+
+    pub fn get_articles_for_feed(&self, feed_id: i64) -> anyhow::Result<Vec<Article>> {
+        queries::get_articles_for_feed(&self.conn, feed_id)
+    }
+
+    pub fn get_articles_for_folder(&self, folder_id: i64) -> anyhow::Result<Vec<Article>> {
+        queries::get_articles_for_folder(&self.conn, folder_id)
+    }
+
+    pub fn upsert_articles(&self, articles: &[Article]) -> anyhow::Result<()> {
+        queries::upsert_articles(&self.conn, articles)
+    }
+
+    pub fn mark_read(&self, article_id: i64) -> anyhow::Result<()> {
+        queries::mark_read(&self.conn, article_id)
+    }
+
+    pub fn mark_all_read_feed(&self, feed_id: i64) -> anyhow::Result<()> {
+        queries::mark_all_read_feed(&self.conn, feed_id)
+    }
+
+    pub fn mark_all_read_folder(&self, folder_id: i64) -> anyhow::Result<()> {
+        queries::mark_all_read_folder(&self.conn, folder_id)
+    }
+
+    pub fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>> {
+        queries::first_unread_article(&self.conn, feed_id)
+    }
+
+    pub fn unread_count_for_feed(&self, feed_id: i64) -> anyhow::Result<i32> {
+        queries::unread_count_for_feed(&self.conn, feed_id)
+    }
+
+    // ── Folder expand state ───────────────────────────────────────────────────
+
+    pub fn get_folder_expanded(&self, folder_id: i64) -> anyhow::Result<bool> {
+        queries::get_folder_expanded(&self.conn, folder_id)
+    }
+
+    pub fn set_folder_expanded(&self, folder_id: i64, expanded: bool) -> anyhow::Result<()> {
+        queries::set_folder_expanded(&self.conn, folder_id, expanded)
+    }
+
+    // ── Session state ─────────────────────────────────────────────────────────
+
+    pub fn session_save(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        session::save(&self.conn, key, value)
+    }
+
+    pub fn session_load(&self, key: &str) -> anyhow::Result<Option<String>> {
+        session::load(&self.conn, key)
+    }
+}
