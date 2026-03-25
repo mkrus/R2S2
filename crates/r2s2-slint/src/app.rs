@@ -1,0 +1,445 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use tokio::sync::mpsc as tmpsc;
+
+use r2s2_core::db::SqliteStore;
+use r2s2_core::feed::fetcher::HttpFetcher;
+use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_folder_states};
+use r2s2_core::model::{Article, FolderState, Selection};
+use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
+
+use crate::{AppWindow, ArticleItem, FeedListItem};
+
+// ── AppState ──────────────────────────────────────────────────────────────────
+
+struct AppState {
+    store: SqliteStore,
+    feed_model: Rc<VecModel<FeedListItem>>,
+    article_model: Rc<VecModel<ArticleItem>>,
+    tx_cmd: tmpsc::Sender<SyncCommand>,
+    folder_states: Vec<FolderState>,
+    current_articles: Vec<Article>,
+    current_article_link: Option<String>,
+    selected: Selection,
+}
+
+impl AppState {
+    /// Reload folders + feeds from DB and repopulate `feed_model`.
+    fn reload_sidebar(&mut self) {
+        let folders = match self.store.get_folders() {
+            Ok(f) => f,
+            Err(e) => { log::error!("reload_sidebar: get_folders: {e}"); return; }
+        };
+        let feeds = match self.store.get_feeds() {
+            Ok(f) => f,
+            Err(e) => { log::error!("reload_sidebar: get_feeds: {e}"); return; }
+        };
+        self.folder_states = match build_folder_states(folders, feeds, &self.store) {
+            Ok(s) => s,
+            Err(e) => { log::error!("reload_sidebar: build_folder_states: {e}"); return; }
+        };
+
+        let items = build_feed_items(&self.folder_states, &self.store);
+        self.feed_model.set_vec(items);
+    }
+
+    fn load_feed(&mut self, feed_id: i64) {
+        self.selected = Selection::Feed(feed_id);
+        self.current_articles = self.store.get_articles_for_feed(feed_id).unwrap_or_default();
+        let items: Vec<ArticleItem> = self.current_articles.iter().map(article_to_item).collect();
+        self.article_model.set_vec(items);
+    }
+
+    fn load_folder(&mut self, folder_id: i64) {
+        self.selected = Selection::Folder(folder_id);
+        self.current_articles =
+            self.store.get_articles_for_folder(folder_id).unwrap_or_default();
+        let items: Vec<ArticleItem> = self.current_articles.iter().map(article_to_item).collect();
+        self.article_model.set_vec(items);
+    }
+
+    fn mark_read_and_update(&mut self, article_id: i64) {
+        if let Err(e) = self.store.mark_read(article_id) {
+            log::warn!("mark_read: {e}");
+            return;
+        }
+
+        if let Some(a) = self.current_articles.iter_mut().find(|a| a.id == article_id) {
+            a.is_read = true;
+        }
+
+        for i in 0..self.article_model.row_count() {
+            if let Some(mut item) = self.article_model.row_data(i) {
+                if item.id == article_id as i32 {
+                    item.is_read = true;
+                    self.article_model.set_row_data(i, item);
+                    break;
+                }
+            }
+        }
+
+        let feed_id = self
+            .current_articles
+            .iter()
+            .find(|a| a.id == article_id)
+            .map(|a| a.feed_id);
+        if let Some(fid) = feed_id {
+            let unread = self.store.unread_count_for_feed(fid).unwrap_or(0);
+            update_feed_unread_in_model(&self.feed_model, fid, unread);
+        }
+    }
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// Build the flat sidebar item list from folder states (fills unread counts).
+fn build_feed_items(states: &[FolderState], store: &SqliteStore) -> Vec<FeedListItem> {
+    let mut items: Vec<FeedListItem> = Vec::new();
+    for state in states {
+        let mut folder_unread = 0i32;
+        let mut feed_rows: Vec<FeedListItem> = Vec::new();
+        for feed in &state.feeds {
+            let unread = store.unread_count_for_feed(feed.id).unwrap_or(0);
+            folder_unread += unread;
+            feed_rows.push(FeedListItem {
+                kind: 1,
+                id: feed.id as i32,
+                title: feed.title.clone().unwrap_or_else(|| feed.url.clone()).into(),
+                unread_count: unread,
+                is_expanded: false,
+                indent: 1,
+            });
+        }
+        items.push(FeedListItem {
+            kind: 0,
+            id: state.folder.id as i32,
+            title: state.folder.name.clone().into(),
+            unread_count: folder_unread,
+            is_expanded: state.expanded,
+            indent: 0,
+        });
+        if state.expanded {
+            items.extend(feed_rows);
+        }
+    }
+    items
+}
+
+pub fn article_to_item(article: &Article) -> ArticleItem {
+    ArticleItem {
+        id: article.id as i32,
+        feed_id: article.feed_id as i32,
+        title: article.title.clone().unwrap_or_default().into(),
+        published_at: article
+            .published_at
+            .map(|dt| dt.format("%b %d, %Y").to_string())
+            .unwrap_or_default()
+            .into(),
+        is_read: article.is_read,
+        is_starred: article.is_starred,
+    }
+}
+
+/// Update a single feed's unread count in the model and recompute the
+/// parent folder total.
+fn update_feed_unread_in_model(model: &VecModel<FeedListItem>, feed_id: i64, unread: i32) {
+    for i in 0..model.row_count() {
+        if let Some(mut item) = model.row_data(i) {
+            if item.kind == 1 && item.id == feed_id as i32 {
+                item.unread_count = unread;
+                model.set_row_data(i, item);
+                // Walk back to find parent folder header and recompute its total.
+                let mut j = i;
+                while j > 0 {
+                    j -= 1;
+                    if let Some(mut folder) = model.row_data(j) {
+                        if folder.kind == 0 {
+                            let mut total = 0i32;
+                            let mut k = j + 1;
+                            while k < model.row_count() {
+                                if let Some(row) = model.row_data(k) {
+                                    if row.kind == 0 { break; }
+                                    total += row.unread_count;
+                                }
+                                k += 1;
+                            }
+                            folder.unread_count = total;
+                            model.set_row_data(j, folder);
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+}
+
+// ── DB path ───────────────────────────────────────────────────────────────────
+
+pub fn db_path() -> PathBuf {
+    let base = if cfg!(target_os = "macos") {
+        std::env::var("HOME")
+            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+            .unwrap_or_else(|_| PathBuf::from("."))
+    } else {
+        std::env::var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|_| {
+                std::env::var("HOME")
+                    .map(|h| PathBuf::from(h).join(".local").join("share"))
+            })
+            .unwrap_or_else(|_| PathBuf::from("."))
+    };
+    let dir = base.join("R2S2");
+    std::fs::create_dir_all(&dir).ok();
+    dir.join("r2s2.db")
+}
+
+// ── Entry point ───────────────────────────────────────────────────────────────
+
+pub fn run() -> anyhow::Result<()> {
+    let path = db_path();
+    log::info!("database: {}", path.display());
+
+    let store = SqliteStore::open(&path)?;
+
+    let sidebar_w: f32 = store
+        .session_load("sidebar_width")?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(220.0);
+    let article_list_w: f32 = store
+        .session_load("article_list_width")?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(320.0);
+
+    let (tx_cmd, rx_cmd) = tmpsc::channel::<SyncCommand>(64);
+
+    let feed_model: Rc<VecModel<FeedListItem>> = Rc::new(VecModel::default());
+    let article_model: Rc<VecModel<ArticleItem>> = Rc::new(VecModel::default());
+
+    let window = AppWindow::new()?;
+    window.set_sidebar_width(sidebar_w);
+    window.set_article_list_width(article_list_w);
+    window.set_feed_items(ModelRc::from(feed_model.clone()));
+    window.set_article_items(ModelRc::from(article_model.clone()));
+
+    let state = Rc::new(RefCell::new(AppState {
+        store,
+        feed_model,
+        article_model,
+        tx_cmd,
+        folder_states: Vec::new(),
+        current_articles: Vec::new(),
+        current_article_link: None,
+        selected: Selection::None,
+    }));
+
+    state.borrow_mut().reload_sidebar();
+
+    // ── Callbacks ─────────────────────────────────────────────────────────────
+
+    window.on_feed_selected({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |id| {
+            state.borrow_mut().load_feed(id as i64);
+            if let Some(win) = window_weak.upgrade() {
+                win.set_selected_feed_id(id);
+                win.set_selected_folder_id(-1);
+                win.set_selected_article_id(-1);
+                win.set_article_has_content(false);
+            }
+        }
+    });
+
+    window.on_folder_selected({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |id| {
+            state.borrow_mut().load_folder(id as i64);
+            if let Some(win) = window_weak.upgrade() {
+                win.set_selected_folder_id(id);
+                win.set_selected_feed_id(-1);
+                win.set_selected_article_id(-1);
+                win.set_article_has_content(false);
+            }
+        }
+    });
+
+    window.on_folder_toggled({
+        let state = state.clone();
+        move |id| {
+            let mut s = state.borrow_mut();
+            let now_expanded = s
+                .folder_states
+                .iter()
+                .find(|fs| fs.folder.id == id as i64)
+                .map(|fs| fs.expanded)
+                .unwrap_or(true);
+            let _ = s.store.set_folder_expanded(id as i64, !now_expanded);
+            s.reload_sidebar();
+        }
+    });
+
+    window.on_add_feed({
+        let state = state.clone();
+        move |url| {
+            let url = url.to_string();
+            let mut s = state.borrow_mut();
+            match core_add_feed(&url, None, &s.store) {
+                Ok(_) => {
+                    s.reload_sidebar();
+                    let _ = s.tx_cmd.try_send(SyncCommand::AddFeed(url));
+                }
+                Err(e) => log::warn!("add_feed: {e}"),
+            }
+        }
+    });
+
+    window.on_article_selected({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |id| {
+            let mut s = state.borrow_mut();
+            if let Some(article) =
+                s.current_articles.iter().find(|a| a.id == id as i64).cloned()
+            {
+                let title: SharedString = article.title.clone().unwrap_or_default().into();
+                let body: SharedString = article.body.clone().unwrap_or_default().into();
+                let pub_at: SharedString = article
+                    .published_at
+                    .map(|dt| dt.format("%b %d, %Y").to_string())
+                    .unwrap_or_default()
+                    .into();
+                let was_read = article.is_read;
+                s.current_article_link = article.link.clone();
+                if let Some(win) = window_weak.upgrade() {
+                    win.set_selected_article_id(id);
+                    win.set_article_title(title);
+                    win.set_article_body(body);
+                    win.set_article_published_at(pub_at);
+                    win.set_article_has_content(true);
+                }
+                if !was_read {
+                    s.mark_read_and_update(id as i64);
+                }
+            }
+        }
+    });
+
+    window.on_open_in_browser({
+        let state = state.clone();
+        move || {
+            if let Some(link) = state.borrow().current_article_link.clone() {
+                if let Err(e) = open::that(&link) {
+                    log::warn!("open_in_browser: {e}");
+                }
+            }
+        }
+    });
+
+    // ── Sync loop ─────────────────────────────────────────────────────────────
+
+    let fetcher = Arc::new(HttpFetcher::new()?);
+    let rx_update = spawn_sync_loop(path.clone(), fetcher, rx_cmd);
+
+    // ── UiUpdate watcher thread ───────────────────────────────────────────────
+    //
+    // This thread owns its own read-only SqliteStore (WAL mode allows concurrent
+    // reads). It receives UiUpdate messages and calls invoke_from_event_loop with
+    // closures that only capture Send + 'static data (plain vecs, ids, strings)
+    // plus a Weak<AppWindow> handle. Model mutations happen on the event loop
+    // thread via get_*/set_* on the window, bypassing the Rc<VecModel> issue.
+
+    let window_weak = window.as_weak();
+
+    std::thread::spawn(move || {
+        let store = match SqliteStore::open(&path) {
+            Ok(s) => s,
+            Err(e) => { log::error!("watcher: open DB: {e}"); return; }
+        };
+
+        while let Ok(update) = rx_update.recv() {
+            let window_weak = window_weak.clone();
+            match update {
+                UiUpdate::ArticlesAdded { feed_id, .. } => {
+                    let items: Vec<ArticleItem> = store
+                        .get_articles_for_feed(feed_id)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(article_to_item)
+                        .collect();
+                    slint::invoke_from_event_loop(move || {
+                        let Some(win) = window_weak.upgrade() else { return };
+                        if win.get_selected_feed_id() == feed_id as i32 {
+                            win.set_article_items(items.as_slice().into());
+                        }
+                    })
+                    .ok();
+                }
+                UiUpdate::FeedMetaUpdated { feed_id, title, .. } => {
+                    slint::invoke_from_event_loop(move || {
+                        let Some(win) = window_weak.upgrade() else { return };
+                        let mut items: Vec<FeedListItem> =
+                            win.get_feed_items().iter().collect();
+                        if let Some(item) =
+                            items.iter_mut().find(|i| i.kind == 1 && i.id == feed_id as i32)
+                        {
+                            item.title = title.into();
+                        }
+                        win.set_feed_items(items.as_slice().into());
+                    })
+                    .ok();
+                }
+                UiUpdate::UnreadCountChanged { feed_id, unread } => {
+                    slint::invoke_from_event_loop(move || {
+                        let Some(win) = window_weak.upgrade() else { return };
+                        let mut items: Vec<FeedListItem> =
+                            win.get_feed_items().iter().collect();
+                        // Update the feed row
+                        if let Some(item) =
+                            items.iter_mut().find(|i| i.kind == 1 && i.id == feed_id as i32)
+                        {
+                            item.unread_count = unread;
+                        }
+                        // Recompute folder totals
+                        let n = items.len();
+                        for i in 0..n {
+                            if items[i].kind == 0 {
+                                let total: i32 = items[i + 1..]
+                                    .iter()
+                                    .take_while(|r| r.kind == 1)
+                                    .map(|r| r.unread_count)
+                                    .sum();
+                                items[i].unread_count = total;
+                            }
+                        }
+                        win.set_feed_items(items.as_slice().into());
+                    })
+                    .ok();
+                }
+                UiUpdate::SyncError { feed_id, message } => {
+                    log::warn!("sync error for feed {feed_id}: {message}");
+                }
+            }
+        }
+    });
+
+    // ── Run window ────────────────────────────────────────────────────────────
+
+    window.run()?;
+
+    // Persist panel widths after window closes.
+    let sw = window.get_sidebar_width();
+    let alw = window.get_article_list_width();
+    let s = state.borrow();
+    let _ = s.store.session_save("sidebar_width", &sw.to_string());
+    let _ = s.store.session_save("article_list_width", &alw.to_string());
+
+    Ok(())
+}
