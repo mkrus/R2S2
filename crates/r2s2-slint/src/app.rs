@@ -12,7 +12,7 @@ use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_folder_states};
 use r2s2_core::model::{Article, FolderState, Selection};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
-use crate::{AppWindow, ArticleItem, FeedListItem};
+use crate::{AddFeedDialog, AppWindow, ArticleItem, FeedListItem};
 
 // ── AppState ──────────────────────────────────────────────────────────────────
 
@@ -95,6 +95,20 @@ impl AppState {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// Return the folder_id to assign to a newly added feed based on current selection.
+fn current_folder_id(s: &AppState) -> Option<i64> {
+    match s.selected {
+        Selection::Folder(id) if id != -1 => Some(id),
+        Selection::Feed(feed_id) => s
+            .folder_states
+            .iter()
+            .flat_map(|fs| &fs.feeds)
+            .find(|f| f.id == feed_id)
+            .and_then(|f| f.folder_id),
+        _ => None,
+    }
+}
 
 /// Build the flat sidebar item list from folder states (fills unread counts).
 fn build_feed_items(states: &[FolderState], store: &SqliteStore) -> Vec<FeedListItem> {
@@ -286,18 +300,86 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
-    window.on_add_feed({
+    // Keep the Add Feed dialog alive between show() and user action.
+    let add_feed_dialog: Rc<RefCell<Option<AddFeedDialog>>> = Rc::new(RefCell::new(None));
+
+    window.on_add_feed_menu({
         let state = state.clone();
-        move |url| {
-            let url = url.to_string();
-            let mut s = state.borrow_mut();
-            match core_add_feed(&url, None, &s.store) {
-                Ok(_) => {
-                    s.reload_sidebar();
-                    let _ = s.tx_cmd.try_send(SyncCommand::AddFeed(url));
+        let dialog_holder = add_feed_dialog.clone();
+        move || {
+            let Ok(dialog) = AddFeedDialog::new() else { return };
+            // OK button (and Enter in LineEdit) both fire `accepted`.
+            // The Dialog auto-closes; we just process the URL and release the holder.
+            dialog.on_accepted({
+                let state = state.clone();
+                let holder = dialog_holder.clone();
+                move |url| {
+                    let url = url.to_string();
+                    if url.is_empty() { return; }
+                    let mut s = state.borrow_mut();
+                    let folder_id = current_folder_id(&s);
+                    match core_add_feed(&url, folder_id, &s.store) {
+                        Ok(_) => {
+                            s.reload_sidebar();
+                            let _ = s.tx_cmd.try_send(SyncCommand::AddFeed(url));
+                        }
+                        Err(e) => log::warn!("add_feed: {e}"),
+                    }
+                    *holder.borrow_mut() = None;
                 }
-                Err(e) => log::warn!("add_feed: {e}"),
-            }
+            });
+            // Cancel hides the dialog (via root.visible=false in Slint); release the holder.
+            dialog.on_cancelled({
+                let holder = dialog_holder.clone();
+                move || { *holder.borrow_mut() = None; }
+            });
+            dialog.show().ok();
+            *dialog_holder.borrow_mut() = Some(dialog);
+        }
+    });
+
+    window.on_import_opml({
+        let state = state.clone();
+        move || {
+            let state = state.clone();
+            slint::spawn_local(async move {
+                let Some(file) = rfd::AsyncFileDialog::new()
+                    .set_title("Import OPML")
+                    .add_filter("OPML", &["opml", "xml"])
+                    .pick_file()
+                    .await
+                else { return };
+
+                let bytes = file.read().await;
+                let xml = match String::from_utf8(bytes) {
+                    Ok(s) => s,
+                    Err(_) => { log::warn!("import_opml: file is not valid UTF-8"); return; }
+                };
+
+                let opml_folders = r2s2_core::feed::opml::parse_opml(&xml);
+                let mut s = state.borrow_mut();
+                let mut added_urls: Vec<String> = Vec::new();
+
+                for folder in opml_folders {
+                    let folder_id: Option<i64> = match &folder.name {
+                        Some(name) => s.store.insert_folder(name).ok(),
+                        None => None,
+                    };
+                    for url in folder.feed_urls {
+                        match core_add_feed(&url, folder_id, &s.store) {
+                            Ok(_) => added_urls.push(url),
+                            Err(e) => log::warn!("import_opml: {url}: {e}"),
+                        }
+                    }
+                }
+
+                if !added_urls.is_empty() {
+                    s.reload_sidebar();
+                    for url in added_urls {
+                        let _ = s.tx_cmd.try_send(SyncCommand::AddFeed(url));
+                    }
+                }
+            }).ok();
         }
     });
 

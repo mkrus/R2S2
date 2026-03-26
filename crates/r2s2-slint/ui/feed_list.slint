@@ -1,0 +1,71 @@
+import { FeedListItem } from "types.slint";
+import { ListView } from "std-widgets.slint";
+
+export component FeedList {
+    in property <[FeedListItem]> items;
+    in property <int> selected-feed-id: -1;
+    in property <int> selected-folder-id: -1;
+
+    callback feed-selected(int);
+    callback folder-selected(int);
+    callback folder-toggled(int);
+
+    ListView {
+        for item in root.items : Rectangle {
+            height: item.kind == 0 ? 34px : 28px;
+            background: (item.kind == 0 && item.id == root.selected-folder-id) ||
+                        (item.kind == 1 && item.id == root.selected-feed-id)
+                        ? #3584e4 : transparent;
+
+            HorizontalLayout {
+                spacing: 0px;
+
+                // Chevron — only rendered for folder rows (kind == 0).
+                if item.kind == 0 : TouchArea {
+                    width: 22px;
+                    clicked => { root.folder-toggled(item.id); }
+                    Text {
+                        text: item.is-expanded ? "▼" : "▶";
+                        color: (item.id == root.selected-folder-id) ? #ffffff : #666666;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        font-size: 10px;
+                    }
+                }
+
+                // Main content area — selects feed or folder on click
+                TouchArea {
+                    horizontal-stretch: 1;
+                    clicked => {
+                        if (item.kind == 0) { root.folder-selected(item.id); }
+                        if (item.kind == 1) { root.feed-selected(item.id); }
+                    }
+                    HorizontalLayout {
+                        padding-left: item.kind == 1 ? item.indent * 16px + 4px : 2px;
+                        padding-right: 8px;
+                        Text {
+                            text: item.title;
+                            font-weight: item.kind == 0 ? 700 : 400;
+                            font-size: 13px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            color: (item.kind == 0 && item.id == root.selected-folder-id) ||
+                                   (item.kind == 1 && item.id == root.selected-feed-id)
+                                   ? #ffffff : #222222;
+                        }
+                        Text {
+                            visible: item.unread-count > 0;
+                            text: "\{item.unread-count}";
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            color: (item.kind == 0 && item.id == root.selected-folder-id) ||
+                                   (item.kind == 1 && item.id == root.selected-feed-id)
+                                   ? #ffffffcc : #888888;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
