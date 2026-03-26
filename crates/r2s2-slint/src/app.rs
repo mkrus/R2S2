@@ -311,11 +311,11 @@ pub fn run() -> anyhow::Result<()> {
             let Ok(dialog) = AddFeedDialog::new() else { return };
             let weak = dialog.as_weak();
 
-            // accepted: Slint hides the dialog via `root.visible = false`; Rust just
-            // processes the URL. Hiding from Rust (d.hide()) doesn't work reliably
-            // inside a window's own event callback on macOS.
+            // Dropping the holder (which owns the dialog Rc) is what closes the window.
+            // `root.visible = false` in Slint runs after this but is a harmless no-op.
             dialog.on_accepted({
                 let state = state.clone();
+                let holder = dialog_holder.clone();
                 move |url| {
                     let url = url.to_string();
                     if url.is_empty() { return; }
@@ -328,6 +328,7 @@ pub fn run() -> anyhow::Result<()> {
                         }
                         Err(e) => log::warn!("add_feed: {e}"),
                     }
+                    *holder.borrow_mut() = None;
                 }
             });
 
