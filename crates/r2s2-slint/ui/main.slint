@@ -58,44 +58,65 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ── Layout ────────────────────────────────────────────────────────────────
-    HorizontalLayout {
-        spacing: 0;
+    // ── Keyboard shortcut scope ───────────────────────────────────────────────
+    // Slint 1.x MenuItem has no `shortcut` property; we use a FocusScope instead.
+    callback focus-shortcuts();
+    focus-shortcuts() => { scope.focus(); }
 
-        FeedList {
-            width: sidebar-width;
-            items: feed-items;
-            selected-feed-id: selected-feed-id;
-            selected-folder-id: selected-folder-id;
-            feed-selected(id) => { root.feed-selected(id); }
-            folder-selected(id) => { root.folder-selected(id); }
-            folder-toggled(id) => { root.folder-toggled(id); }
+    scope := FocusScope {
+        key-pressed(e) => {
+            if (e.modifiers.meta || e.modifiers.control) {
+                if (e.text == "n" || e.text == "N") {
+                    root.add-feed-menu();
+                    return accept;
+                }
+                if (e.modifiers.shift && (e.text == "o" || e.text == "O")) {
+                    root.import-opml();
+                    return accept;
+                }
+            }
+            reject
         }
 
-        Splitter {
-            panel-width: sidebar-width;
-            resized(w) => { sidebar-width = w; }
-        }
+        // ── Layout ────────────────────────────────────────────────────────────
+        HorizontalLayout {
+            spacing: 0;
 
-        ArticleList {
-            width: article-list-width;
-            items: article-items;
-            selected-article-id: selected-article-id;
-            article-selected(id) => { root.article-selected(id); }
-        }
+            FeedList {
+                width: sidebar-width;
+                items: feed-items;
+                selected-feed-id: selected-feed-id;
+                selected-folder-id: selected-folder-id;
+                feed-selected(id) => { root.feed-selected(id); }
+                folder-selected(id) => { root.folder-selected(id); }
+                folder-toggled(id) => { root.folder-toggled(id); }
+            }
 
-        Splitter {
-            panel-width: article-list-width;
-            resized(w) => { article-list-width = w; }
-        }
+            Splitter {
+                panel-width: sidebar-width;
+                resized(w) => { sidebar-width = w; }
+            }
 
-        ArticleView {
-            horizontal-stretch: 1;
-            title: article-title;
-            body: article-body;
-            published-at: article-published-at;
-            has-article: article-has-content;
-            open-in-browser() => { root.open-in-browser(); }
+            ArticleList {
+                width: article-list-width;
+                items: article-items;
+                selected-article-id: selected-article-id;
+                article-selected(id) => { root.article-selected(id); }
+            }
+
+            Splitter {
+                panel-width: article-list-width;
+                resized(w) => { article-list-width = w; }
+            }
+
+            ArticleView {
+                horizontal-stretch: 1;
+                title: article-title;
+                body: article-body;
+                published-at: article-published-at;
+                has-article: article-has-content;
+                open-in-browser() => { root.open-in-browser(); }
+            }
         }
     }
 }

@@ -513,8 +513,12 @@ pub fn run() -> anyhow::Result<()> {
     });
 
     // ── Run window ────────────────────────────────────────────────────────────
+    // Show first, then focus the FocusScope so keyboard shortcuts (Cmd+N, etc.)
+    // are active immediately without requiring a click in the layout area.
 
-    window.run()?;
+    window.show()?;
+    window.invoke_focus_shortcuts();
+    slint::run_event_loop()?;
 
     // Persist panel widths after window closes.
     let sw = window.get_sidebar_width();
