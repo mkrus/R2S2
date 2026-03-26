@@ -21,10 +21,7 @@ export component AddFeedDialog inherits Window {
             placeholder-text: "https://example.com/feed.xml";
             text <=> url-text;
             accepted => {
-                if (url-text != "") {
-                    root.accepted(url-text);
-                    root.visible = false;
-                }
+                if (url-text != "") { root.accepted(url-text); }
             }
         }
 
@@ -38,7 +35,7 @@ export component AddFeedDialog inherits Window {
                 background: ta-cancel.has-hover ? #cccccc : #e0e0e0;
                 border-radius: 5px;
                 ta-cancel := TouchArea {
-                    clicked => { root.cancelled(); root.visible = false; }
+                    clicked => { root.cancelled(); }
                 }
                 Text {
                     text: "Cancel";
@@ -54,10 +51,7 @@ export component AddFeedDialog inherits Window {
                 border-radius: 5px;
                 ta-ok := TouchArea {
                     clicked => {
-                        if (url-text != "") {
-                            root.accepted(url-text);
-                            root.visible = false;
-                        }
+                        if (url-text != "") { root.accepted(url-text); }
                     }
                 }
                 Text {

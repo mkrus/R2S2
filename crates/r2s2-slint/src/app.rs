@@ -306,14 +306,18 @@ pub fn run() -> anyhow::Result<()> {
     window.on_add_feed_menu({
         let state = state.clone();
         let dialog_holder = add_feed_dialog.clone();
+        let window_weak = window.as_weak();
         move || {
             let Ok(dialog) = AddFeedDialog::new() else { return };
-            // OK button (and Enter in LineEdit) both fire `accepted`.
-            // The Dialog auto-closes; we just process the URL and release the holder.
+            let weak = dialog.as_weak();
+
+            // Hiding is done from Rust (not from within the Slint DSL) to avoid
+            // use-after-free when the callback drops the dialog it's called from.
             dialog.on_accepted({
                 let state = state.clone();
-                let holder = dialog_holder.clone();
+                let weak = weak.clone();
                 move |url| {
+                    if let Some(d) = weak.upgrade() { d.hide().ok(); }
                     let url = url.to_string();
                     if url.is_empty() { return; }
                     let mut s = state.borrow_mut();
@@ -325,15 +329,26 @@ pub fn run() -> anyhow::Result<()> {
                         }
                         Err(e) => log::warn!("add_feed: {e}"),
                     }
-                    *holder.borrow_mut() = None;
                 }
             });
-            // Cancel hides the dialog (via root.visible=false in Slint); release the holder.
+
             dialog.on_cancelled({
-                let holder = dialog_holder.clone();
-                move || { *holder.borrow_mut() = None; }
+                let weak = weak.clone();
+                move || { if let Some(d) = weak.upgrade() { d.hide().ok(); } }
             });
+
             dialog.show().ok();
+
+            // Center on parent window.
+            if let Some(parent) = window_weak.upgrade() {
+                let pp = parent.window().position();
+                let ps = parent.window().size();
+                let ds = dialog.window().size();
+                let x = pp.x + (ps.width as i32 - ds.width as i32) / 2;
+                let y = pp.y + (ps.height as i32 - ds.height as i32) / 2;
+                dialog.window().set_position(slint::PhysicalPosition { x, y });
+            }
+
             *dialog_holder.borrow_mut() = Some(dialog);
         }
     });
