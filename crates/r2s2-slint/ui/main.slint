@@ -43,6 +43,10 @@ export component AppWindow inherits Window {
     callback add-feed-menu();
     callback import-opml();
 
+    // ── Article navigation ────────────────────────────────────────────────────
+    // delta: -1 = previous, +1 = next
+    callback navigate-article(int);
+
     // ── Menu bar ──────────────────────────────────────────────────────────────
     MenuBar {
         Menu {
@@ -74,6 +78,14 @@ export component AppWindow inherits Window {
                     root.import-opml();
                     return accept;
                 }
+            }
+            if (e.text == Key.UpArrow || e.text == "k") {
+                root.navigate-article(-1);
+                return accept;
+            }
+            if (e.text == Key.DownArrow || e.text == "j") {
+                root.navigate-article(1);
+                return accept;
             }
             reject
         }

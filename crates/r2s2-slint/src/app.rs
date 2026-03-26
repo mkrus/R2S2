@@ -414,6 +414,29 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
+    window.on_navigate_article({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |delta| {
+            let s = state.borrow();
+            if s.current_articles.is_empty() { return; }
+            let Some(win) = window_weak.upgrade() else { return };
+            let current_id = win.get_selected_article_id();
+            let current_idx = s.current_articles.iter().position(|a| a.id == current_id as i64);
+            let next_idx = match current_idx {
+                None => if delta > 0 { 0 } else { s.current_articles.len() - 1 },
+                Some(i) => {
+                    let next = i as i64 + delta as i64;
+                    next.clamp(0, s.current_articles.len() as i64 - 1) as usize
+                }
+            };
+            let next_id = s.current_articles[next_idx].id;
+            // Release the borrow before firing the shared on_article_selected logic.
+            drop(s);
+            win.invoke_article_selected(next_id as i32);
+        }
+    });
+
     window.on_open_in_browser({
         let state = state.clone();
         move || {
