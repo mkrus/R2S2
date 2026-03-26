@@ -311,13 +311,12 @@ pub fn run() -> anyhow::Result<()> {
             let Ok(dialog) = AddFeedDialog::new() else { return };
             let weak = dialog.as_weak();
 
-            // Hiding is done from Rust (not from within the Slint DSL) to avoid
-            // use-after-free when the callback drops the dialog it's called from.
+            // accepted: Slint hides the dialog via `root.visible = false`; Rust just
+            // processes the URL. Hiding from Rust (d.hide()) doesn't work reliably
+            // inside a window's own event callback on macOS.
             dialog.on_accepted({
                 let state = state.clone();
-                let weak = weak.clone();
                 move |url| {
-                    if let Some(d) = weak.upgrade() { d.hide().ok(); }
                     let url = url.to_string();
                     if url.is_empty() { return; }
                     let mut s = state.borrow_mut();
@@ -332,6 +331,8 @@ pub fn run() -> anyhow::Result<()> {
                 }
             });
 
+            // cancelled: Slint only fires the callback; Rust hides via weak-ref to
+            // avoid dropping the dialog from within its own event handler.
             dialog.on_cancelled({
                 let weak = weak.clone();
                 move || { if let Some(d) = weak.upgrade() { d.hide().ok(); } }

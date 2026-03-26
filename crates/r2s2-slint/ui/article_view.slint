@@ -71,15 +71,16 @@ export component ArticleView {
             // Divider
             Rectangle { height: 1px; background: #e0e0e0; }
 
-            // Body — scrollable
-            ScrollView {
+            // Body — scrollable. The Text must have an explicit width equal to the
+            // ScrollView's own width so that word-wrap has a boundary to wrap at.
+            body-scroll := ScrollView {
                 vertical-stretch: 1;
                 Text {
+                    width: body-scroll.visible-width;
                     text: root.body;
                     font-size: 13px;
                     color: #333333;
                     wrap: word-wrap;
-                    overflow: clip;
                 }
             }
         }
