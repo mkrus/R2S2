@@ -1,5 +1,5 @@
 import { ArticleItem } from "types.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView, Palette } from "std-widgets.slint";
 
 export component ArticleList {
     in property <[ArticleItem]> items;
@@ -10,7 +10,8 @@ export component ArticleList {
     ListView {
         for item in root.items : Rectangle {
             height: 56px;
-            background: item.id == root.selected-article-id ? #3584e4 : transparent;
+            background: item.id == root.selected-article-id
+                ? Palette.accent-background : transparent;
 
             TouchArea {
                 clicked => { root.article-selected(item.id); }
@@ -29,13 +30,15 @@ export component ArticleList {
                         overflow: elide;
                         color: item.id == root.selected-article-id
                             ? #ffffff
-                            : (item.is-read ? #888888 : #222222);
+                            : (item.is-read ? Palette.foreground.with-alpha(50%)
+                                            : Palette.foreground);
                     }
 
                     Text {
                         text: item.published-at;
                         font-size: 11px;
-                        color: item.id == root.selected-article-id ? #ffffffaa : #aaaaaa;
+                        color: item.id == root.selected-article-id
+                            ? #ffffffaa : Palette.foreground.with-alpha(40%);
                     }
                 }
             }
@@ -44,7 +47,7 @@ export component ArticleList {
             Rectangle {
                 y: parent.height - 1px;
                 height: 1px;
-                background: #e0e0e0;
+                background: Palette.border;
             }
         }
     }

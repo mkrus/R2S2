@@ -1,5 +1,5 @@
 import { FeedListItem } from "types.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView, Palette } from "std-widgets.slint";
 
 export component FeedList {
     in property <[FeedListItem]> items;
@@ -15,7 +15,7 @@ export component FeedList {
             height: item.kind == 0 ? 34px : 28px;
             background: (item.kind == 0 && item.id == root.selected-folder-id) ||
                         (item.kind == 1 && item.id == root.selected-feed-id)
-                        ? #3584e4 : transparent;
+                        ? Palette.accent-background : transparent;
 
             HorizontalLayout {
                 spacing: 0px;
@@ -26,7 +26,8 @@ export component FeedList {
                     clicked => { root.folder-toggled(item.id); }
                     Text {
                         text: item.is-expanded ? "▼" : "▶";
-                        color: (item.id == root.selected-folder-id) ? #ffffff : #666666;
+                        color: (item.id == root.selected-folder-id)
+                            ? #ffffff : Palette.foreground.with-alpha(50%);
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         font-size: 10px;
@@ -52,7 +53,7 @@ export component FeedList {
                             overflow: elide;
                             color: (item.kind == 0 && item.id == root.selected-folder-id) ||
                                    (item.kind == 1 && item.id == root.selected-feed-id)
-                                   ? #ffffff : #222222;
+                                   ? #ffffff : Palette.foreground;
                         }
                         Text {
                             visible: item.unread-count > 0;
@@ -61,7 +62,7 @@ export component FeedList {
                             vertical-alignment: center;
                             color: (item.kind == 0 && item.id == root.selected-folder-id) ||
                                    (item.kind == 1 && item.id == root.selected-feed-id)
-                                   ? #ffffffcc : #888888;
+                                   ? #ffffffcc : Palette.foreground.with-alpha(50%);
                         }
                     }
                 }

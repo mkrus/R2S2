@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, Palette } from "std-widgets.slint";
 
 export component ArticleView {
     in property <string> title: "";
@@ -9,22 +9,21 @@ export component ArticleView {
     callback open-in-browser();
 
     Rectangle {
-        background: #ffffff;
+        background: Palette.background;
 
         // Empty state — centered placeholder
         if !root.has-article : VerticalLayout {
             alignment: center;
             Text {
                 text: "Select an article";
-                color: #aaaaaa;
+                color: Palette.foreground.with-alpha(40%);
                 font-size: 14px;
                 horizontal-alignment: center;
             }
         }
 
-        // Article content — always-present VerticalLayout that fills the parent
+        // Article content
         if root.has-article : Rectangle {
-            // Force the conditional element to fill the parent
             VerticalLayout {
                 padding: 16px;
                 spacing: 8px;
@@ -36,7 +35,7 @@ export component ArticleView {
                     font-size: 16px;
                     font-weight: 700;
                     wrap: word-wrap;
-                    color: #111111;
+                    color: Palette.foreground;
                 }
 
                 // Date
@@ -47,7 +46,7 @@ export component ArticleView {
                     Text {
                         text: root.published-at;
                         font-size: 11px;
-                        color: #aaaaaa;
+                        color: Palette.foreground.with-alpha(40%);
                         vertical-alignment: center;
                     }
                 }
@@ -57,7 +56,9 @@ export component ArticleView {
                     vertical-stretch: 0;
                     height: 28px;
                     width: 140px;
-                    background: touch-open.has-hover ? #2b76d2 : #3584e4;
+                    background: touch-open.has-hover
+                        ? Palette.accent-background.darker(0.15)
+                        : Palette.accent-background;
                     border-radius: 4px;
 
                     touch-open := TouchArea {
@@ -74,7 +75,7 @@ export component ArticleView {
                 }
 
                 // Divider
-                Rectangle { vertical-stretch: 0; height: 1px; background: #e0e0e0; }
+                Rectangle { vertical-stretch: 0; height: 1px; background: Palette.border; }
 
                 // Body — scrollable
                 body-scroll := ScrollView {
@@ -83,7 +84,7 @@ export component ArticleView {
                         width: body-scroll.visible-width;
                         text: root.body;
                         font-size: 13px;
-                        color: #333333;
+                        color: Palette.foreground;
                         wrap: word-wrap;
                     }
                 }
