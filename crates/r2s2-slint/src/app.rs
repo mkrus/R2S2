@@ -12,7 +12,7 @@ use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_folder_states};
 use r2s2_core::model::{Article, FolderState, Selection};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
-use crate::{AddFeedDialog, AppWindow, ArticleItem, FeedListItem};
+use crate::{AddFeedDialog, AppWindow, ArticleItem, FeedListItem, RenameFolderDialog};
 
 // ── AppState ──────────────────────────────────────────────────────────────────
 
@@ -261,8 +261,10 @@ pub fn run() -> anyhow::Result<()> {
         let state = state.clone();
         let window_weak = window.as_weak();
         move |id| {
-            state.borrow_mut().load_feed(id as i64);
+            let mut s = state.borrow_mut();
+            s.load_feed(id as i64);
             if let Some(win) = window_weak.upgrade() {
+                win.set_article_items(ModelRc::from(s.article_model.clone()));
                 win.set_selected_feed_id(id);
                 win.set_selected_folder_id(-1);
                 win.set_selected_article_id(-1);
@@ -275,8 +277,10 @@ pub fn run() -> anyhow::Result<()> {
         let state = state.clone();
         let window_weak = window.as_weak();
         move |id| {
-            state.borrow_mut().load_folder(id as i64);
+            let mut s = state.borrow_mut();
+            s.load_folder(id as i64);
             if let Some(win) = window_weak.upgrade() {
+                win.set_article_items(ModelRc::from(s.article_model.clone()));
                 win.set_selected_folder_id(id);
                 win.set_selected_feed_id(-1);
                 win.set_selected_article_id(-1);
@@ -287,6 +291,7 @@ pub fn run() -> anyhow::Result<()> {
 
     window.on_folder_toggled({
         let state = state.clone();
+        let window_weak = window.as_weak();
         move |id| {
             let mut s = state.borrow_mut();
             let now_expanded = s
@@ -297,6 +302,87 @@ pub fn run() -> anyhow::Result<()> {
                 .unwrap_or(true);
             let _ = s.store.set_folder_expanded(id as i64, !now_expanded);
             s.reload_sidebar();
+            if let Some(win) = window_weak.upgrade() {
+                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
+            }
+        }
+    });
+
+    // ── Remove feed ───────────────────────────────────────────────────────────
+
+    window.on_remove_feed({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |feed_id| {
+            let mut s = state.borrow_mut();
+            if let Err(e) = s.store.delete_feed(feed_id as i64) {
+                log::warn!("remove_feed: {e}");
+                return;
+            }
+            s.reload_sidebar();
+            if let Some(win) = window_weak.upgrade() {
+                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
+                if win.get_selected_feed_id() == feed_id {
+                    win.set_selected_feed_id(-1);
+                    win.set_selected_article_id(-1);
+                    win.set_article_has_content(false);
+                    s.current_articles.clear();
+                    s.article_model.set_vec(vec![]);
+                }
+            }
+        }
+    });
+
+    // ── Rename folder ─────────────────────────────────────────────────────────
+
+    let rename_folder_dialog: Rc<RefCell<Option<RenameFolderDialog>>> =
+        Rc::new(RefCell::new(None));
+
+    window.on_rename_folder({
+        let state = state.clone();
+        let dialog_holder = rename_folder_dialog.clone();
+        let window_weak = window.as_weak();
+        move |folder_id, current_name| {
+            let Ok(dialog) = RenameFolderDialog::new() else { return };
+
+            dialog.on_accepted({
+                let weak = dialog.as_weak();
+                let state = state.clone();
+                let holder = dialog_holder.clone();
+                move |new_name| {
+                    let new_name = new_name.to_string();
+                    if !new_name.is_empty() {
+                        let mut s = state.borrow_mut();
+                        if let Err(e) = s.store.rename_folder(folder_id as i64, &new_name) {
+                            log::warn!("rename_folder: {e}");
+                        } else {
+                            s.reload_sidebar();
+                        }
+                        *holder.borrow_mut() = None;
+                    }
+                    if let Some(d) = weak.upgrade() { d.hide().ok(); }
+                }
+            });
+
+            dialog.on_cancelled({
+                let weak = dialog.as_weak();
+                move || { if let Some(d) = weak.upgrade() { d.hide().ok(); } }
+            });
+
+            dialog.set_current_name(current_name);
+            dialog.show().ok();
+
+            // Center on parent window.
+            if let Some(parent) = window_weak.upgrade() {
+                let pp = parent.window().position();
+                let ps = parent.window().size();
+                let ds = dialog.window().size();
+                let x = pp.x + (ps.width as i32 - ds.width as i32) / 2;
+                let y = pp.y + (ps.height as i32 - ds.height as i32) / 2;
+                dialog.window().set_position(slint::PhysicalPosition { x, y });
+            }
+
+            *dialog_holder.borrow_mut() = Some(dialog);
         }
     });
 
@@ -507,41 +593,52 @@ pub fn run() -> anyhow::Result<()> {
                 UiUpdate::FeedMetaUpdated { feed_id, title, .. } => {
                     slint::invoke_from_event_loop(move || {
                         let Some(win) = window_weak.upgrade() else { return };
-                        let mut items: Vec<FeedListItem> =
-                            win.get_feed_items().iter().collect();
-                        if let Some(item) =
-                            items.iter_mut().find(|i| i.kind == 1 && i.id == feed_id as i32)
-                        {
-                            item.title = title.into();
+                        let model = win.get_feed_items();
+                        for i in 0..model.row_count() {
+                            if let Some(mut item) = model.row_data(i) {
+                                if item.kind == 1 && item.id == feed_id as i32 {
+                                    item.title = title.into();
+                                    model.set_row_data(i, item);
+                                    break;
+                                }
+                            }
                         }
-                        win.set_feed_items(items.as_slice().into());
                     })
                     .ok();
                 }
                 UiUpdate::UnreadCountChanged { feed_id, unread } => {
                     slint::invoke_from_event_loop(move || {
                         let Some(win) = window_weak.upgrade() else { return };
-                        let mut items: Vec<FeedListItem> =
-                            win.get_feed_items().iter().collect();
+                        let model = win.get_feed_items();
+                        let count = model.row_count();
                         // Update the feed row
-                        if let Some(item) =
-                            items.iter_mut().find(|i| i.kind == 1 && i.id == feed_id as i32)
-                        {
-                            item.unread_count = unread;
-                        }
-                        // Recompute folder totals
-                        let n = items.len();
-                        for i in 0..n {
-                            if items[i].kind == 0 {
-                                let total: i32 = items[i + 1..]
-                                    .iter()
-                                    .take_while(|r| r.kind == 1)
-                                    .map(|r| r.unread_count)
-                                    .sum();
-                                items[i].unread_count = total;
+                        for i in 0..count {
+                            if let Some(mut item) = model.row_data(i) {
+                                if item.kind == 1 && item.id == feed_id as i32 {
+                                    item.unread_count = unread;
+                                    model.set_row_data(i, item);
+                                    break;
+                                }
                             }
                         }
-                        win.set_feed_items(items.as_slice().into());
+                        // Recompute folder totals
+                        for i in 0..count {
+                            if let Some(mut folder) = model.row_data(i) {
+                                if folder.kind == 0 {
+                                    let mut total = 0i32;
+                                    let mut k = i + 1;
+                                    while k < count {
+                                        if let Some(row) = model.row_data(k) {
+                                            if row.kind == 0 { break; }
+                                            total += row.unread_count;
+                                        }
+                                        k += 1;
+                                    }
+                                    folder.unread_count = total;
+                                    model.set_row_data(i, folder);
+                                }
+                            }
+                        }
                     })
                     .ok();
                 }

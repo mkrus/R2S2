@@ -34,6 +34,15 @@ pub fn delete_folder(conn: &Connection, folder_id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn rename_folder(conn: &Connection, folder_id: i64, name: &str) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE folders SET name = ?1 WHERE id = ?2",
+        params![name, folder_id],
+    )
+    .context("rename_folder")?;
+    Ok(())
+}
+
 // ── Feeds ─────────────────────────────────────────────────────────────────────
 
 pub fn get_feeds(conn: &Connection) -> anyhow::Result<Vec<Feed>> {
@@ -144,18 +153,31 @@ pub fn get_articles_for_folder(
     conn: &Connection,
     folder_id: i64,
 ) -> anyhow::Result<Vec<Article>> {
-    let sql = format!(
-        "SELECT {ARTICLE_COLUMNS_PREFIXED} FROM articles a
-         JOIN feeds f ON f.id = a.feed_id
-         WHERE f.folder_id = ?1
-         ORDER BY a.is_read ASC, a.published_at DESC"
-    );
+    // The synthetic "Unfiled" folder uses id = -1; its feeds have folder_id IS NULL.
+    let sql = if folder_id == -1 {
+        format!(
+            "SELECT {ARTICLE_COLUMNS_PREFIXED} FROM articles a
+             JOIN feeds f ON f.id = a.feed_id
+             WHERE f.folder_id IS NULL
+             ORDER BY a.is_read ASC, a.published_at DESC"
+        )
+    } else {
+        format!(
+            "SELECT {ARTICLE_COLUMNS_PREFIXED} FROM articles a
+             JOIN feeds f ON f.id = a.feed_id
+             WHERE f.folder_id = ?1
+             ORDER BY a.is_read ASC, a.published_at DESC"
+        )
+    };
     let mut stmt = conn
         .prepare(&sql)
         .context("prepare get_articles_for_folder")?;
-    let rows = stmt
-        .query_map(params![folder_id], row_to_article)
-        .context("query articles for folder")?;
+    let rows = if folder_id == -1 {
+        stmt.query_map([], row_to_article)
+    } else {
+        stmt.query_map(params![folder_id], row_to_article)
+    }
+    .context("query articles for folder")?;
     rows.collect::<Result<_, _>>().context("collect articles")
 }
 

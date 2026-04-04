@@ -1,4 +1,4 @@
-import { LineEdit } from "std-widgets.slint";
+import { LineEdit, Button } from "std-widgets.slint";
 
 export component AddFeedDialog inherits Window {
     title: "Add Feed";
@@ -6,9 +6,7 @@ export component AddFeedDialog inherits Window {
     preferred-height: 130px;
     min-width: 320px;
 
-    // Fired when the user confirms with a non-empty URL.
     callback accepted(string);
-    // Fired when the user cancels (Rust will hide the dialog).
     callback cancelled();
 
     property <string> url-text: "";
@@ -31,42 +29,20 @@ export component AddFeedDialog inherits Window {
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            height: 30px;
 
-            Rectangle {
-                width: 80px;
-                background: ta-cancel.has-hover ? #cccccc : #e0e0e0;
-                border-radius: 5px;
-                ta-cancel := TouchArea {
-                    // Rust handles the hide via weak-ref to avoid use-after-free.
-                    clicked => { root.cancelled(); }
-                }
-                Text {
-                    text: "Cancel";
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    font-size: 13px;
-                }
+            Button {
+                text: "Cancel";
+                clicked => { root.cancelled(); }
             }
 
-            Rectangle {
-                width: 80px;
-                background: ta-ok.has-hover ? #2574d3 : #3584e4;
-                border-radius: 5px;
-                ta-ok := TouchArea {
-                    clicked => {
-                        if (url-text != "") {
-                            root.accepted(url-text);
-                            root.visible = false;
-                        }
+            Button {
+                text: "OK";
+                primary: true;
+                clicked => {
+                    if (url-text != "") {
+                        root.accepted(url-text);
+                        root.visible = false;
                     }
-                }
-                Text {
-                    text: "OK";
-                    color: #ffffff;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    font-size: 13px;
                 }
             }
         }

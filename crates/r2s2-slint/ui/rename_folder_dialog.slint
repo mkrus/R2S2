@@ -1,0 +1,51 @@
+import { LineEdit, Button } from "std-widgets.slint";
+
+export component RenameFolderDialog inherits Window {
+    title: "Rename Folder";
+    preferred-width: 360px;
+    preferred-height: 110px;
+    min-width: 280px;
+
+    callback accepted(string);
+    callback cancelled();
+
+    in property <string> current-name: "";
+    property <string> name-text: current-name;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        LineEdit {
+            placeholder-text: current-name;
+            text <=> name-text;
+            accepted => {
+                if (name-text != "") {
+                    root.accepted(name-text);
+                    root.visible = false;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            Button {
+                text: "Cancel";
+                clicked => { root.cancelled(); }
+            }
+
+            Button {
+                text: "OK";
+                primary: true;
+                clicked => {
+                    if (name-text != "") {
+                        root.accepted(name-text);
+                        root.visible = false;
+                    }
+                }
+            }
+        }
+    }
+}

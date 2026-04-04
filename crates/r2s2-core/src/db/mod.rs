@@ -42,6 +42,10 @@ impl SqliteStore {
         queries::delete_folder(&self.conn, folder_id)
     }
 
+    pub fn rename_folder(&self, folder_id: i64, name: &str) -> anyhow::Result<()> {
+        queries::rename_folder(&self.conn, folder_id, name)
+    }
+
     // ── Feeds ─────────────────────────────────────────────────────────────────
 
     pub fn get_feeds(&self) -> anyhow::Result<Vec<Feed>> {

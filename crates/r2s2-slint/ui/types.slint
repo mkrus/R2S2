@@ -1,0 +1,20 @@
+// Flat item in the feed sidebar.
+// kind: 0 = folder header, 1 = feed row
+export struct FeedListItem {
+    kind: int,
+    id: int,
+    title: string,
+    unread-count: int,
+    is-expanded: bool,
+    indent: int,
+}
+
+// Article row in the article list.
+export struct ArticleItem {
+    id: int,
+    feed-id: int,
+    title: string,
+    published-at: string,
+    is-read: bool,
+    is-starred: bool,
+}

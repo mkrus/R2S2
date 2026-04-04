@@ -9,13 +9,76 @@ export component FeedList {
     callback feed-selected(int);
     callback folder-selected(int);
     callback folder-toggled(int);
+    callback rename-folder(int, string);
+    callback remove-feed(int);
 
     ListView {
         for item in root.items : Rectangle {
+            property <length> ctx-x: 0;
+            property <length> ctx-y: 0;
+
             height: item.kind == 0 ? 34px : 28px;
             background: (item.kind == 0 && item.id == root.selected-folder-id) ||
                         (item.kind == 1 && item.id == root.selected-feed-id)
                         ? Palette.accent-background : transparent;
+
+            // Context menu popup — one per row, shown on right-click.
+            ctx-popup := PopupWindow {
+                x: ctx-x;
+                y: ctx-y;
+                width: 160px;
+                height: 30px;
+
+                Rectangle {
+                    background: Palette.alternate-background;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    border-radius: 6px;
+                    clip: true;
+
+                    if item.kind == 0 : rename-ta := TouchArea {
+                        height: 30px;
+                        clicked => {
+                            root.rename-folder(item.id, item.title);
+                            ctx-popup.close();
+                        }
+                        Rectangle {
+                            background: rename-ta.has-hover ? Palette.accent-background : transparent;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: "Rename Folder";
+                                    font-size: 13px;
+                                    color: rename-ta.has-hover ? #ffffff : Palette.foreground;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    if item.kind == 1 : remove-ta := TouchArea {
+                        height: 30px;
+                        clicked => {
+                            root.remove-feed(item.id);
+                            ctx-popup.close();
+                        }
+                        Rectangle {
+                            background: remove-ta.has-hover ? #cc3333 : transparent;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: "Remove Feed";
+                                    font-size: 13px;
+                                    color: remove-ta.has-hover ? #ffffff : Palette.foreground;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             HorizontalLayout {
                 spacing: 0px;
@@ -24,6 +87,13 @@ export component FeedList {
                 if item.kind == 0 : TouchArea {
                     width: 22px;
                     clicked => { root.folder-toggled(item.id); }
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                            ctx-x = self.mouse-x;
+                            ctx-y = self.mouse-y;
+                            ctx-popup.show();
+                        }
+                    }
                     Text {
                         text: item.is-expanded ? "▼" : "▶";
                         color: (item.id == root.selected-folder-id)
@@ -34,12 +104,19 @@ export component FeedList {
                     }
                 }
 
-                // Main content area — selects feed or folder on click
+                // Main content area — selects feed or folder on click.
                 TouchArea {
                     horizontal-stretch: 1;
                     clicked => {
                         if (item.kind == 0) { root.folder-selected(item.id); }
                         if (item.kind == 1) { root.feed-selected(item.id); }
+                    }
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                            ctx-x = self.mouse-x;
+                            ctx-y = self.mouse-y;
+                            ctx-popup.show();
+                        }
                     }
                     HorizontalLayout {
                         padding-left: item.kind == 1 ? item.indent * 16px + 4px : 2px;

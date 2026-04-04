@@ -4,6 +4,7 @@ import { ArticleList } from "article_list.slint";
 import { ArticleView } from "article_view.slint";
 import { Splitter } from "splitter.slint";
 export { AddFeedDialog } from "add_feed_dialog.slint";
+export { RenameFolderDialog } from "rename_folder_dialog.slint";
 
 export component AppWindow inherits Window {
     title: "R2S2";
@@ -24,6 +25,8 @@ export component AppWindow inherits Window {
     callback feed-selected(int);
     callback folder-selected(int);
     callback folder-toggled(int);
+    callback rename-folder(int, string);
+    callback remove-feed(int);
 
     // ── Article list ──────────────────────────────────────────────────────────
     in property <[ArticleItem]> article-items;
@@ -102,6 +105,8 @@ export component AppWindow inherits Window {
                 feed-selected(id) => { root.feed-selected(id); }
                 folder-selected(id) => { root.folder-selected(id); }
                 folder-toggled(id) => { root.folder-toggled(id); }
+                rename-folder(id, name) => { root.rename-folder(id, name); }
+                remove-feed(id) => { root.remove-feed(id); }
             }
 
             Splitter {
