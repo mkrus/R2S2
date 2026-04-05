@@ -8,12 +8,13 @@ use tokio::sync::mpsc as tmpsc;
 
 use r2s2_core::db::SqliteStore;
 use r2s2_core::feed::fetcher::HttpFetcher;
-use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_folder_states};
-use r2s2_core::model::{Article, FolderState, Selection, UNFILED_FOLDER_ID};
+use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
+use r2s2_core::model::{Article, Selection, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
 const SIDEBAR_FOLDER: i32 = 0;
 const SIDEBAR_FEED: i32 = 1;
+const SIDEBAR_SOURCE: i32 = 2;
 
 use crate::{AddFeedDialog, AppWindow, ArticleItem, FeedListItem, RenameFolderDialog};
 
@@ -24,15 +25,19 @@ struct AppState {
     feed_model: Rc<VecModel<FeedListItem>>,
     article_model: Rc<VecModel<ArticleItem>>,
     tx_cmd: tmpsc::Sender<SyncCommand>,
-    folder_states: Vec<FolderState>,
+    source_states: Vec<SourceState>,
     current_articles: Vec<Article>,
     current_article_link: Option<String>,
     selected: Selection,
 }
 
 impl AppState {
-    /// Reload folders + feeds from DB and repopulate `feed_model`.
+    /// Reload sources + folders + feeds from DB and repopulate `feed_model`.
     fn reload_sidebar(&mut self) {
+        let sources = match self.store.get_sources() {
+            Ok(s) => s,
+            Err(e) => { log::error!("reload_sidebar: get_sources: {e}"); return; }
+        };
         let folders = match self.store.get_folders() {
             Ok(f) => f,
             Err(e) => { log::error!("reload_sidebar: get_folders: {e}"); return; }
@@ -41,12 +46,12 @@ impl AppState {
             Ok(f) => f,
             Err(e) => { log::error!("reload_sidebar: get_feeds: {e}"); return; }
         };
-        self.folder_states = match build_folder_states(folders, feeds, &self.store) {
+        self.source_states = match build_source_states(sources, folders, feeds, &self.store) {
             Ok(s) => s,
-            Err(e) => { log::error!("reload_sidebar: build_folder_states: {e}"); return; }
+            Err(e) => { log::error!("reload_sidebar: build_source_states: {e}"); return; }
         };
 
-        let items = build_feed_items(&self.folder_states, &self.store);
+        let items = build_feed_items(&self.source_states, &self.store);
         self.feed_model.set_vec(items);
     }
 
@@ -58,9 +63,15 @@ impl AppState {
     }
 
     fn load_folder(&mut self, folder_id: i64) {
-        self.selected = Selection::Folder(folder_id);
+        let source_id = self.source_states
+            .iter()
+            .flat_map(|ss| &ss.folder_states)
+            .find(|fs| fs.folder.id == folder_id)
+            .map(|fs| fs.folder.source_id)
+            .unwrap_or(LOCAL_SOURCE_ID);
+        self.selected = Selection::Folder { source_id, folder_id };
         self.current_articles =
-            self.store.get_articles_for_folder(folder_id).unwrap_or_default();
+            self.store.get_articles_for_folder(folder_id, source_id).unwrap_or_default();
         let items: Vec<ArticleItem> = self.current_articles.iter().map(article_to_item).collect();
         self.article_model.set_vec(items);
     }
@@ -102,10 +113,11 @@ impl AppState {
 /// Return the folder_id to assign to a newly added feed based on current selection.
 fn current_folder_id(s: &AppState) -> Option<i64> {
     match s.selected {
-        Selection::Folder(id) if id != UNFILED_FOLDER_ID => Some(id),
+        Selection::Folder { folder_id, .. } if folder_id != UNFILED_FOLDER_ID => Some(folder_id),
         Selection::Feed(feed_id) => s
-            .folder_states
+            .source_states
             .iter()
+            .flat_map(|ss| &ss.folder_states)
             .flat_map(|fs| &fs.feeds)
             .find(|f| f.id == feed_id)
             .and_then(|f| f.folder_id),
@@ -113,34 +125,62 @@ fn current_folder_id(s: &AppState) -> Option<i64> {
     }
 }
 
-/// Build the flat sidebar item list from folder states (fills unread counts).
-fn build_feed_items(states: &[FolderState], store: &SqliteStore) -> Vec<FeedListItem> {
+/// Build the flat sidebar item list from source states (fills unread counts).
+/// When only one source exists, source headers are omitted (visual unchanged).
+fn build_feed_items(source_states: &[SourceState], store: &SqliteStore) -> Vec<FeedListItem> {
+    let multi_source = source_states.len() > 1;
+    let folder_indent: i32 = if multi_source { 1 } else { 0 };
+    let feed_indent: i32 = if multi_source { 2 } else { 1 };
     let mut items: Vec<FeedListItem> = Vec::new();
-    for state in states {
-        let mut folder_unread = 0i32;
-        let mut feed_rows: Vec<FeedListItem> = Vec::new();
-        for feed in &state.feeds {
-            let unread = store.unread_count_for_feed(feed.id).unwrap_or(0);
-            folder_unread += unread;
-            feed_rows.push(FeedListItem {
-                kind: SIDEBAR_FEED,
-                id: feed.id as i32,
-                title: feed.title.clone().unwrap_or_else(|| feed.url.clone()).into(),
-                unread_count: unread,
-                is_expanded: false,
-                indent: 1,
+
+    for ss in source_states {
+        let source_header_idx = if multi_source {
+            items.push(FeedListItem {
+                kind: SIDEBAR_SOURCE,
+                id: ss.source.id as i32,
+                title: ss.source.name.clone().into(),
+                unread_count: 0,
+                is_expanded: ss.source.expanded,
+                indent: 0,
             });
-        }
-        items.push(FeedListItem {
-            kind: SIDEBAR_FOLDER,
-            id: state.folder.id as i32,
-            title: state.folder.name.clone().into(),
-            unread_count: folder_unread,
-            is_expanded: state.expanded,
-            indent: 0,
-        });
-        if state.expanded {
-            items.extend(feed_rows);
+            Some(items.len() - 1)
+        } else {
+            None
+        };
+
+        if !multi_source || ss.source.expanded {
+            let mut source_unread = 0i32;
+            for state in &ss.folder_states {
+                let mut folder_unread = 0i32;
+                let mut feed_rows: Vec<FeedListItem> = Vec::new();
+                for feed in &state.feeds {
+                    let unread = store.unread_count_for_feed(feed.id).unwrap_or(0);
+                    folder_unread += unread;
+                    feed_rows.push(FeedListItem {
+                        kind: SIDEBAR_FEED,
+                        id: feed.id as i32,
+                        title: feed.title.clone().unwrap_or_else(|| feed.url.clone()).into(),
+                        unread_count: unread,
+                        is_expanded: false,
+                        indent: feed_indent,
+                    });
+                }
+                source_unread += folder_unread;
+                items.push(FeedListItem {
+                    kind: SIDEBAR_FOLDER,
+                    id: state.folder.id as i32,
+                    title: state.folder.name.clone().into(),
+                    unread_count: folder_unread,
+                    is_expanded: state.expanded,
+                    indent: folder_indent,
+                });
+                if state.expanded {
+                    items.extend(feed_rows);
+                }
+            }
+            if let Some(idx) = source_header_idx {
+                items[idx].unread_count = source_unread;
+            }
         }
     }
     items
@@ -162,34 +202,64 @@ pub fn article_to_item(article: &Article) -> ArticleItem {
 }
 
 /// Update a single feed's unread count in the model and recompute the
-/// parent folder total.
+/// parent folder and source totals.
 fn update_feed_unread_in_model(model: &VecModel<FeedListItem>, feed_id: i64, unread: i32) {
+    // Step 1: find the feed row and update it.
+    let mut feed_idx = None;
     for i in 0..model.row_count() {
         if let Some(mut item) = model.row_data(i) {
             if item.kind == SIDEBAR_FEED && item.id == feed_id as i32 {
                 item.unread_count = unread;
                 model.set_row_data(i, item);
-                // Walk back to find parent folder header and recompute its total.
-                let mut j = i;
-                while j > 0 {
-                    j -= 1;
-                    if let Some(mut folder) = model.row_data(j) {
-                        if folder.kind == SIDEBAR_FOLDER {
-                            let mut total = 0i32;
-                            let mut k = j + 1;
-                            while k < model.row_count() {
-                                if let Some(row) = model.row_data(k) {
-                                    if row.kind == SIDEBAR_FOLDER { break; }
-                                    total += row.unread_count;
-                                }
-                                k += 1;
-                            }
-                            folder.unread_count = total;
-                            model.set_row_data(j, folder);
-                            break;
-                        }
+                feed_idx = Some(i);
+                break;
+            }
+        }
+    }
+    let Some(feed_idx) = feed_idx else { return };
+
+    // Step 2: walk back to find and update the parent folder.
+    let mut folder_idx = None;
+    let mut j = feed_idx;
+    while j > 0 {
+        j -= 1;
+        if let Some(mut folder) = model.row_data(j) {
+            if folder.kind == SIDEBAR_FOLDER {
+                let mut total = 0i32;
+                let mut k = j + 1;
+                while k < model.row_count() {
+                    if let Some(row) = model.row_data(k) {
+                        if row.kind == SIDEBAR_FOLDER || row.kind == SIDEBAR_SOURCE { break; }
+                        total += row.unread_count;
                     }
+                    k += 1;
                 }
+                folder.unread_count = total;
+                model.set_row_data(j, folder);
+                folder_idx = Some(j);
+                break;
+            }
+        }
+    }
+
+    // Step 3: walk back further to find and update the parent source (if any).
+    let start = folder_idx.unwrap_or(feed_idx);
+    let mut j = start;
+    while j > 0 {
+        j -= 1;
+        if let Some(mut source) = model.row_data(j) {
+            if source.kind == SIDEBAR_SOURCE {
+                let mut total = 0i32;
+                let mut k = j + 1;
+                while k < model.row_count() {
+                    if let Some(row) = model.row_data(k) {
+                        if row.kind == SIDEBAR_SOURCE { break; }
+                        if row.kind == SIDEBAR_FOLDER { total += row.unread_count; }
+                    }
+                    k += 1;
+                }
+                source.unread_count = total;
+                model.set_row_data(j, source);
                 break;
             }
         }
@@ -290,7 +360,7 @@ pub fn run() -> anyhow::Result<()> {
         feed_model,
         article_model,
         tx_cmd,
-        folder_states: Vec::new(),
+        source_states: Vec::new(),
         current_articles: Vec::new(),
         current_article_link: None,
         selected: Selection::None,
@@ -356,8 +426,9 @@ pub fn run() -> anyhow::Result<()> {
         move |id| {
             let mut s = state.borrow_mut();
             let now_expanded = s
-                .folder_states
+                .source_states
                 .iter()
+                .flat_map(|ss| &ss.folder_states)
                 .find(|fs| fs.folder.id == id as i64)
                 .map(|fs| fs.expanded)
                 .unwrap_or(true);
@@ -392,6 +463,51 @@ pub fn run() -> anyhow::Result<()> {
                     s.current_articles.clear();
                     s.article_model.set_vec(vec![]);
                 }
+            }
+        }
+    });
+
+    // ── Source toggle / remove ────────────────────────────────────────────────
+
+    window.on_source_toggled({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |id| {
+            let mut s = state.borrow_mut();
+            let now_expanded = s
+                .source_states
+                .iter()
+                .find(|ss| ss.source.id == id as i64)
+                .map(|ss| ss.source.expanded)
+                .unwrap_or(true);
+            if let Err(e) = s.store.set_source_expanded(id as i64, !now_expanded) {
+                log::warn!("set_source_expanded: {e}");
+            }
+            s.reload_sidebar();
+            if let Some(win) = window_weak.upgrade() {
+                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
+            }
+        }
+    });
+
+    window.on_remove_source({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |source_id| {
+            let mut s = state.borrow_mut();
+            if let Err(e) = s.store.delete_source(source_id as i64) {
+                log::warn!("remove_source: {e}");
+                return;
+            }
+            s.reload_sidebar();
+            if let Some(win) = window_weak.upgrade() {
+                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
+                win.set_selected_feed_id(-1);
+                win.set_selected_folder_id(-2);
+                win.set_selected_article_id(-1);
+                win.set_article_has_content(false);
+                s.current_articles.clear();
+                s.article_model.set_vec(vec![]);
             }
         }
     });
@@ -606,7 +722,7 @@ pub fn run() -> anyhow::Result<()> {
                 }
             });
 
-            let next_idx = match current_idx {
+            let mut next_idx = match current_idx {
                 None => if delta > 0 { 0 } else { count - 1 },
                 Some(i) => {
                     let next = i as i64 + delta as i64;
@@ -614,11 +730,19 @@ pub fn run() -> anyhow::Result<()> {
                 }
             };
 
+            // Skip SIDEBAR_SOURCE rows.
+            while let Some(item) = s.feed_model.row_data(next_idx) {
+                if item.kind != SIDEBAR_SOURCE { break; }
+                let candidate = next_idx as i64 + delta as i64;
+                if candidate < 0 || candidate >= count as i64 { break; }
+                next_idx = candidate as usize;
+            }
+
             if let Some(item) = s.feed_model.row_data(next_idx) {
                 drop(s);
                 if item.kind == SIDEBAR_FOLDER {
                     win.invoke_folder_selected(item.id);
-                } else {
+                } else if item.kind == SIDEBAR_FEED {
                     win.invoke_feed_selected(item.id);
                 }
             }
@@ -632,9 +756,11 @@ pub fn run() -> anyhow::Result<()> {
             let mut s = state.borrow_mut();
             let result = match s.selected {
                 Selection::Feed(id) => s.store.mark_all_read_feed(id),
-                Selection::Folder(id) if id == UNFILED_FOLDER_ID => s.store.mark_all_read_unfiled(),
-                Selection::Folder(id) => s.store.mark_all_read_folder(id),
-                Selection::None => return,
+                Selection::Folder { folder_id, source_id } if folder_id == UNFILED_FOLDER_ID => {
+                    s.store.mark_all_read_unfiled_for_source(source_id)
+                }
+                Selection::Folder { folder_id, .. } => s.store.mark_all_read_folder(folder_id),
+                Selection::None | Selection::Source(_) => return,
             };
             if let Err(e) = result {
                 log::warn!("mark_all_read: {e}");
@@ -704,7 +830,7 @@ pub fn run() -> anyhow::Result<()> {
                     .map(|offset| (start + offset) % count)
                     .find(|&i| {
                         s.feed_model.row_data(i)
-                            .map(|item| item.unread_count > 0)
+                            .map(|item| item.unread_count > 0 && item.kind != SIDEBAR_SOURCE)
                             .unwrap_or(false)
                     })
                     .and_then(|i| s.feed_model.row_data(i).map(|item| (item.kind, item.id)))
@@ -817,13 +943,31 @@ pub fn run() -> anyhow::Result<()> {
                                     let mut k = i + 1;
                                     while k < count {
                                         if let Some(row) = model.row_data(k) {
-                                            if row.kind == SIDEBAR_FOLDER { break; }
+                                            if row.kind == SIDEBAR_FOLDER || row.kind == SIDEBAR_SOURCE { break; }
                                             total += row.unread_count;
                                         }
                                         k += 1;
                                     }
                                     folder.unread_count = total;
                                     model.set_row_data(i, folder);
+                                }
+                            }
+                        }
+                        // Recompute source totals
+                        for i in 0..count {
+                            if let Some(mut source) = model.row_data(i) {
+                                if source.kind == SIDEBAR_SOURCE {
+                                    let mut total = 0i32;
+                                    let mut k = i + 1;
+                                    while k < count {
+                                        if let Some(row) = model.row_data(k) {
+                                            if row.kind == SIDEBAR_SOURCE { break; }
+                                            if row.kind == SIDEBAR_FOLDER { total += row.unread_count; }
+                                        }
+                                        k += 1;
+                                    }
+                                    source.unread_count = total;
+                                    model.set_row_data(i, source);
                                 }
                             }
                         }

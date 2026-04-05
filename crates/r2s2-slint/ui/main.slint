@@ -25,6 +25,8 @@ export component AppWindow inherits Window {
     callback feed-selected(int);
     callback folder-selected(int);
     callback folder-toggled(int);
+    callback source-toggled(int);
+    callback remove-source(int);
     callback rename-folder(int, string);
     callback remove-feed(int);
 
@@ -152,6 +154,12 @@ export component AppWindow inherits Window {
                 }
                 folder-toggled(id) => {
                     root.folder-toggled(id);
+                }
+                source-toggled(id) => {
+                    root.source-toggled(id);
+                }
+                remove-source(id) => {
+                    root.remove-source(id);
                 }
                 rename-folder(id, name) => {
                     root.rename-folder(id, name);
