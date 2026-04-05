@@ -1,7 +1,7 @@
 use anyhow::Context;
 use rusqlite::Connection;
 
-const CURRENT_VERSION: u32 = 1;
+const CURRENT_VERSION: u32 = 2;
 
 pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys = ON;")
@@ -13,6 +13,9 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
 
     if version < 1 {
         migrate_v1(conn)?;
+    }
+    if version < 2 {
+        migrate_v2(conn)?;
     }
 
     Ok(())
@@ -72,6 +75,37 @@ fn migrate_v1(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn migrate_v2(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE sources (
+            id               INTEGER PRIMARY KEY,
+            kind             TEXT    NOT NULL CHECK (kind IN ('local', 'feedly')),
+            name             TEXT    NOT NULL,
+            access_token     TEXT,
+            refresh_token    TEXT,
+            token_expires_at TEXT,
+            feedly_user_id   TEXT,
+            expanded         INTEGER NOT NULL DEFAULT 1
+        );
+
+        INSERT INTO sources (id, kind, name) VALUES (1, 'local', 'Local');
+
+        ALTER TABLE folders ADD COLUMN source_id INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE feeds    ADD COLUMN source_id INTEGER NOT NULL DEFAULT 1;
+
+        CREATE INDEX idx_folders_source_id ON folders(source_id);
+        CREATE INDEX idx_feeds_source_id   ON feeds(source_id);
+        ",
+    )
+    .context("create v2 schema")?;
+
+    conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_VERSION};"))
+        .context("set user_version")?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +151,28 @@ mod tests {
             .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
             .unwrap();
         assert_eq!(fk, 1);
+    }
+
+    #[test]
+    fn migration_v2_creates_sources_table() {
+        let db = open();
+        let count: i64 = db
+            .query_row("SELECT COUNT(*) FROM sources WHERE id = 1 AND kind = 'local'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn existing_folders_and_feeds_get_source_id_1() {
+        let db = open();
+        // Insert a folder and feed
+        db.execute("INSERT INTO folders (name) VALUES ('Test')", []).unwrap();
+        let folder_id: i64 = db.query_row("SELECT id FROM folders WHERE name='Test'", [], |r| r.get(0)).unwrap();
+        db.execute("INSERT INTO feeds (folder_id, url) VALUES (?1, 'https://example.com/rss')", [folder_id]).unwrap();
+        // Verify source_id was set by default
+        let src: i64 = db.query_row("SELECT source_id FROM folders WHERE name='Test'", [], |r| r.get(0)).unwrap();
+        assert_eq!(src, 1);
+        let src: i64 = db.query_row("SELECT source_id FROM feeds WHERE url='https://example.com/rss'", [], |r| r.get(0)).unwrap();
+        assert_eq!(src, 1);
     }
 }

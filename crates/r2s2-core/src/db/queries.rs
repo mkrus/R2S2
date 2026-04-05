@@ -1,31 +1,145 @@
 use anyhow::Context;
 use rusqlite::{params, Connection};
 
-use crate::model::{Article, Feed, Folder, UNFILED_FOLDER_ID};
+use crate::model::{Article, Feed, FeedlyCredentials, Folder, Source, SourceKind, UNFILED_FOLDER_ID};
 use crate::store::FeedMetaUpdate;
+
+// ── Sources ───────────────────────────────────────────────────────────────────
+
+pub fn get_sources(conn: &Connection) -> anyhow::Result<Vec<Source>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, kind, name, access_token, refresh_token, token_expires_at, feedly_user_id, expanded
+         FROM sources ORDER BY id",
+    )?;
+    let sources = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, i64>(7)?,
+            ))
+        })?
+        .map(|r| {
+            let (id, kind_str, name, access_token, refresh_token, token_expires_at, feedly_user_id, expanded) = r?;
+            let kind = kind_str.parse::<SourceKind>()?;
+            let feedly_credentials = match (access_token, refresh_token, feedly_user_id) {
+                (Some(at), Some(rt), Some(uid)) => Some(FeedlyCredentials {
+                    access_token: at,
+                    refresh_token: rt,
+                    token_expires_at: token_expires_at.and_then(|s| s.parse().ok()),
+                    feedly_user_id: uid,
+                }),
+                _ => None,
+            };
+            Ok(Source { id, kind, name, feedly_credentials, expanded: expanded != 0 })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(sources)
+}
+
+pub fn insert_feedly_source(
+    conn: &Connection,
+    name: &str,
+    creds: &FeedlyCredentials,
+) -> anyhow::Result<i64> {
+    conn.execute(
+        "INSERT INTO sources (kind, name, access_token, refresh_token, token_expires_at, feedly_user_id)
+         VALUES ('feedly', ?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![
+            name,
+            creds.access_token,
+            creds.refresh_token,
+            creds.token_expires_at.map(|dt| dt.to_rfc3339()),
+            creds.feedly_user_id,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn update_feedly_credentials(
+    conn: &Connection,
+    source_id: i64,
+    creds: &FeedlyCredentials,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE sources SET access_token=?1, refresh_token=?2, token_expires_at=?3, feedly_user_id=?4
+         WHERE id=?5",
+        rusqlite::params![
+            creds.access_token,
+            creds.refresh_token,
+            creds.token_expires_at.map(|dt| dt.to_rfc3339()),
+            creds.feedly_user_id,
+            source_id,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn delete_source(conn: &Connection, source_id: i64) -> anyhow::Result<()> {
+    // Manually cascade: delete feeds (articles cascade via FK from v1),
+    // then folders, then the source. Guard against deleting the Local source.
+    conn.execute(
+        "DELETE FROM feeds WHERE source_id = ?1",
+        rusqlite::params![source_id],
+    )
+    .context("delete_source: delete feeds")?;
+    conn.execute(
+        "DELETE FROM folders WHERE source_id = ?1",
+        rusqlite::params![source_id],
+    )
+    .context("delete_source: delete folders")?;
+    conn.execute(
+        "DELETE FROM sources WHERE id = ?1 AND id != 1",
+        rusqlite::params![source_id],
+    )
+    .context("delete_source")?;
+    Ok(())
+}
+
+pub fn set_source_expanded(conn: &Connection, source_id: i64, expanded: bool) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE sources SET expanded = ?1 WHERE id = ?2",
+        rusqlite::params![expanded as i64, source_id],
+    )
+    .context("set_source_expanded")?;
+    Ok(())
+}
 
 // ── Folders ──────────────────────────────────────────────────────────────────
 
 pub fn get_folders(conn: &Connection) -> anyhow::Result<Vec<Folder>> {
     let mut stmt = conn
-        .prepare("SELECT id, name, position FROM folders ORDER BY position, id")
+        .prepare("SELECT id, source_id, name, position FROM folders ORDER BY position, id")
         .context("prepare get_folders")?;
     let rows = stmt
         .query_map([], |r| {
             Ok(Folder {
                 id: r.get(0)?,
-                name: r.get(1)?,
-                position: r.get(2)?,
+                source_id: r.get(1)?,
+                name: r.get(2)?,
+                position: r.get(3)?,
             })
         })
         .context("query get_folders")?;
     rows.collect::<Result<_, _>>().context("collect folders")
 }
 
-pub fn insert_folder(conn: &Connection, name: &str) -> anyhow::Result<i64> {
-    conn.execute("INSERT INTO folders (name) VALUES (?1)", params![name])
-        .context("insert_folder")?;
+pub fn insert_folder_in_source(conn: &Connection, name: &str, source_id: i64) -> anyhow::Result<i64> {
+    conn.execute(
+        "INSERT INTO folders (name, source_id) VALUES (?1, ?2)",
+        rusqlite::params![name, source_id],
+    )
+    .context("insert_folder_in_source")?;
     Ok(conn.last_insert_rowid())
+}
+
+pub fn insert_folder(conn: &Connection, name: &str) -> anyhow::Result<i64> {
+    insert_folder_in_source(conn, name, 1)
 }
 
 pub fn delete_folder(conn: &Connection, folder_id: i64) -> anyhow::Result<()> {
@@ -48,7 +162,7 @@ pub fn rename_folder(conn: &Connection, folder_id: i64, name: &str) -> anyhow::R
 pub fn get_feeds(conn: &Connection) -> anyhow::Result<Vec<Feed>> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, folder_id, url, title, site_url, etag, last_modified, feedly_id, position
+            "SELECT id, source_id, folder_id, url, title, site_url, etag, last_modified, feedly_id, position
              FROM feeds ORDER BY position, id",
         )
         .context("prepare get_feeds")?;
@@ -56,18 +170,37 @@ pub fn get_feeds(conn: &Connection) -> anyhow::Result<Vec<Feed>> {
         .query_map([], |r| {
             Ok(Feed {
                 id: r.get(0)?,
-                folder_id: r.get(1)?,
-                url: r.get(2)?,
-                title: r.get(3)?,
-                site_url: r.get(4)?,
-                etag: r.get(5)?,
-                last_modified: r.get(6)?,
-                feedly_id: r.get(7)?,
-                position: r.get(8)?,
+                source_id: r.get(1)?,
+                folder_id: r.get(2)?,
+                url: r.get(3)?,
+                title: r.get(4)?,
+                site_url: r.get(5)?,
+                etag: r.get(6)?,
+                last_modified: r.get(7)?,
+                feedly_id: r.get(8)?,
+                position: r.get(9)?,
             })
         })
         .context("query get_feeds")?;
     rows.collect::<Result<_, _>>().context("collect feeds")
+}
+
+pub fn insert_feed_in_source(
+    conn: &Connection,
+    url: &str,
+    folder_id: Option<i64>,
+    source_id: i64,
+) -> anyhow::Result<i64> {
+    conn.execute(
+        "INSERT INTO feeds (url, folder_id, source_id) VALUES (?1, ?2, ?3)
+         ON CONFLICT(url) DO NOTHING",
+        rusqlite::params![url, folder_id, source_id],
+    )
+    .context("insert_feed_in_source")?;
+    let id: i64 = conn
+        .query_row("SELECT id FROM feeds WHERE url = ?1", rusqlite::params![url], |r| r.get(0))
+        .context("insert_feed_in_source: get id")?;
+    Ok(id)
 }
 
 pub fn insert_feed(
@@ -75,12 +208,7 @@ pub fn insert_feed(
     url: &str,
     folder_id: Option<i64>,
 ) -> anyhow::Result<i64> {
-    conn.execute(
-        "INSERT INTO feeds (url, folder_id) VALUES (?1, ?2)",
-        params![url, folder_id],
-    )
-    .context("insert_feed")?;
-    Ok(conn.last_insert_rowid())
+    insert_feed_in_source(conn, url, folder_id, 1)
 }
 
 pub fn delete_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<()> {
@@ -152,33 +280,34 @@ pub fn get_articles_for_feed(
 pub fn get_articles_for_folder(
     conn: &Connection,
     folder_id: i64,
+    source_id: i64,
 ) -> anyhow::Result<Vec<Article>> {
     // The synthetic "Unfiled" folder uses UNFILED_FOLDER_ID; its feeds have folder_id IS NULL.
-    let sql = if folder_id == UNFILED_FOLDER_ID {
-        format!(
+    if folder_id == UNFILED_FOLDER_ID {
+        let sql = format!(
             "SELECT {ARTICLE_COLUMNS_PREFIXED} FROM articles a
              JOIN feeds f ON f.id = a.feed_id
-             WHERE f.folder_id IS NULL
+             WHERE f.folder_id IS NULL AND f.source_id = ?1
              ORDER BY a.is_read ASC, a.published_at DESC"
-        )
+        );
+        let mut stmt = conn.prepare(&sql).context("prepare get_articles_for_folder (unfiled)")?;
+        let rows = stmt
+            .query_map(params![source_id], row_to_article)
+            .context("query articles for folder")?;
+        rows.collect::<Result<_, _>>().context("collect articles")
     } else {
-        format!(
+        let sql = format!(
             "SELECT {ARTICLE_COLUMNS_PREFIXED} FROM articles a
              JOIN feeds f ON f.id = a.feed_id
              WHERE f.folder_id = ?1
              ORDER BY a.is_read ASC, a.published_at DESC"
-        )
-    };
-    let mut stmt = conn
-        .prepare(&sql)
-        .context("prepare get_articles_for_folder")?;
-    let rows = if folder_id == UNFILED_FOLDER_ID {
-        stmt.query_map([], row_to_article)
-    } else {
-        stmt.query_map(params![folder_id], row_to_article)
+        );
+        let mut stmt = conn.prepare(&sql).context("prepare get_articles_for_folder")?;
+        let rows = stmt
+            .query_map(params![folder_id], row_to_article)
+            .context("query articles for folder")?;
+        rows.collect::<Result<_, _>>().context("collect articles")
     }
-    .context("query articles for folder")?;
-    rows.collect::<Result<_, _>>().context("collect articles")
 }
 
 const ARTICLE_COLUMNS_PREFIXED: &str =
@@ -241,6 +370,16 @@ pub fn mark_all_read_unfiled(conn: &Connection) -> anyhow::Result<()> {
         [],
     )
     .context("mark_all_read_unfiled")?;
+    Ok(())
+}
+
+pub fn mark_all_read_unfiled_for_source(conn: &Connection, source_id: i64) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE articles SET is_read = 1
+         WHERE feed_id IN (SELECT id FROM feeds WHERE folder_id IS NULL AND source_id = ?1)",
+        rusqlite::params![source_id],
+    )
+    .context("mark_all_read_unfiled_for_source")?;
     Ok(())
 }
 
@@ -334,6 +473,7 @@ mod tests {
         assert_eq!(folders.len(), 1);
         assert_eq!(folders[0].id, id);
         assert_eq!(folders[0].name, "Tech");
+        assert_eq!(folders[0].source_id, 1);
     }
 
     #[test]
@@ -346,6 +486,7 @@ mod tests {
         assert_eq!(feeds[0].id, feed_id);
         assert_eq!(feeds[0].url, "https://example.com/rss");
         assert_eq!(feeds[0].folder_id, Some(folder_id));
+        assert_eq!(feeds[0].source_id, 1);
     }
 
     #[test]
@@ -427,7 +568,7 @@ mod tests {
         upsert_articles(&db, &[make_article(feed2, "b1", false)]).unwrap();
 
         super::mark_all_read_folder(&db, folder_id).unwrap();
-        assert!(get_articles_for_folder(&db, folder_id)
+        assert!(get_articles_for_folder(&db, folder_id, 1)
             .unwrap()
             .iter()
             .all(|a| a.is_read));
