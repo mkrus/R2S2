@@ -539,6 +539,116 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
+    window.on_navigate_sidebar({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |delta| {
+            let s = state.borrow();
+            let Some(win) = window_weak.upgrade() else { return };
+            let count = s.feed_model.row_count();
+            if count == 0 { return; }
+
+            // Find current selection in the feed model.
+            let sel_feed = win.get_selected_feed_id();
+            let sel_folder = win.get_selected_folder_id();
+            let current_idx = (0..count).find(|&i| {
+                if let Some(item) = s.feed_model.row_data(i) {
+                    (item.kind == 1 && item.id == sel_feed)
+                        || (item.kind == 0 && item.id == sel_folder)
+                } else {
+                    false
+                }
+            });
+
+            let next_idx = match current_idx {
+                None => if delta > 0 { 0 } else { count - 1 },
+                Some(i) => {
+                    let next = i as i64 + delta as i64;
+                    next.clamp(0, count as i64 - 1) as usize
+                }
+            };
+
+            if let Some(item) = s.feed_model.row_data(next_idx) {
+                drop(s);
+                if item.kind == 0 {
+                    win.invoke_folder_selected(item.id);
+                } else {
+                    win.invoke_feed_selected(item.id);
+                }
+            }
+        }
+    });
+
+    window.on_next_unread({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let Some(win) = window_weak.upgrade() else { return };
+
+            // 1. Try to find the next unread article within the current source.
+            {
+                let s = state.borrow();
+                let len = s.current_articles.len();
+                if len > 0 {
+                    let current_id = win.get_selected_article_id() as i64;
+                    let current_idx =
+                        s.current_articles.iter().position(|a| a.id == current_id);
+                    let start = current_idx.map(|i| i + 1).unwrap_or(0);
+                    let found = (0..len)
+                        .map(|offset| (start + offset) % len)
+                        .find(|&i| !s.current_articles[i].is_read);
+                    if let Some(idx) = found {
+                        let next_id = s.current_articles[idx].id;
+                        drop(s);
+                        win.invoke_article_selected(next_id as i32);
+                        return;
+                    }
+                }
+            }
+
+            // 2. No unread in current source — find the next sidebar item with
+            //    unread_count > 0, starting after the currently selected entry.
+            let next_source: Option<(i32, i32)> = {
+                let s = state.borrow();
+                let count = s.feed_model.row_count();
+                if count == 0 { return; }
+                let sel_feed = win.get_selected_feed_id();
+                let sel_folder = win.get_selected_folder_id();
+                let current_sidebar_idx = (0..count).find(|&i| {
+                    s.feed_model.row_data(i).map(|item| {
+                        (item.kind == 1 && item.id == sel_feed)
+                            || (item.kind == 0 && item.id == sel_folder)
+                    }).unwrap_or(false)
+                });
+                let start = current_sidebar_idx.map(|i| i + 1).unwrap_or(0);
+                (0..count)
+                    .map(|offset| (start + offset) % count)
+                    .find(|&i| {
+                        s.feed_model.row_data(i)
+                            .map(|item| item.unread_count > 0)
+                            .unwrap_or(false)
+                    })
+                    .and_then(|i| s.feed_model.row_data(i).map(|item| (item.kind, item.id)))
+            };
+
+            if let Some((kind, id)) = next_source {
+                // Navigate to that source (mutably borrows state internally).
+                if kind == 0 {
+                    win.invoke_folder_selected(id);
+                } else {
+                    win.invoke_feed_selected(id);
+                }
+                // Select the first unread in the newly loaded article list.
+                let s = state.borrow();
+                if let Some(idx) = s.current_articles.iter().position(|a| !a.is_read) {
+                    let next_id = s.current_articles[idx].id;
+                    drop(s);
+                    win.invoke_article_selected(next_id as i32);
+                }
+            }
+        }
+    });
+
     window.on_open_in_browser({
         let state = state.clone();
         move || {

@@ -60,13 +60,13 @@ export component ArticleView {
                     Rectangle {
                         height: 28px;
                         width: 140px;
-                        background: touch-open.has-hover
-                            ? Palette.accent-background.darker(0.15)
-                            : Palette.accent-background;
+                        background: touch-open.has-hover ? Palette.accent-background.darker(0.15) : Palette.accent-background;
                         border-radius: 4px;
 
                         touch-open := TouchArea {
-                            clicked => { root.open-in-browser(); }
+                            clicked => {
+                                root.open-in-browser();
+                            }
                         }
 
                         Text {
@@ -79,7 +79,10 @@ export component ArticleView {
                     }
 
                     // Divider
-                    Rectangle { height: 1px; background: Palette.border; }
+                    Rectangle {
+                        height: 1px;
+                        background: Palette.border;
+                    }
 
                     // Body
                     Text {

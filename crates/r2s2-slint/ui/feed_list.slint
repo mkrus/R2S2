@@ -5,12 +5,18 @@ export component FeedList {
     in property <[FeedListItem]> items;
     in property <int> selected-feed-id: -1;
     in property <int> selected-folder-id: -1;
+    in property <bool> has-focus: false;
 
     callback feed-selected(int);
     callback folder-selected(int);
     callback folder-toggled(int);
     callback rename-folder(int, string);
     callback remove-feed(int);
+
+    // Focus indicator
+    Rectangle {
+        border-width: root.has-focus ? 2px : 0;
+        border-color: Palette.accent-background;
 
     ListView {
         for item in root.items : Rectangle {
@@ -145,5 +151,6 @@ export component FeedList {
                 }
             }
         }
+    }
     }
 }

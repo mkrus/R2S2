@@ -46,9 +46,14 @@ export component AppWindow inherits Window {
     callback add-feed-menu();
     callback import-opml();
 
-    // ── Article navigation ────────────────────────────────────────────────────
+    // ── Navigation ───────────────────────────────────────────────────────────
     // delta: -1 = previous, +1 = next
     callback navigate-article(int);
+    callback navigate-sidebar(int);
+    callback next-unread();
+
+    // 0 = feed list, 1 = article list
+    in-out property <int> focused-panel: 1;
 
     // ── Menu bar ──────────────────────────────────────────────────────────────
     MenuBar {
@@ -82,12 +87,32 @@ export component AppWindow inherits Window {
                     return accept;
                 }
             }
+            if (e.text == "n" && !e.modifiers.meta && !e.modifiers.control) {
+                root.next-unread();
+                return accept;
+            }
+            if (e.text == Key.LeftArrow || e.text == "h") {
+                if (root.focused-panel > 0) { root.focused-panel -= 1; }
+                return accept;
+            }
+            if (e.text == Key.RightArrow || e.text == "l") {
+                if (root.focused-panel < 1) { root.focused-panel += 1; }
+                return accept;
+            }
             if (e.text == Key.UpArrow || e.text == "k") {
-                root.navigate-article(-1);
+                if (root.focused-panel == 0) {
+                    root.navigate-sidebar(-1);
+                } else {
+                    root.navigate-article(-1);
+                }
                 return accept;
             }
             if (e.text == Key.DownArrow || e.text == "j") {
-                root.navigate-article(1);
+                if (root.focused-panel == 0) {
+                    root.navigate-sidebar(1);
+                } else {
+                    root.navigate-article(1);
+                }
                 return accept;
             }
             reject
@@ -102,6 +127,7 @@ export component AppWindow inherits Window {
                 items: feed-items;
                 selected-feed-id: selected-feed-id;
                 selected-folder-id: selected-folder-id;
+                has-focus: root.focused-panel == 0;
                 feed-selected(id) => { root.feed-selected(id); }
                 folder-selected(id) => { root.folder-selected(id); }
                 folder-toggled(id) => { root.folder-toggled(id); }
@@ -118,6 +144,7 @@ export component AppWindow inherits Window {
                 width: article-list-width;
                 items: article-items;
                 selected-article-id: selected-article-id;
+                has-focus: root.focused-panel == 1;
                 article-selected(id) => { root.article-selected(id); }
             }
 

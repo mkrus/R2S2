@@ -4,8 +4,14 @@ import { ListView, Palette } from "std-widgets.slint";
 export component ArticleList {
     in property <[ArticleItem]> items;
     in property <int> selected-article-id: -1;
+    in property <bool> has-focus: false;
 
     callback article-selected(int);
+
+    // Focus indicator
+    Rectangle {
+        border-width: root.has-focus ? 2px : 0;
+        border-color: Palette.accent-background;
 
     ListView {
         for item in root.items : Rectangle {
@@ -50,5 +56,6 @@ export component ArticleList {
                 background: Palette.border;
             }
         }
+    }
     }
 }
