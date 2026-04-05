@@ -51,6 +51,7 @@ export component AppWindow inherits Window {
     callback navigate-article(int);
     callback navigate-sidebar(int);
     callback next-unread();
+    callback mark-all-read();
 
     // 0 = feed list, 1 = article list
     in-out property <int> focused-panel: 1;
@@ -61,11 +62,16 @@ export component AppWindow inherits Window {
             title: "File";
             MenuItem {
                 title: "Add Feed…";
-                activated => { root.add-feed-menu(); }
+                activated => {
+                    root.add-feed-menu();
+                }
             }
+
             MenuItem {
                 title: "Import OPML…";
-                activated => { root.import-opml(); }
+                activated => {
+                    root.import-opml();
+                }
             }
         }
     }
@@ -73,7 +79,9 @@ export component AppWindow inherits Window {
     // ── Keyboard shortcut scope ───────────────────────────────────────────────
     // Slint 1.x MenuItem has no `shortcut` property; we use a FocusScope instead.
     callback focus-shortcuts();
-    focus-shortcuts() => { scope.focus(); }
+    focus-shortcuts() => {
+        scope.focus();
+    }
 
     scope := FocusScope {
         key-pressed(e) => {
@@ -91,12 +99,20 @@ export component AppWindow inherits Window {
                 root.next-unread();
                 return accept;
             }
-            if (e.text == Key.LeftArrow || e.text == "h") {
-                if (root.focused-panel > 0) { root.focused-panel -= 1; }
+            if (e.text == "l" && !e.modifiers.meta && !e.modifiers.control) {
+                root.mark-all-read();
                 return accept;
             }
-            if (e.text == Key.RightArrow || e.text == "l") {
-                if (root.focused-panel < 1) { root.focused-panel += 1; }
+            if (e.text == Key.LeftArrow) {
+                if (root.focused-panel > 0) {
+                    root.focused-panel -= 1;
+                }
+                return accept;
+            }
+            if (e.text == Key.RightArrow) {
+                if (root.focused-panel < 1) {
+                    root.focused-panel += 1;
+                }
                 return accept;
             }
             if (e.text == Key.UpArrow || e.text == "k") {
@@ -128,16 +144,28 @@ export component AppWindow inherits Window {
                 selected-feed-id: selected-feed-id;
                 selected-folder-id: selected-folder-id;
                 has-focus: root.focused-panel == 0;
-                feed-selected(id) => { root.feed-selected(id); }
-                folder-selected(id) => { root.folder-selected(id); }
-                folder-toggled(id) => { root.folder-toggled(id); }
-                rename-folder(id, name) => { root.rename-folder(id, name); }
-                remove-feed(id) => { root.remove-feed(id); }
+                feed-selected(id) => {
+                    root.feed-selected(id);
+                }
+                folder-selected(id) => {
+                    root.folder-selected(id);
+                }
+                folder-toggled(id) => {
+                    root.folder-toggled(id);
+                }
+                rename-folder(id, name) => {
+                    root.rename-folder(id, name);
+                }
+                remove-feed(id) => {
+                    root.remove-feed(id);
+                }
             }
 
             Splitter {
                 panel-width: sidebar-width;
-                resized(w) => { sidebar-width = w; }
+                resized(w) => {
+                    sidebar-width = w;
+                }
             }
 
             ArticleList {
@@ -145,12 +173,16 @@ export component AppWindow inherits Window {
                 items: article-items;
                 selected-article-id: selected-article-id;
                 has-focus: root.focused-panel == 1;
-                article-selected(id) => { root.article-selected(id); }
+                article-selected(id) => {
+                    root.article-selected(id);
+                }
             }
 
             Splitter {
                 panel-width: article-list-width;
-                resized(w) => { article-list-width = w; }
+                resized(w) => {
+                    article-list-width = w;
+                }
             }
 
             ArticleView {
@@ -159,7 +191,9 @@ export component AppWindow inherits Window {
                 body: article-body;
                 published-at: article-published-at;
                 has-article: article-has-content;
-                open-in-browser() => { root.open-in-browser(); }
+                open-in-browser() => {
+                    root.open-in-browser();
+                }
             }
         }
     }

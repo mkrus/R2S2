@@ -579,6 +579,39 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
+    window.on_mark_all_read({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let mut s = state.borrow_mut();
+            let result = match s.selected {
+                Selection::Feed(id) => s.store.mark_all_read_feed(id),
+                Selection::Folder(id) if id == -1 => s.store.mark_all_read_unfiled(),
+                Selection::Folder(id) => s.store.mark_all_read_folder(id),
+                Selection::None => return,
+            };
+            if let Err(e) = result {
+                log::warn!("mark_all_read: {e}");
+                return;
+            }
+            // Update in-memory article list and model.
+            for a in s.current_articles.iter_mut() { a.is_read = true; }
+            for i in 0..s.article_model.row_count() {
+                if let Some(mut item) = s.article_model.row_data(i) {
+                    if !item.is_read {
+                        item.is_read = true;
+                        s.article_model.set_row_data(i, item);
+                    }
+                }
+            }
+            // Zero out unread counts in the sidebar.
+            s.reload_sidebar();
+            if let Some(win) = window_weak.upgrade() {
+                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
+            }
+        }
+    });
+
     window.on_next_unread({
         let state = state.clone();
         let window_weak = window.as_weak();

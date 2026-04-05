@@ -234,6 +234,16 @@ pub fn mark_all_read_folder(conn: &Connection, folder_id: i64) -> anyhow::Result
     Ok(())
 }
 
+pub fn mark_all_read_unfiled(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE articles SET is_read = 1
+         WHERE feed_id IN (SELECT id FROM feeds WHERE folder_id IS NULL)",
+        [],
+    )
+    .context("mark_all_read_unfiled")?;
+    Ok(())
+}
+
 pub fn first_unread_article(
     conn: &Connection,
     feed_id: i64,

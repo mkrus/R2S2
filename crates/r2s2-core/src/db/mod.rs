@@ -90,6 +90,10 @@ impl SqliteStore {
         queries::mark_all_read_folder(&self.conn, folder_id)
     }
 
+    pub fn mark_all_read_unfiled(&self) -> anyhow::Result<()> {
+        queries::mark_all_read_unfiled(&self.conn)
+    }
+
     pub fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>> {
         queries::first_unread_article(&self.conn, feed_id)
     }
