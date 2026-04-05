@@ -865,6 +865,36 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
+    // ── Feedly ────────────────────────────────────────────────────────────────
+
+    window.on_connect_feedly({
+        let state = state.clone();
+        move || {
+            let client_id = std::env::var("FEEDLY_CLIENT_ID").unwrap_or_default();
+            let client_secret = std::env::var("FEEDLY_CLIENT_SECRET").unwrap_or_default();
+            if client_id.is_empty() || client_secret.is_empty() {
+                log::error!(
+                    "connect_feedly: set FEEDLY_CLIENT_ID and FEEDLY_CLIENT_SECRET env vars"
+                );
+                return;
+            }
+            let tx = state.borrow().tx_cmd.clone();
+            let _ = tx.try_send(SyncCommand::ConnectFeedly { client_id, client_secret });
+        }
+    });
+
+    window.on_source_added({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |_source_id| {
+            let mut s = state.borrow_mut();
+            s.reload_sidebar();
+            if let Some(win) = window_weak.upgrade() {
+                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
+            }
+        }
+    });
+
     // ── Sync loop ─────────────────────────────────────────────────────────────
 
     let fetcher = Arc::new(HttpFetcher::new()?);
@@ -976,6 +1006,13 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 UiUpdate::SyncError { feed_id, message } => {
                     log::warn!("sync error for feed {feed_id}: {message}");
+                }
+                UiUpdate::SourceAdded { source_id } => {
+                    slint::invoke_from_event_loop(move || {
+                        let Some(win) = window_weak.upgrade() else { return };
+                        win.invoke_source_added(source_id as i32);
+                    })
+                    .ok();
                 }
             }
         }

@@ -1,4 +1,4 @@
-use crate::model::{Feed, Folder, FolderState, UNFILED_FOLDER_ID};
+use crate::model::{Feed, Folder, FolderState, Source, SourceState, UNFILED_FOLDER_ID};
 use crate::store::FeedStore;
 
 /// Validate a URL string minimally (must have http/https scheme).
@@ -56,7 +56,12 @@ pub fn build_folder_states(
     let unfiled = feeds_by_folder.remove(&None).unwrap_or_default();
     if !unfiled.is_empty() {
         states.push(FolderState {
-            folder: Folder { id: UNFILED_FOLDER_ID, name: "Unfiled".to_string(), position: i32::MAX },
+            folder: Folder {
+                id: UNFILED_FOLDER_ID,
+                source_id: 1,
+                name: "Unfiled".to_string(),
+                position: i32::MAX,
+            },
             feeds: unfiled,
             expanded: true,
             unread_count: 0,
@@ -64,6 +69,40 @@ pub fn build_folder_states(
     }
 
     Ok(states)
+}
+
+/// Build the full in-memory tree from raw DB rows.
+pub fn build_source_states(
+    sources: Vec<Source>,
+    folders: Vec<Folder>,
+    feeds: Vec<Feed>,
+    store: &dyn FeedStore,
+) -> anyhow::Result<Vec<SourceState>> {
+    // Partition folders and feeds by source_id (no clones).
+    let mut folders_by_source: std::collections::HashMap<i64, Vec<Folder>> =
+        folders.into_iter().fold(std::collections::HashMap::new(), |mut map, f| {
+            map.entry(f.source_id).or_default().push(f);
+            map
+        });
+    let mut feeds_by_source: std::collections::HashMap<i64, Vec<Feed>> =
+        feeds.into_iter().fold(std::collections::HashMap::new(), |mut map, f| {
+            map.entry(f.source_id).or_default().push(f);
+            map
+        });
+
+    let mut result = Vec::new();
+    for source in sources {
+        let src_folders = folders_by_source.remove(&source.id).unwrap_or_default();
+        let src_feeds = feeds_by_source.remove(&source.id).unwrap_or_default();
+        let folder_states = build_folder_states(src_folders, src_feeds, store)?;
+        let total_unread: i32 = folder_states
+            .iter()
+            .flat_map(|fs| &fs.feeds)
+            .map(|f| store.get_folder_expanded(f.id).map(|_| 0).unwrap_or(0))
+            .sum();
+        result.push(SourceState { source, folder_states, total_unread });
+    }
+    Ok(result)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -116,12 +155,18 @@ mod tests {
         fn insert_folder(&self, _: &str) -> anyhow::Result<i64> {
             Ok(1)
         }
+        fn insert_folder_in_source(&self, name: &str, _source_id: i64) -> anyhow::Result<i64> {
+            self.insert_folder(name)
+        }
         fn delete_folder(&self, _: i64) -> anyhow::Result<()> {
             Ok(())
         }
         fn insert_feed(&self, url: &str, folder_id: Option<i64>) -> anyhow::Result<i64> {
             self.inserted_feeds.lock().unwrap().push((url.to_string(), folder_id));
             Ok(1)
+        }
+        fn insert_feed_in_source(&self, url: &str, folder_id: Option<i64>, _source_id: i64) -> anyhow::Result<i64> {
+            self.insert_feed(url, folder_id)
         }
         fn delete_feed(&self, _: i64) -> anyhow::Result<()> {
             Ok(())
@@ -156,13 +201,13 @@ mod tests {
     fn build_folder_states_groups_feeds() {
         let store = FakeStore::default();
         let folders = vec![
-            Folder { id: 1, name: "Tech".into(), position: 0 },
+            Folder { id: 1, source_id: 1, name: "Tech".into(), position: 0 },
         ];
         let feeds = vec![
-            Feed { id: 10, folder_id: Some(1), url: "https://a.com/rss".into(),
+            Feed { id: 10, source_id: 1, folder_id: Some(1), url: "https://a.com/rss".into(),
                    title: None, site_url: None, etag: None, last_modified: None,
                    feedly_id: None, position: 0 },
-            Feed { id: 20, folder_id: None, url: "https://b.com/rss".into(),
+            Feed { id: 20, source_id: 1, folder_id: None, url: "https://b.com/rss".into(),
                    title: None, site_url: None, etag: None, last_modified: None,
                    feedly_id: None, position: 0 },
         ];
@@ -177,9 +222,9 @@ mod tests {
     #[test]
     fn build_folder_states_no_unfiled_when_all_assigned() {
         let store = FakeStore::default();
-        let folders = vec![Folder { id: 1, name: "Tech".into(), position: 0 }];
+        let folders = vec![Folder { id: 1, source_id: 1, name: "Tech".into(), position: 0 }];
         let feeds = vec![
-            Feed { id: 10, folder_id: Some(1), url: "https://a.com/rss".into(),
+            Feed { id: 10, source_id: 1, folder_id: Some(1), url: "https://a.com/rss".into(),
                    title: None, site_url: None, etag: None, last_modified: None,
                    feedly_id: None, position: 0 },
         ];

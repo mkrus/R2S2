@@ -1,17 +1,18 @@
 use async_trait::async_trait;
 
-use crate::model::{Article, Feed, Folder};
+use crate::model::{Article, Feed, FeedlyCredentials, Folder, Source};
 
 // ── Article store ─────────────────────────────────────────────────────────────
 
 pub trait ArticleStore {
     fn get_articles_for_feed(&self, feed_id: i64) -> anyhow::Result<Vec<Article>>;
-    fn get_articles_for_folder(&self, folder_id: i64) -> anyhow::Result<Vec<Article>>;
+    fn get_articles_for_folder(&self, folder_id: i64, source_id: i64) -> anyhow::Result<Vec<Article>>;
     fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>>;
     fn unread_count_for_feed(&self, feed_id: i64) -> anyhow::Result<i32>;
     fn mark_read(&self, article_id: i64) -> anyhow::Result<()>;
     fn mark_all_read_feed(&self, feed_id: i64) -> anyhow::Result<()>;
     fn mark_all_read_folder(&self, folder_id: i64) -> anyhow::Result<()>;
+    fn mark_all_read_unfiled_for_source(&self, source_id: i64) -> anyhow::Result<()>;
     fn upsert_articles(&self, articles: &[Article]) -> anyhow::Result<()>;
 }
 
@@ -33,12 +34,24 @@ pub trait FeedStore {
     fn get_folders(&self) -> anyhow::Result<Vec<Folder>>;
     fn get_feeds(&self) -> anyhow::Result<Vec<Feed>>;
     fn insert_folder(&self, name: &str) -> anyhow::Result<i64>;
+    fn insert_folder_in_source(&self, name: &str, source_id: i64) -> anyhow::Result<i64>;
     fn delete_folder(&self, folder_id: i64) -> anyhow::Result<()>;
     fn insert_feed(&self, url: &str, folder_id: Option<i64>) -> anyhow::Result<i64>;
+    fn insert_feed_in_source(&self, url: &str, folder_id: Option<i64>, source_id: i64) -> anyhow::Result<i64>;
     fn delete_feed(&self, feed_id: i64) -> anyhow::Result<()>;
     fn update_feed_meta(&self, feed_id: i64, update: FeedMetaUpdate) -> anyhow::Result<()>;
     fn get_folder_expanded(&self, folder_id: i64) -> anyhow::Result<bool>;
     fn set_folder_expanded(&self, folder_id: i64, expanded: bool) -> anyhow::Result<()>;
+}
+
+// ── Source store ──────────────────────────────────────────────────────────────
+
+pub trait SourceStore {
+    fn get_sources(&self) -> anyhow::Result<Vec<Source>>;
+    fn insert_feedly_source(&self, name: &str, creds: &FeedlyCredentials) -> anyhow::Result<i64>;
+    fn update_feedly_credentials(&self, source_id: i64, creds: &FeedlyCredentials) -> anyhow::Result<()>;
+    fn delete_source(&self, source_id: i64) -> anyhow::Result<()>;
+    fn set_source_expanded(&self, source_id: i64, expanded: bool) -> anyhow::Result<()>;
 }
 
 // ── Feed fetcher ──────────────────────────────────────────────────────────────
@@ -73,8 +86,8 @@ impl ArticleStore for SqliteStore {
     fn get_articles_for_feed(&self, feed_id: i64) -> anyhow::Result<Vec<Article>> {
         self.get_articles_for_feed(feed_id)
     }
-    fn get_articles_for_folder(&self, folder_id: i64) -> anyhow::Result<Vec<Article>> {
-        self.get_articles_for_folder(folder_id)
+    fn get_articles_for_folder(&self, folder_id: i64, source_id: i64) -> anyhow::Result<Vec<Article>> {
+        self.get_articles_for_folder(folder_id, source_id)
     }
     fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>> {
         self.first_unread_article(feed_id)
@@ -91,6 +104,9 @@ impl ArticleStore for SqliteStore {
     fn mark_all_read_folder(&self, folder_id: i64) -> anyhow::Result<()> {
         self.mark_all_read_folder(folder_id)
     }
+    fn mark_all_read_unfiled_for_source(&self, source_id: i64) -> anyhow::Result<()> {
+        self.mark_all_read_unfiled_for_source(source_id)
+    }
     fn upsert_articles(&self, articles: &[Article]) -> anyhow::Result<()> {
         self.upsert_articles(articles)
     }
@@ -106,11 +122,17 @@ impl FeedStore for SqliteStore {
     fn insert_folder(&self, name: &str) -> anyhow::Result<i64> {
         self.insert_folder(name)
     }
+    fn insert_folder_in_source(&self, name: &str, source_id: i64) -> anyhow::Result<i64> {
+        self.insert_folder_in_source(name, source_id)
+    }
     fn delete_folder(&self, folder_id: i64) -> anyhow::Result<()> {
         self.delete_folder(folder_id)
     }
     fn insert_feed(&self, url: &str, folder_id: Option<i64>) -> anyhow::Result<i64> {
         self.insert_feed(url, folder_id)
+    }
+    fn insert_feed_in_source(&self, url: &str, folder_id: Option<i64>, source_id: i64) -> anyhow::Result<i64> {
+        self.insert_feed_in_source(url, folder_id, source_id)
     }
     fn delete_feed(&self, feed_id: i64) -> anyhow::Result<()> {
         self.delete_feed(feed_id)
@@ -123,5 +145,23 @@ impl FeedStore for SqliteStore {
     }
     fn set_folder_expanded(&self, folder_id: i64, expanded: bool) -> anyhow::Result<()> {
         self.set_folder_expanded(folder_id, expanded)
+    }
+}
+
+impl SourceStore for SqliteStore {
+    fn get_sources(&self) -> anyhow::Result<Vec<Source>> {
+        self.get_sources()
+    }
+    fn insert_feedly_source(&self, name: &str, creds: &FeedlyCredentials) -> anyhow::Result<i64> {
+        self.insert_feedly_source(name, creds)
+    }
+    fn update_feedly_credentials(&self, source_id: i64, creds: &FeedlyCredentials) -> anyhow::Result<()> {
+        self.update_feedly_credentials(source_id, creds)
+    }
+    fn delete_source(&self, source_id: i64) -> anyhow::Result<()> {
+        self.delete_source(source_id)
+    }
+    fn set_source_expanded(&self, source_id: i64, expanded: bool) -> anyhow::Result<()> {
+        self.set_source_expanded(source_id, expanded)
     }
 }

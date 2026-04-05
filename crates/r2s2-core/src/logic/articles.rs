@@ -8,8 +8,8 @@ pub fn articles_for_selection(
 ) -> anyhow::Result<Vec<Article>> {
     match selection {
         Selection::Feed(id) => store.get_articles_for_feed(*id),
-        Selection::Folder(id) => store.get_articles_for_folder(*id),
-        Selection::None => Ok(vec![]),
+        Selection::Folder { folder_id, source_id } => store.get_articles_for_folder(*folder_id, *source_id),
+        Selection::None | Selection::Source(_) => Ok(vec![]),
     }
 }
 
@@ -46,12 +46,12 @@ pub fn next_unread(
     let current_feed_id = match selection {
         Selection::Feed(id) => *id,
         // For folder selection, use the feed_id of the current article.
-        Selection::Folder(_) => articles
+        Selection::Folder { .. } => articles
             .iter()
             .find(|a| a.id == current_article_id)
             .map(|a| a.feed_id)
             .unwrap_or(-1),
-        Selection::None => return Ok(None),
+        Selection::None | Selection::Source(_) => return Ok(None),
     };
 
     let start = feed_order
@@ -134,7 +134,7 @@ mod tests {
         fn get_articles_for_feed(&self, _: i64) -> anyhow::Result<Vec<Article>> {
             Ok(vec![])
         }
-        fn get_articles_for_folder(&self, _: i64) -> anyhow::Result<Vec<Article>> {
+        fn get_articles_for_folder(&self, _: i64, _: i64) -> anyhow::Result<Vec<Article>> {
             Ok(vec![])
         }
         fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>> {
@@ -150,6 +150,9 @@ mod tests {
             Ok(())
         }
         fn mark_all_read_folder(&self, _: i64) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn mark_all_read_unfiled_for_source(&self, _: i64) -> anyhow::Result<()> {
             Ok(())
         }
         fn upsert_articles(&self, _: &[Article]) -> anyhow::Result<()> {
@@ -176,11 +179,12 @@ mod tests {
 
     fn folder_state(folder_id: i64, feed_ids: &[i64]) -> FolderState {
         FolderState {
-            folder: Folder { id: folder_id, name: String::new(), position: 0 },
+            folder: Folder { id: folder_id, source_id: 1, name: String::new(), position: 0 },
             feeds: feed_ids
                 .iter()
                 .map(|&id| Feed {
                     id,
+                    source_id: 1,
                     folder_id: Some(folder_id),
                     url: String::new(),
                     title: None,
@@ -250,7 +254,7 @@ mod tests {
         let store = FakeStore::default().with_first_unread(20, 2);
 
         let result =
-            next_unread(1, &Selection::Folder(1), &articles, &folders, &store).unwrap();
+            next_unread(1, &Selection::Folder { source_id: 1, folder_id: 1 }, &articles, &folders, &store).unwrap();
         assert_eq!(result, Some(NavigateTo { feed_id: 20, article_id: 2 }));
     }
 

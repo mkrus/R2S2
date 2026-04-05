@@ -3,10 +3,60 @@ use chrono::{DateTime, Utc};
 /// Sentinel ID for the synthetic "Unfiled" folder (feeds with no folder_id).
 pub const UNFILED_FOLDER_ID: i64 = -1;
 
+/// Permanent ID of the built-in Local source. Never deletable.
+pub const LOCAL_SOURCE_ID: i64 = 1;
+
+/// Which kind of subscription source this is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceKind {
+    Local,
+    Feedly,
+}
+
+impl SourceKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SourceKind::Local => "local",
+            SourceKind::Feedly => "feedly",
+        }
+    }
+}
+
+impl std::str::FromStr for SourceKind {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        match s {
+            "local" => Ok(SourceKind::Local),
+            "feedly" => Ok(SourceKind::Feedly),
+            other => anyhow::bail!("unknown source kind: {other}"),
+        }
+    }
+}
+
+/// OAuth tokens for a Feedly account.
+#[derive(Debug, Clone)]
+pub struct FeedlyCredentials {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub token_expires_at: Option<DateTime<Utc>>,
+    pub feedly_user_id: String,
+}
+
+/// A subscription source (Local or a Feedly account).
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub id: i64,
+    pub kind: SourceKind,
+    pub name: String,
+    pub feedly_credentials: Option<FeedlyCredentials>,
+    pub expanded: bool,
+}
+
 /// A feed folder (maps to an OPML outline group or Feedly category).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
     pub id: i64,
+    pub source_id: i64,
     pub name: String,
     pub position: i32,
 }
@@ -15,6 +65,7 @@ pub struct Folder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Feed {
     pub id: i64,
+    pub source_id: i64,
     pub folder_id: Option<i64>,
     pub url: String,
     pub title: Option<String>,
@@ -50,11 +101,20 @@ pub struct FolderState {
     pub unread_count: i32,
 }
 
+/// In-memory source node including its folder states.
+#[derive(Debug, Clone)]
+pub struct SourceState {
+    pub source: Source,
+    pub folder_states: Vec<FolderState>,
+    pub total_unread: i32,
+}
+
 /// What is currently selected in the left pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
     None,
-    Folder(i64),
+    Source(i64),
+    Folder { source_id: i64, folder_id: i64 },
     Feed(i64),
 }
 

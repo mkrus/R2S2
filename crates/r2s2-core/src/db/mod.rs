@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::Context;
 use rusqlite::Connection;
 
-use crate::model::{Article, Feed, Folder};
+use crate::model::{Article, Feed, FeedlyCredentials, Folder, Source};
 use crate::store::FeedMetaUpdate;
 
 /// Wraps a SQLite connection and exposes all persistence operations.
@@ -28,6 +28,28 @@ impl SqliteStore {
         Ok(Self { conn })
     }
 
+    // ── Sources ───────────────────────────────────────────────────────────────
+
+    pub fn get_sources(&self) -> anyhow::Result<Vec<Source>> {
+        queries::get_sources(&self.conn)
+    }
+
+    pub fn insert_feedly_source(&self, name: &str, creds: &FeedlyCredentials) -> anyhow::Result<i64> {
+        queries::insert_feedly_source(&self.conn, name, creds)
+    }
+
+    pub fn update_feedly_credentials(&self, source_id: i64, creds: &FeedlyCredentials) -> anyhow::Result<()> {
+        queries::update_feedly_credentials(&self.conn, source_id, creds)
+    }
+
+    pub fn delete_source(&self, source_id: i64) -> anyhow::Result<()> {
+        queries::delete_source(&self.conn, source_id)
+    }
+
+    pub fn set_source_expanded(&self, source_id: i64, expanded: bool) -> anyhow::Result<()> {
+        queries::set_source_expanded(&self.conn, source_id, expanded)
+    }
+
     // ── Folders ───────────────────────────────────────────────────────────────
 
     pub fn get_folders(&self) -> anyhow::Result<Vec<Folder>> {
@@ -36,6 +58,10 @@ impl SqliteStore {
 
     pub fn insert_folder(&self, name: &str) -> anyhow::Result<i64> {
         queries::insert_folder(&self.conn, name)
+    }
+
+    pub fn insert_folder_in_source(&self, name: &str, source_id: i64) -> anyhow::Result<i64> {
+        queries::insert_folder_in_source(&self.conn, name, source_id)
     }
 
     pub fn delete_folder(&self, folder_id: i64) -> anyhow::Result<()> {
@@ -56,6 +82,10 @@ impl SqliteStore {
         queries::insert_feed(&self.conn, url, folder_id)
     }
 
+    pub fn insert_feed_in_source(&self, url: &str, folder_id: Option<i64>, source_id: i64) -> anyhow::Result<i64> {
+        queries::insert_feed_in_source(&self.conn, url, folder_id, source_id)
+    }
+
     pub fn delete_feed(&self, feed_id: i64) -> anyhow::Result<()> {
         queries::delete_feed(&self.conn, feed_id)
     }
@@ -70,8 +100,8 @@ impl SqliteStore {
         queries::get_articles_for_feed(&self.conn, feed_id)
     }
 
-    pub fn get_articles_for_folder(&self, folder_id: i64) -> anyhow::Result<Vec<Article>> {
-        queries::get_articles_for_folder(&self.conn, folder_id)
+    pub fn get_articles_for_folder(&self, folder_id: i64, source_id: i64) -> anyhow::Result<Vec<Article>> {
+        queries::get_articles_for_folder(&self.conn, folder_id, source_id)
     }
 
     pub fn upsert_articles(&self, articles: &[Article]) -> anyhow::Result<()> {
@@ -92,6 +122,10 @@ impl SqliteStore {
 
     pub fn mark_all_read_unfiled(&self) -> anyhow::Result<()> {
         queries::mark_all_read_unfiled(&self.conn)
+    }
+
+    pub fn mark_all_read_unfiled_for_source(&self, source_id: i64) -> anyhow::Result<()> {
+        queries::mark_all_read_unfiled_for_source(&self.conn, source_id)
     }
 
     pub fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>> {

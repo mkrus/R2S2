@@ -6,6 +6,7 @@ use chrono::Utc;
 use tokio::sync::mpsc as tmpsc;
 
 use crate::db::SqliteStore;
+use crate::feedly::auth::oauth_connect;
 use crate::model::{Article, Feed};
 use crate::store::{FeedFetcher, FeedMetaUpdate, FetchResult};
 
@@ -19,6 +20,8 @@ pub enum SyncCommand {
     RefreshFeed(i64),
     /// Refresh every feed.
     RefreshAll,
+    /// Run the Feedly OAuth2 flow and add the resulting source.
+    ConnectFeedly { client_id: String, client_secret: String },
 }
 
 /// Events the sync loop sends back to the UI.
@@ -27,6 +30,8 @@ pub enum UiUpdate {
     FeedMetaUpdated { feed_id: i64, title: String, site_url: Option<String> },
     UnreadCountChanged { feed_id: i64, unread: i32 },
     SyncError { feed_id: i64, message: String },
+    /// A new subscription source was added; sidebar should reload.
+    SourceAdded { source_id: i64 },
 }
 
 const SYNC_INTERVAL_SECS: u64 = 15 * 60;
@@ -113,6 +118,9 @@ async fn run_sync(
                             }
                             Err(e) => log::error!("sync: AddFeed: get_feeds failed: {e}"),
                         }
+                    }
+                    Some(SyncCommand::ConnectFeedly { client_id, client_secret }) => {
+                        connect_feedly(&store, &client_id, &client_secret, &tx_ui).await;
                     }
                     None => {
                         log::info!("sync: command channel closed, shutting down");
@@ -213,6 +221,34 @@ async fn refresh_feed(
         Err(e) => {
             log::warn!("sync: fetch failed for feed {feed_id}: {e}");
             send_or_log(tx_ui, UiUpdate::SyncError { feed_id, message: e.to_string() });
+        }
+    }
+}
+
+async fn connect_feedly(
+    store: &SqliteStore,
+    client_id: &str,
+    client_secret: &str,
+    tx_ui: &mpsc::Sender<UiUpdate>,
+) {
+    log::info!("sync: starting Feedly OAuth2 flow");
+    match oauth_connect(client_id, client_secret).await {
+        Ok((creds, name)) => {
+            log::info!("sync: Feedly OAuth succeeded for '{name}'");
+            match store.insert_feedly_source(&name, &creds) {
+                Ok(source_id) => {
+                    log::info!("sync: inserted Feedly source id={source_id}");
+                    send_or_log(tx_ui, UiUpdate::SourceAdded { source_id });
+                }
+                Err(e) => {
+                    log::error!("sync: insert_feedly_source: {e}");
+                    send_or_log(tx_ui, UiUpdate::SyncError { feed_id: 0, message: e.to_string() });
+                }
+            }
+        }
+        Err(e) => {
+            log::error!("sync: Feedly OAuth failed: {e}");
+            send_or_log(tx_ui, UiUpdate::SyncError { feed_id: 0, message: format!("Feedly auth failed: {e}") });
         }
     }
 }

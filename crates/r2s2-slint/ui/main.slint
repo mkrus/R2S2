@@ -47,6 +47,8 @@ export component AppWindow inherits Window {
     // ── Menu actions ──────────────────────────────────────────────────────────
     callback add-feed-menu();
     callback import-opml();
+    callback connect-feedly();
+    callback source-added(int);
 
     // ── Navigation ───────────────────────────────────────────────────────────
     // delta: -1 = previous, +1 = next
@@ -73,6 +75,13 @@ export component AppWindow inherits Window {
                 title: "Import OPML…";
                 activated => {
                     root.import-opml();
+                }
+            }
+
+            MenuItem {
+                title: "Connect Feedly…";
+                activated => {
+                    root.connect-feedly();
                 }
             }
         }
