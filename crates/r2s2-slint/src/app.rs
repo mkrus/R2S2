@@ -214,6 +214,25 @@ pub fn db_path() -> PathBuf {
     dir.join("r2s2.db")
 }
 
+/// Center a child window on a parent, using the dialog's logical preferred size
+/// (since the window manager may not have realized the dialog yet, so
+/// `dialog.window().size()` can return 0x0).
+fn center_dialog_on_parent(
+    parent: &impl ComponentHandle,
+    dialog: &impl ComponentHandle,
+    dialog_width: f32,
+    dialog_height: f32,
+) {
+    let sf = parent.window().scale_factor();
+    let pp = parent.window().position().to_logical(sf);
+    let ps = parent.window().size().to_logical(sf);
+    let x = pp.x + (ps.width - dialog_width) / 2.0;
+    let y = pp.y + (ps.height - dialog_height) / 2.0;
+    dialog
+        .window()
+        .set_position(slint::LogicalPosition::new(x, y));
+}
+
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 pub fn run() -> anyhow::Result<()> {
@@ -371,15 +390,8 @@ pub fn run() -> anyhow::Result<()> {
 
             dialog.set_current_name(current_name);
             dialog.show().ok();
-
-            // Center on parent window.
             if let Some(parent) = window_weak.upgrade() {
-                let pp = parent.window().position();
-                let ps = parent.window().size();
-                let ds = dialog.window().size();
-                let x = pp.x + (ps.width as i32 - ds.width as i32) / 2;
-                let y = pp.y + (ps.height as i32 - ds.height as i32) / 2;
-                dialog.window().set_position(slint::PhysicalPosition { x, y });
+                center_dialog_on_parent(&parent, &dialog, 360.0, 110.0);
             }
 
             *dialog_holder.borrow_mut() = Some(dialog);
@@ -426,15 +438,8 @@ pub fn run() -> anyhow::Result<()> {
             });
 
             dialog.show().ok();
-
-            // Center on parent window.
             if let Some(parent) = window_weak.upgrade() {
-                let pp = parent.window().position();
-                let ps = parent.window().size();
-                let ds = dialog.window().size();
-                let x = pp.x + (ps.width as i32 - ds.width as i32) / 2;
-                let y = pp.y + (ps.height as i32 - ds.height as i32) / 2;
-                dialog.window().set_position(slint::PhysicalPosition { x, y });
+                center_dialog_on_parent(&parent, &dialog, 420.0, 130.0);
             }
 
             *dialog_holder.borrow_mut() = Some(dialog);
