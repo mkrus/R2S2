@@ -78,7 +78,7 @@ fn migrate_v1(conn: &Connection) -> anyhow::Result<()> {
 fn migrate_v2(conn: &Connection) -> anyhow::Result<()> {
     conn.execute_batch(
         "
-        CREATE TABLE sources (
+        CREATE TABLE IF NOT EXISTS sources (
             id               INTEGER PRIMARY KEY,
             kind             TEXT    NOT NULL CHECK (kind IN ('local', 'feedly')),
             name             TEXT    NOT NULL,
@@ -89,16 +89,49 @@ fn migrate_v2(conn: &Connection) -> anyhow::Result<()> {
             expanded         INTEGER NOT NULL DEFAULT 1
         );
 
-        INSERT INTO sources (id, kind, name) VALUES (1, 'local', 'Local');
-
-        ALTER TABLE folders ADD COLUMN source_id INTEGER NOT NULL DEFAULT 1;
-        ALTER TABLE feeds    ADD COLUMN source_id INTEGER NOT NULL DEFAULT 1;
-
-        CREATE INDEX idx_folders_source_id ON folders(source_id);
-        CREATE INDEX idx_feeds_source_id   ON feeds(source_id);
+        INSERT OR IGNORE INTO sources (id, kind, name) VALUES (1, 'local', 'Local');
         ",
     )
-    .context("create v2 schema")?;
+    .context("create v2 schema: sources table")?;
+
+    // ALTER TABLE ADD COLUMN is not idempotent in SQLite; check first.
+    let folders_has_source_id: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('folders') WHERE name='source_id'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0;
+    if !folders_has_source_id {
+        conn.execute_batch(
+            "ALTER TABLE folders ADD COLUMN source_id INTEGER NOT NULL DEFAULT 1;",
+        )
+        .context("create v2 schema: folders.source_id")?;
+    }
+
+    let feeds_has_source_id: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('feeds') WHERE name='source_id'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0;
+    if !feeds_has_source_id {
+        conn.execute_batch(
+            "ALTER TABLE feeds ADD COLUMN source_id INTEGER NOT NULL DEFAULT 1;",
+        )
+        .context("create v2 schema: feeds.source_id")?;
+    }
+
+    conn.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_folders_source_id ON folders(source_id);
+        CREATE INDEX IF NOT EXISTS idx_feeds_source_id   ON feeds(source_id);
+        ",
+    )
+    .context("create v2 schema: indexes")?;
 
     conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_VERSION};"))
         .context("set user_version")?;
