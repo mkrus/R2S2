@@ -250,6 +250,26 @@ pub fn run() -> anyhow::Result<()> {
         .session_load("article_list_width")?
         .and_then(|s| s.parse().ok())
         .unwrap_or(320.0);
+    let win_w: f32 = store
+        .session_load("window_width")?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1100.0);
+    let win_h: f32 = store
+        .session_load("window_height")?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(700.0);
+    let saved_feed_id: i32 = store
+        .session_load("selected_feed_id")?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(-1);
+    let saved_folder_id: i32 = store
+        .session_load("selected_folder_id")?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(-2);
+    let saved_article_id: i32 = store
+        .session_load("selected_article_id")?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(-1);
 
     let (tx_cmd, rx_cmd) = tmpsc::channel::<SyncCommand>(64);
 
@@ -283,6 +303,9 @@ pub fn run() -> anyhow::Result<()> {
         move |id| {
             let mut s = state.borrow_mut();
             s.load_feed(id as i64);
+            let _ = s.store.session_save("selected_feed_id", &id.to_string());
+            let _ = s.store.session_save("selected_folder_id", "-2");
+            let _ = s.store.session_save("selected_article_id", "-1");
             if let Some(win) = window_weak.upgrade() {
                 win.set_article_items(ModelRc::from(s.article_model.clone()));
                 win.set_selected_feed_id(id);
@@ -299,6 +322,9 @@ pub fn run() -> anyhow::Result<()> {
         move |id| {
             let mut s = state.borrow_mut();
             s.load_folder(id as i64);
+            let _ = s.store.session_save("selected_folder_id", &id.to_string());
+            let _ = s.store.session_save("selected_feed_id", "-1");
+            let _ = s.store.session_save("selected_article_id", "-1");
             if let Some(win) = window_weak.upgrade() {
                 win.set_article_items(ModelRc::from(s.article_model.clone()));
                 win.set_selected_folder_id(id);
@@ -502,6 +528,7 @@ pub fn run() -> anyhow::Result<()> {
                     .into();
                 let was_read = article.is_read;
                 s.current_article_link = article.link.clone();
+                let _ = s.store.session_save("selected_article_id", &id.to_string());
                 if let Some(win) = window_weak.upgrade() {
                     win.set_selected_article_id(id);
                     win.set_article_title(title);
@@ -795,16 +822,42 @@ pub fn run() -> anyhow::Result<()> {
     // Show first, then focus the FocusScope so keyboard shortcuts (Cmd+N, etc.)
     // are active immediately without requiring a click in the layout area.
 
+    // Restore previously selected feed or folder (callbacks are now registered).
+    if saved_feed_id >= 0 {
+        window.invoke_feed_selected(saved_feed_id);
+    } else if saved_folder_id >= -1 {
+        window.invoke_folder_selected(saved_folder_id);
+    }
+    if saved_article_id >= 0 {
+        window.invoke_article_selected(saved_article_id);
+    }
+
+    // Save window size and panel widths when the window is about to close.
+    // This fires for both the title-bar X button and Cmd-Q on macOS.
+    window.window().on_close_requested({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(win) = window_weak.upgrade() {
+                let sf = win.window().scale_factor();
+                let wsize = win.window().size().to_logical(sf);
+                let sw = win.get_sidebar_width();
+                let alw = win.get_article_list_width();
+                let s = state.borrow();
+                let _ = s.store.session_save("window_width", &wsize.width.to_string());
+                let _ = s.store.session_save("window_height", &wsize.height.to_string());
+                let _ = s.store.session_save("sidebar_width", &sw.to_string());
+                let _ = s.store.session_save("article_list_width", &alw.to_string());
+                log::info!("session save: win={}x{} sidebar={} list={}", wsize.width, wsize.height, sw, alw);
+            }
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+
     window.show()?;
+    window.window().set_size(slint::LogicalSize::new(win_w, win_h));
     window.invoke_focus_shortcuts();
     slint::run_event_loop()?;
-
-    // Persist panel widths after window closes.
-    let sw = window.get_sidebar_width();
-    let alw = window.get_article_list_width();
-    let s = state.borrow();
-    let _ = s.store.session_save("sidebar_width", &sw.to_string());
-    let _ = s.store.session_save("article_list_width", &alw.to_string());
 
     Ok(())
 }
