@@ -233,6 +233,7 @@ fn center_dialog_on_parent(
         .set_position(slint::LogicalPosition::new(x, y));
 }
 
+
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 pub fn run() -> anyhow::Result<()> {
@@ -363,28 +364,26 @@ pub fn run() -> anyhow::Result<()> {
         let window_weak = window.as_weak();
         move |folder_id, current_name| {
             let Ok(dialog) = RenameFolderDialog::new() else { return };
+            let weak = dialog.as_weak();
 
             dialog.on_accepted({
-                let weak = dialog.as_weak();
                 let state = state.clone();
-                let holder = dialog_holder.clone();
+                let weak = weak.clone();
                 move |new_name| {
                     let new_name = new_name.to_string();
-                    if !new_name.is_empty() {
-                        let mut s = state.borrow_mut();
-                        if let Err(e) = s.store.rename_folder(folder_id as i64, &new_name) {
-                            log::warn!("rename_folder: {e}");
-                        } else {
-                            s.reload_sidebar();
-                        }
-                        *holder.borrow_mut() = None;
+                    if new_name.is_empty() { return; }
+                    let mut s = state.borrow_mut();
+                    if let Err(e) = s.store.rename_folder(folder_id as i64, &new_name) {
+                        log::warn!("rename_folder: {e}");
+                    } else {
+                        s.reload_sidebar();
                     }
                     if let Some(d) = weak.upgrade() { d.hide().ok(); }
                 }
             });
 
             dialog.on_cancelled({
-                let weak = dialog.as_weak();
+                let weak = weak.clone();
                 move || { if let Some(d) = weak.upgrade() { d.hide().ok(); } }
             });
 
@@ -393,12 +392,12 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(parent) = window_weak.upgrade() {
                 center_dialog_on_parent(&parent, &dialog, 360.0, 110.0);
             }
-
             *dialog_holder.borrow_mut() = Some(dialog);
         }
     });
 
-    // Keep the Add Feed dialog alive between show() and user action.
+    // ── Add feed ──────────────────────────────────────────────────────────────
+
     let add_feed_dialog: Rc<RefCell<Option<AddFeedDialog>>> = Rc::new(RefCell::new(None));
 
     window.on_add_feed_menu({
@@ -409,11 +408,9 @@ pub fn run() -> anyhow::Result<()> {
             let Ok(dialog) = AddFeedDialog::new() else { return };
             let weak = dialog.as_weak();
 
-            // Dropping the holder (which owns the dialog Rc) is what closes the window.
-            // `root.visible = false` in Slint runs after this but is a harmless no-op.
             dialog.on_accepted({
                 let state = state.clone();
-                let holder = dialog_holder.clone();
+                let weak = weak.clone();
                 move |url| {
                     let url = url.to_string();
                     if url.is_empty() { return; }
@@ -426,12 +423,10 @@ pub fn run() -> anyhow::Result<()> {
                         }
                         Err(e) => log::warn!("add_feed: {e}"),
                     }
-                    *holder.borrow_mut() = None;
+                    if let Some(d) = weak.upgrade() { d.hide().ok(); }
                 }
             });
 
-            // cancelled: Slint only fires the callback; Rust hides via weak-ref to
-            // avoid dropping the dialog from within its own event handler.
             dialog.on_cancelled({
                 let weak = weak.clone();
                 move || { if let Some(d) = weak.upgrade() { d.hide().ok(); } }
@@ -441,7 +436,6 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(parent) = window_weak.upgrade() {
                 center_dialog_on_parent(&parent, &dialog, 420.0, 130.0);
             }
-
             *dialog_holder.borrow_mut() = Some(dialog);
         }
     });
