@@ -1,5 +1,8 @@
 use chrono::{DateTime, Utc};
 
+/// Sentinel ID for the synthetic "Unfiled" folder (feeds with no folder_id).
+pub const UNFILED_FOLDER_ID: i64 = -1;
+
 /// A feed folder (maps to an OPML outline group or Feedly category).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {

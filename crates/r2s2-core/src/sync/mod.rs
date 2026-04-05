@@ -6,7 +6,7 @@ use chrono::Utc;
 use tokio::sync::mpsc as tmpsc;
 
 use crate::db::SqliteStore;
-use crate::model::Article;
+use crate::model::{Article, Feed};
 use crate::store::{FeedFetcher, FeedMetaUpdate, FetchResult};
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -55,10 +55,13 @@ pub fn spawn_sync_loop(
             }
         };
 
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("build tokio runtime");
+        {
+            Ok(rt) => rt,
+            Err(e) => { log::error!("sync: failed to build tokio runtime: {e}"); return; }
+        };
 
         rt.block_on(run_sync(store, fetcher, rx_cmd, tx_ui));
     });
@@ -91,13 +94,19 @@ async fn run_sync(
                         refresh_all(&store, &*fetcher, &tx_ui).await;
                     }
                     Some(SyncCommand::RefreshFeed(id)) => {
-                        refresh_feed(id, &store, &*fetcher, &tx_ui).await;
+                        match store.get_feeds() {
+                            Ok(feeds) => match feeds.into_iter().find(|f| f.id == id) {
+                                Some(feed) => refresh_feed(&feed, &store, &*fetcher, &tx_ui).await,
+                                None => log::warn!("sync: RefreshFeed: no feed found with id {id}"),
+                            },
+                            Err(e) => log::error!("sync: RefreshFeed: get_feeds failed: {e}"),
+                        }
                     }
                     Some(SyncCommand::AddFeed(url)) => {
                         match store.get_feeds() {
                             Ok(feeds) => {
                                 if let Some(feed) = feeds.into_iter().find(|f| f.url == url) {
-                                    refresh_feed(feed.id, &store, &*fetcher, &tx_ui).await;
+                                    refresh_feed(&feed, &store, &*fetcher, &tx_ui).await;
                                 } else {
                                     log::warn!("sync: AddFeed: no feed found with url {url}");
                                 }
@@ -128,31 +137,18 @@ async fn refresh_all(
         }
     };
     for feed in feeds {
-        refresh_feed(feed.id, store, fetcher, tx_ui).await;
+        refresh_feed(&feed, store, fetcher, tx_ui).await;
     }
 }
 
 async fn refresh_feed(
-    feed_id: i64,
+    feed: &Feed,
     store: &SqliteStore,
     fetcher: &dyn FeedFetcher,
     tx_ui: &mpsc::Sender<UiUpdate>,
 ) {
-    let feed = match store.get_feeds() {
-        Ok(feeds) => match feeds.into_iter().find(|f| f.id == feed_id) {
-            Some(f) => f,
-            None => {
-                log::warn!("sync: feed {feed_id} not found");
-                return;
-            }
-        },
-        Err(e) => {
-            log::error!("sync: get_feeds for refresh of {feed_id}: {e}");
-            return;
-        }
-    };
-
-    log::debug!("sync: fetching feed {} ({})", feed_id, feed.url);
+    let feed_id = feed.id;
+    log::debug!("sync: fetching feed {} ({})", feed.id, feed.url);
 
     let result = fetcher
         .fetch(&feed.url, feed.etag.as_deref(), feed.last_modified.as_deref())

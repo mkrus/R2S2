@@ -9,8 +9,11 @@ use tokio::sync::mpsc as tmpsc;
 use r2s2_core::db::SqliteStore;
 use r2s2_core::feed::fetcher::HttpFetcher;
 use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_folder_states};
-use r2s2_core::model::{Article, FolderState, Selection};
+use r2s2_core::model::{Article, FolderState, Selection, UNFILED_FOLDER_ID};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
+
+const SIDEBAR_FOLDER: i32 = 0;
+const SIDEBAR_FEED: i32 = 1;
 
 use crate::{AddFeedDialog, AppWindow, ArticleItem, FeedListItem, RenameFolderDialog};
 
@@ -99,7 +102,7 @@ impl AppState {
 /// Return the folder_id to assign to a newly added feed based on current selection.
 fn current_folder_id(s: &AppState) -> Option<i64> {
     match s.selected {
-        Selection::Folder(id) if id != -1 => Some(id),
+        Selection::Folder(id) if id != UNFILED_FOLDER_ID => Some(id),
         Selection::Feed(feed_id) => s
             .folder_states
             .iter()
@@ -120,7 +123,7 @@ fn build_feed_items(states: &[FolderState], store: &SqliteStore) -> Vec<FeedList
             let unread = store.unread_count_for_feed(feed.id).unwrap_or(0);
             folder_unread += unread;
             feed_rows.push(FeedListItem {
-                kind: 1,
+                kind: SIDEBAR_FEED,
                 id: feed.id as i32,
                 title: feed.title.clone().unwrap_or_else(|| feed.url.clone()).into(),
                 unread_count: unread,
@@ -129,7 +132,7 @@ fn build_feed_items(states: &[FolderState], store: &SqliteStore) -> Vec<FeedList
             });
         }
         items.push(FeedListItem {
-            kind: 0,
+            kind: SIDEBAR_FOLDER,
             id: state.folder.id as i32,
             title: state.folder.name.clone().into(),
             unread_count: folder_unread,
@@ -163,7 +166,7 @@ pub fn article_to_item(article: &Article) -> ArticleItem {
 fn update_feed_unread_in_model(model: &VecModel<FeedListItem>, feed_id: i64, unread: i32) {
     for i in 0..model.row_count() {
         if let Some(mut item) = model.row_data(i) {
-            if item.kind == 1 && item.id == feed_id as i32 {
+            if item.kind == SIDEBAR_FEED && item.id == feed_id as i32 {
                 item.unread_count = unread;
                 model.set_row_data(i, item);
                 // Walk back to find parent folder header and recompute its total.
@@ -171,12 +174,12 @@ fn update_feed_unread_in_model(model: &VecModel<FeedListItem>, feed_id: i64, unr
                 while j > 0 {
                     j -= 1;
                     if let Some(mut folder) = model.row_data(j) {
-                        if folder.kind == 0 {
+                        if folder.kind == SIDEBAR_FOLDER {
                             let mut total = 0i32;
                             let mut k = j + 1;
                             while k < model.row_count() {
                                 if let Some(row) = model.row_data(k) {
-                                    if row.kind == 0 { break; }
+                                    if row.kind == SIDEBAR_FOLDER { break; }
                                     total += row.unread_count;
                                 }
                                 k += 1;
@@ -303,9 +306,15 @@ pub fn run() -> anyhow::Result<()> {
         move |id| {
             let mut s = state.borrow_mut();
             s.load_feed(id as i64);
-            let _ = s.store.session_save("selected_feed_id", &id.to_string());
-            let _ = s.store.session_save("selected_folder_id", "-2");
-            let _ = s.store.session_save("selected_article_id", "-1");
+            if let Err(e) = s.store.session_save("selected_feed_id", &id.to_string()) {
+                log::warn!("session_save: {e}");
+            }
+            if let Err(e) = s.store.session_save("selected_folder_id", "-2") {
+                log::warn!("session_save: {e}");
+            }
+            if let Err(e) = s.store.session_save("selected_article_id", "-1") {
+                log::warn!("session_save: {e}");
+            }
             if let Some(win) = window_weak.upgrade() {
                 win.set_article_items(ModelRc::from(s.article_model.clone()));
                 win.set_selected_feed_id(id);
@@ -322,9 +331,15 @@ pub fn run() -> anyhow::Result<()> {
         move |id| {
             let mut s = state.borrow_mut();
             s.load_folder(id as i64);
-            let _ = s.store.session_save("selected_folder_id", &id.to_string());
-            let _ = s.store.session_save("selected_feed_id", "-1");
-            let _ = s.store.session_save("selected_article_id", "-1");
+            if let Err(e) = s.store.session_save("selected_folder_id", &id.to_string()) {
+                log::warn!("session_save: {e}");
+            }
+            if let Err(e) = s.store.session_save("selected_feed_id", "-1") {
+                log::warn!("session_save: {e}");
+            }
+            if let Err(e) = s.store.session_save("selected_article_id", "-1") {
+                log::warn!("session_save: {e}");
+            }
             if let Some(win) = window_weak.upgrade() {
                 win.set_article_items(ModelRc::from(s.article_model.clone()));
                 win.set_selected_folder_id(id);
@@ -346,7 +361,9 @@ pub fn run() -> anyhow::Result<()> {
                 .find(|fs| fs.folder.id == id as i64)
                 .map(|fs| fs.expanded)
                 .unwrap_or(true);
-            let _ = s.store.set_folder_expanded(id as i64, !now_expanded);
+            if let Err(e) = s.store.set_folder_expanded(id as i64, !now_expanded) {
+                log::warn!("set_folder_expanded: {e}");
+            }
             s.reload_sidebar();
             if let Some(win) = window_weak.upgrade() {
                 win.set_feed_items(ModelRc::from(s.feed_model.clone()));
@@ -528,7 +545,9 @@ pub fn run() -> anyhow::Result<()> {
                     .into();
                 let was_read = article.is_read;
                 s.current_article_link = article.link.clone();
-                let _ = s.store.session_save("selected_article_id", &id.to_string());
+                if let Err(e) = s.store.session_save("selected_article_id", &id.to_string()) {
+                    log::warn!("session_save: {e}");
+                }
                 if let Some(win) = window_weak.upgrade() {
                     win.set_selected_article_id(id);
                     win.set_article_title(title);
@@ -580,8 +599,8 @@ pub fn run() -> anyhow::Result<()> {
             let sel_folder = win.get_selected_folder_id();
             let current_idx = (0..count).find(|&i| {
                 if let Some(item) = s.feed_model.row_data(i) {
-                    (item.kind == 1 && item.id == sel_feed)
-                        || (item.kind == 0 && item.id == sel_folder)
+                    (item.kind == SIDEBAR_FEED && item.id == sel_feed)
+                        || (item.kind == SIDEBAR_FOLDER && item.id == sel_folder)
                 } else {
                     false
                 }
@@ -597,7 +616,7 @@ pub fn run() -> anyhow::Result<()> {
 
             if let Some(item) = s.feed_model.row_data(next_idx) {
                 drop(s);
-                if item.kind == 0 {
+                if item.kind == SIDEBAR_FOLDER {
                     win.invoke_folder_selected(item.id);
                 } else {
                     win.invoke_feed_selected(item.id);
@@ -613,7 +632,7 @@ pub fn run() -> anyhow::Result<()> {
             let mut s = state.borrow_mut();
             let result = match s.selected {
                 Selection::Feed(id) => s.store.mark_all_read_feed(id),
-                Selection::Folder(id) if id == -1 => s.store.mark_all_read_unfiled(),
+                Selection::Folder(id) if id == UNFILED_FOLDER_ID => s.store.mark_all_read_unfiled(),
                 Selection::Folder(id) => s.store.mark_all_read_folder(id),
                 Selection::None => return,
             };
@@ -676,8 +695,8 @@ pub fn run() -> anyhow::Result<()> {
                 let sel_folder = win.get_selected_folder_id();
                 let current_sidebar_idx = (0..count).find(|&i| {
                     s.feed_model.row_data(i).map(|item| {
-                        (item.kind == 1 && item.id == sel_feed)
-                            || (item.kind == 0 && item.id == sel_folder)
+                        (item.kind == SIDEBAR_FEED && item.id == sel_feed)
+                            || (item.kind == SIDEBAR_FOLDER && item.id == sel_folder)
                     }).unwrap_or(false)
                 });
                 let start = current_sidebar_idx.map(|i| i + 1).unwrap_or(0);
@@ -693,7 +712,7 @@ pub fn run() -> anyhow::Result<()> {
 
             if let Some((kind, id)) = next_source {
                 // Navigate to that source (mutably borrows state internally).
-                if kind == 0 {
+                if kind == SIDEBAR_FOLDER {
                     win.invoke_folder_selected(id);
                 } else {
                     win.invoke_feed_selected(id);
@@ -765,7 +784,7 @@ pub fn run() -> anyhow::Result<()> {
                         let model = win.get_feed_items();
                         for i in 0..model.row_count() {
                             if let Some(mut item) = model.row_data(i) {
-                                if item.kind == 1 && item.id == feed_id as i32 {
+                                if item.kind == SIDEBAR_FEED && item.id == feed_id as i32 {
                                     item.title = title.into();
                                     model.set_row_data(i, item);
                                     break;
@@ -783,7 +802,7 @@ pub fn run() -> anyhow::Result<()> {
                         // Update the feed row
                         for i in 0..count {
                             if let Some(mut item) = model.row_data(i) {
-                                if item.kind == 1 && item.id == feed_id as i32 {
+                                if item.kind == SIDEBAR_FEED && item.id == feed_id as i32 {
                                     item.unread_count = unread;
                                     model.set_row_data(i, item);
                                     break;
@@ -793,12 +812,12 @@ pub fn run() -> anyhow::Result<()> {
                         // Recompute folder totals
                         for i in 0..count {
                             if let Some(mut folder) = model.row_data(i) {
-                                if folder.kind == 0 {
+                                if folder.kind == SIDEBAR_FOLDER {
                                     let mut total = 0i32;
                                     let mut k = i + 1;
                                     while k < count {
                                         if let Some(row) = model.row_data(k) {
-                                            if row.kind == 0 { break; }
+                                            if row.kind == SIDEBAR_FOLDER { break; }
                                             total += row.unread_count;
                                         }
                                         k += 1;
@@ -844,10 +863,18 @@ pub fn run() -> anyhow::Result<()> {
                 let sw = win.get_sidebar_width();
                 let alw = win.get_article_list_width();
                 let s = state.borrow();
-                let _ = s.store.session_save("window_width", &wsize.width.to_string());
-                let _ = s.store.session_save("window_height", &wsize.height.to_string());
-                let _ = s.store.session_save("sidebar_width", &sw.to_string());
-                let _ = s.store.session_save("article_list_width", &alw.to_string());
+                if let Err(e) = s.store.session_save("window_width", &wsize.width.to_string()) {
+                    log::warn!("session_save: {e}");
+                }
+                if let Err(e) = s.store.session_save("window_height", &wsize.height.to_string()) {
+                    log::warn!("session_save: {e}");
+                }
+                if let Err(e) = s.store.session_save("sidebar_width", &sw.to_string()) {
+                    log::warn!("session_save: {e}");
+                }
+                if let Err(e) = s.store.session_save("article_list_width", &alw.to_string()) {
+                    log::warn!("session_save: {e}");
+                }
                 log::info!("session save: win={}x{} sidebar={} list={}", wsize.width, wsize.height, sw, alw);
             }
             slint::CloseRequestResponse::HideWindow

@@ -25,11 +25,6 @@ impl HttpFetcher {
     }
 }
 
-impl Default for HttpFetcher {
-    fn default() -> Self {
-        Self::new().expect("failed to build HTTP client")
-    }
-}
 
 #[async_trait]
 impl FeedFetcher for HttpFetcher {

@@ -1,4 +1,4 @@
-use crate::model::{Feed, Folder, FolderState};
+use crate::model::{Feed, Folder, FolderState, UNFILED_FOLDER_ID};
 use crate::store::FeedStore;
 
 /// Validate a URL string minimally (must have http/https scheme).
@@ -31,30 +31,32 @@ pub fn build_folder_states(
     feeds: Vec<Feed>,
     store: &dyn FeedStore,
 ) -> anyhow::Result<Vec<FolderState>> {
+    // Group feeds by folder_id without cloning.
+    let mut feeds_by_folder: std::collections::HashMap<Option<i64>, Vec<Feed>> =
+        feeds.into_iter().fold(std::collections::HashMap::new(), |mut map, feed| {
+            map.entry(feed.folder_id).or_default().push(feed);
+            map
+        });
+
     let mut states: Vec<FolderState> = folders
-        .iter()
+        .into_iter()
         .map(|folder| {
             let expanded = store.get_folder_expanded(folder.id).unwrap_or(true);
-            let folder_feeds: Vec<Feed> = feeds
-                .iter()
-                .filter(|f| f.folder_id == Some(folder.id))
-                .cloned()
-                .collect();
+            let folder_feeds = feeds_by_folder.remove(&Some(folder.id)).unwrap_or_default();
             FolderState {
-                folder: folder.clone(),
+                folder,
                 feeds: folder_feeds,
                 expanded,
-                unread_count: 0, // caller fills this in from unread counts
+                unread_count: 0,
             }
         })
         .collect();
 
-    // Unfiled feeds (no folder) get a synthetic folder so the sidebar always
-    // has a flat list of FolderState items to iterate.
-    let unfiled: Vec<Feed> = feeds.iter().filter(|f| f.folder_id.is_none()).cloned().collect();
+    // Unfiled feeds (no folder) get a synthetic folder.
+    let unfiled = feeds_by_folder.remove(&None).unwrap_or_default();
     if !unfiled.is_empty() {
         states.push(FolderState {
-            folder: Folder { id: -1, name: "Unfiled".to_string(), position: i32::MAX },
+            folder: Folder { id: UNFILED_FOLDER_ID, name: "Unfiled".to_string(), position: i32::MAX },
             feeds: unfiled,
             expanded: true,
             unread_count: 0,

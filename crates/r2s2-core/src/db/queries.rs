@@ -1,7 +1,7 @@
 use anyhow::Context;
 use rusqlite::{params, Connection};
 
-use crate::model::{Article, Feed, Folder};
+use crate::model::{Article, Feed, Folder, UNFILED_FOLDER_ID};
 use crate::store::FeedMetaUpdate;
 
 // ── Folders ──────────────────────────────────────────────────────────────────
@@ -153,8 +153,8 @@ pub fn get_articles_for_folder(
     conn: &Connection,
     folder_id: i64,
 ) -> anyhow::Result<Vec<Article>> {
-    // The synthetic "Unfiled" folder uses id = -1; its feeds have folder_id IS NULL.
-    let sql = if folder_id == -1 {
+    // The synthetic "Unfiled" folder uses UNFILED_FOLDER_ID; its feeds have folder_id IS NULL.
+    let sql = if folder_id == UNFILED_FOLDER_ID {
         format!(
             "SELECT {ARTICLE_COLUMNS_PREFIXED} FROM articles a
              JOIN feeds f ON f.id = a.feed_id
@@ -172,7 +172,7 @@ pub fn get_articles_for_folder(
     let mut stmt = conn
         .prepare(&sql)
         .context("prepare get_articles_for_folder")?;
-    let rows = if folder_id == -1 {
+    let rows = if folder_id == UNFILED_FOLDER_ID {
         stmt.query_map([], row_to_article)
     } else {
         stmt.query_map(params![folder_id], row_to_article)
