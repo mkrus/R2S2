@@ -286,7 +286,7 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(win) = window_weak.upgrade() {
                 win.set_article_items(ModelRc::from(s.article_model.clone()));
                 win.set_selected_feed_id(id);
-                win.set_selected_folder_id(-1);
+                win.set_selected_folder_id(-2);
                 win.set_selected_article_id(-1);
                 win.set_article_has_content(false);
             }

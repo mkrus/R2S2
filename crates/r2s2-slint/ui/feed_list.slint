@@ -4,7 +4,7 @@ import { ListView, Palette } from "std-widgets.slint";
 export component FeedList {
     in property <[FeedListItem]> items;
     in property <int> selected-feed-id: -1;
-    in property <int> selected-folder-id: -1;
+    in property <int> selected-folder-id: -2;
     in property <bool> has-focus: false;
 
     callback feed-selected(int);

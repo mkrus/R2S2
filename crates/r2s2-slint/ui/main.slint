@@ -20,7 +20,7 @@ export component AppWindow inherits Window {
     // ── Feed / folder sidebar ─────────────────────────────────────────────────
     in property <[FeedListItem]> feed-items;
     in property <int> selected-feed-id: -1;
-    in property <int> selected-folder-id: -1;
+    in property <int> selected-folder-id: -2;
 
     callback feed-selected(int);
     callback folder-selected(int);
