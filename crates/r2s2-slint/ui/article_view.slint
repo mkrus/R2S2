@@ -34,6 +34,8 @@ export component ArticleView {
                 width: parent.width;
                 height: parent.height;
                 content-width: self.width;
+                // A mouse drag selects the body text; the wheel and touch still scroll.
+                mouse-drag-pan-enabled: false;
 
                 VerticalLayout {
                     alignment: start;
@@ -92,6 +94,7 @@ export component ArticleView {
                         default-font-size: 15px;
                         default-color: Palette.foreground;
                         default-style: { line-height-factor: 1.4 };
+                        selectable: true;
                         link-clicked(url) => {
                             root.open-link(url);
                         }
