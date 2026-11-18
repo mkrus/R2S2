@@ -16,22 +16,69 @@ pub fn article_body(markdown: &str) -> StyledText {
     })
 }
 
+/// Where blocks start, and whether a spacer goes before the next one.
+enum Container {
+    /// The document or a block quote. `has_block` is set once it holds a block.
+    Blocks { has_block: bool },
+    /// A list, whose items and their blocks stay together.
+    List,
+}
+
+/// Puts a spacer before a block that follows another one in the same document or quote.
+fn begin_block(events: &mut Vec<Event<'_>>, containers: &mut [Container]) {
+    if let Some(Container::Blocks { has_block }) = containers.last_mut() {
+        if *has_block {
+            events.extend([
+                Event::Start(Tag::Paragraph),
+                Event::Text("\u{a0}".into()),
+                Event::End(TagEnd::Paragraph),
+            ]);
+        }
+        *has_block = true;
+    }
+}
+
 /// Rewrites Markdown into the subset that `StyledText::from_markdown` accepts.
 ///
 /// Slint rejects headings, images, code blocks, rules and most HTML.
 /// Headings become bold paragraphs and images become links.
 /// Code blocks become one inline code paragraph per line.
 /// Rules and HTML are dropped.
+///
+/// `StyledText` puts no gap between paragraphs (slint-ui/slint#14586).
+/// So a paragraph with only a non-breaking space separates two blocks,
+/// except inside a list.
 fn simplify(markdown: &str) -> anyhow::Result<String> {
     let mut events = Vec::new();
     let mut link_depth = 0;
     // For each open image: whether it became a link, and where its alt text starts.
     let mut images = Vec::new();
-    let mut in_code_block = false;
+    // Inside a code block: whether it has emitted a line yet.
+    let mut code_block_begun = None;
+    let mut containers = vec![Container::Blocks { has_block: false }];
 
     for event in Parser::new_ext(markdown, PARSER_OPTIONS) {
         match event {
+            Event::Start(Tag::Paragraph) => {
+                begin_block(&mut events, &mut containers);
+                events.push(event);
+            }
+            Event::Start(Tag::List(_)) => {
+                begin_block(&mut events, &mut containers);
+                containers.push(Container::List);
+                events.push(event);
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                begin_block(&mut events, &mut containers);
+                containers.push(Container::Blocks { has_block: false });
+                events.push(event);
+            }
+            Event::End(TagEnd::List(_) | TagEnd::BlockQuote(_)) => {
+                containers.pop();
+                events.push(event);
+            }
             Event::Start(Tag::Heading { .. }) => {
+                begin_block(&mut events, &mut containers);
                 events.extend([Event::Start(Tag::Paragraph), Event::Start(Tag::Strong)]);
             }
             Event::End(TagEnd::Heading(_)) => {
@@ -73,10 +120,14 @@ fn simplify(markdown: &str) -> anyhow::Result<String> {
                     }
                 }
             }
-            Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
-            Event::End(TagEnd::CodeBlock) => in_code_block = false,
-            Event::Text(text) if in_code_block => {
+            Event::Start(Tag::CodeBlock(_)) => code_block_begun = Some(false),
+            Event::End(TagEnd::CodeBlock) => code_block_begun = None,
+            Event::Text(text) if code_block_begun.is_some() => {
                 for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                    if code_block_begun == Some(false) {
+                        begin_block(&mut events, &mut containers);
+                        code_block_begun = Some(true);
+                    }
                     events.extend([
                         Event::Start(Tag::Paragraph),
                         Event::Code(line.to_owned().into()),
@@ -121,7 +172,30 @@ mod tests {
 
     #[test]
     fn heading_becomes_bold_paragraph() {
-        assert_eq!(accepted("## Title\n\nText"), "**Title**\n\nText");
+        assert_eq!(accepted("## Title\n\nText"), "**Title**\n\n\u{a0}\n\nText");
+    }
+
+    #[test]
+    fn spacer_separates_paragraphs_but_not_lines() {
+        assert_eq!(accepted("A\n\nB"), "A\n\n\u{a0}\n\nB");
+        assert_eq!(accepted("A\nB"), "A\nB");
+    }
+
+    #[test]
+    fn spacers_surround_a_list_but_not_its_items() {
+        assert_eq!(
+            accepted("Intro\n\n- one\n- two\n\nOutro"),
+            "Intro\n\n\u{a0}\n\n* one\n* two\n\n\u{a0}\n\nOutro"
+        );
+        assert!(!accepted("* loose\n\n* list").contains('\u{a0}'));
+    }
+
+    #[test]
+    fn spacer_separates_paragraphs_inside_a_quote() {
+        assert_eq!(
+            accepted("> A\n>\n> B"),
+            "\n > \n > A\n > \n > \u{a0}\n > \n > B"
+        );
     }
 
     #[test]
