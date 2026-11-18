@@ -2,11 +2,12 @@ import { ScrollView, Palette } from "std-widgets.slint";
 
 export component ArticleView {
     in property <string> title: "";
-    in property <string> body: "";
+    in property <styled-text> body;
     in property <string> published-at: "";
     in property <bool> has-article: false;
 
     callback open-in-browser();
+    callback open-link(string);
 
     // Use a VerticalLayout as the outer container so conditional children
     // participate in layout and can stretch to fill available space.
@@ -32,11 +33,11 @@ export component ArticleView {
                 y: 0;
                 width: parent.width;
                 height: parent.height;
-                viewport-width: self.width;
+                content-width: self.width;
 
                 VerticalLayout {
                     alignment: start;
-                    width: parent.viewport-width;
+                    width: parent.content-width;
                     padding: 16px;
                     spacing: 8px;
 
@@ -85,12 +86,15 @@ export component ArticleView {
                     }
 
                     // Body
-                    Text {
+                    StyledText {
                         width: parent.width - 32px;
                         text: root.body;
-                        font-size: 15px;
-                        color: Palette.foreground;
-                        wrap: word-wrap;
+                        default-font-size: 15px;
+                        default-color: Palette.foreground;
+                        default-style: { line-height-factor: 1.4 };
+                        link-clicked(url) => {
+                            root.open-link(url);
+                        }
                     }
                 }
             }

@@ -38,11 +38,12 @@ export component AppWindow inherits Window {
 
     // ── Article view ──────────────────────────────────────────────────────────
     in property <string> article-title: "";
-    in property <string> article-body: "";
+    in property <styled-text> article-body;
     in property <string> article-published-at: "";
     in property <bool> article-has-content: false;
 
     callback open-in-browser();
+    callback open-link(string);
 
     // ── Menu actions ──────────────────────────────────────────────────────────
     callback add-feed-menu();
@@ -210,6 +211,9 @@ export component AppWindow inherits Window {
                 has-article: article-has-content;
                 open-in-browser() => {
                     root.open-in-browser();
+                }
+                open-link(url) => {
+                    root.open-link(url);
                 }
             }
         }

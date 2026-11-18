@@ -1,3 +1,9 @@
 [workspace]
 members = ["crates/r2s2-core", "crates/r2s2-slint"]
 resolver = "2"
+
+# Use the local Slint checkout/build instead of the crates.io release.
+# Remove this section to go back to the published "slint" / "slint-build" crates.
+[patch.crates-io]
+slint       = { path = "/Users/Shared/Developer/slint/api/rs/slint" }
+slint-build = { path = "/Users/Shared/Developer/slint/api/rs/build" }

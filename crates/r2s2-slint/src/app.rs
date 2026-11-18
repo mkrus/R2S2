@@ -16,6 +16,7 @@ const SIDEBAR_FOLDER: i32 = 0;
 const SIDEBAR_FEED: i32 = 1;
 const SIDEBAR_SOURCE: i32 = 2;
 
+use crate::rich_text;
 use crate::{AddFeedDialog, AppWindow, ArticleItem, FeedListItem, RenameFolderDialog};
 
 // ── AppState ──────────────────────────────────────────────────────────────────
@@ -653,7 +654,7 @@ pub fn run() -> anyhow::Result<()> {
                 s.current_articles.iter().find(|a| a.id == id as i64).cloned()
             {
                 let title: SharedString = article.title.clone().unwrap_or_default().into();
-                let body: SharedString = article.body.clone().unwrap_or_default().into();
+                let body = rich_text::article_body(article.body.as_deref().unwrap_or_default());
                 let pub_at: SharedString = article
                     .published_at
                     .map(|dt| dt.format("%b %d, %Y").to_string())
@@ -862,6 +863,17 @@ pub fn run() -> anyhow::Result<()> {
                     log::warn!("open_in_browser: {e}");
                 }
             }
+        }
+    });
+
+    window.on_open_link(|url| {
+        // Feed content picks the URL, so only open web and mail links.
+        if !["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme)) {
+            log::warn!("open_link: refusing {url}");
+            return;
+        }
+        if let Err(e) = open::that(url.as_str()) {
+            log::warn!("open_link: {e}");
         }
     });
 
