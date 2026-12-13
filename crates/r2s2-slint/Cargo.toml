@@ -7,7 +7,7 @@ rust-version.workspace = true
 [dependencies]
 r2s2-core  = { workspace = true }
 open       = { workspace = true }
-rfd        = "0.15"
+rfd        = "0.18"
 slint      = "1.17"
 tokio      = { workspace = true, features = ["rt-multi-thread", "sync"] }
 anyhow     = { workspace = true }
