@@ -1,50 +1,54 @@
-import { LineEdit, Button } from "std-widgets.slint";
+import { LineEdit, StandardButton } from "std-widgets.slint";
 
-export component AddFeedDialog inherits Window {
+export component AddFeedDialog inherits Dialog {
     title: "Add Feed";
     preferred-width: 420px;
     preferred-height: 130px;
     min-width: 320px;
 
     callback accepted(string);
-    callback cancelled();
 
-    property <string> url-text: "";
+    forward-focus: url;
 
-    VerticalLayout {
-        padding: 14px;
-        spacing: 10px;
+    function accept() {
+        if (url.text != "") {
+            root.accepted(url.text);
+            root.hide();
+        }
+    }
 
-        LineEdit {
-            placeholder-text: "https://example.com/feed.xml";
-            text <=> url-text;
-            accepted => {
-                if (url-text != "") {
-                    root.accepted(url-text);
-                    root.visible = false;
-                }
+    FocusScope {
+        KeyBinding {
+            keys: @keys(Escape);
+            activated => {
+                root.hide();
             }
         }
 
-        HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
+        VerticalLayout {
+            padding: 14px;
 
-            Button {
-                text: "Cancel";
-                clicked => { root.cancelled(); }
-            }
-
-            Button {
-                text: "OK";
-                primary: true;
-                clicked => {
-                    if (url-text != "") {
-                        root.accepted(url-text);
-                        root.visible = false;
-                    }
+            url := LineEdit {
+                placeholder-text: "https://example.com/feed.xml";
+                accepted => {
+                    root.accept();
                 }
             }
+        }
+    }
+
+    StandardButton {
+        kind: cancel;
+        clicked => {
+            root.hide();
+        }
+    }
+
+    StandardButton {
+        kind: ok;
+        enabled: url.text != "";
+        clicked => {
+            root.accept();
         }
     }
 }

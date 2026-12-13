@@ -1,51 +1,62 @@
-import { LineEdit, Button } from "std-widgets.slint";
+import { LineEdit, StandardButton } from "std-widgets.slint";
 
-export component RenameFolderDialog inherits Window {
+export component RenameFolderDialog inherits Dialog {
     title: "Rename Folder";
     preferred-width: 360px;
     preferred-height: 110px;
     min-width: 280px;
 
     callback accepted(string);
-    callback cancelled();
 
     in property <string> current-name: "";
-    property <string> name-text: current-name;
 
-    VerticalLayout {
-        padding: 14px;
-        spacing: 10px;
+    forward-focus: name;
 
-        LineEdit {
-            placeholder-text: current-name;
-            text <=> name-text;
-            accepted => {
-                if (name-text != "") {
-                    root.accepted(name-text);
-                    root.visible = false;
-                }
+    // Typing replaces the old name.
+    changed current-name => {
+        name.select-all();
+    }
+
+    function accept() {
+        if (name.text != "") {
+            root.accepted(name.text);
+            root.hide();
+        }
+    }
+
+    FocusScope {
+        KeyBinding {
+            keys: @keys(Escape);
+            activated => {
+                root.hide();
             }
         }
 
-        HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
+        VerticalLayout {
+            padding: 14px;
 
-            Button {
-                text: "Cancel";
-                clicked => { root.cancelled(); }
-            }
-
-            Button {
-                text: "OK";
-                primary: true;
-                clicked => {
-                    if (name-text != "") {
-                        root.accepted(name-text);
-                        root.visible = false;
-                    }
+            name := LineEdit {
+                text: current-name;
+                placeholder-text: current-name;
+                accepted => {
+                    root.accept();
                 }
             }
+        }
+    }
+
+    StandardButton {
+        kind: cancel;
+        clicked => {
+            root.hide();
+        }
+    }
+
+    StandardButton {
+        kind: ok;
+        enabled: name.text != "";
+        clicked => {
+            root.accept();
         }
     }
 }

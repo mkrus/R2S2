@@ -596,11 +596,9 @@ pub fn run() -> anyhow::Result<()> {
         let window_weak = window.as_weak();
         move |folder_id, current_name| {
             let Ok(dialog) = RenameFolderDialog::new() else { return };
-            let weak = dialog.as_weak();
 
             dialog.on_accepted({
                 let state = state.clone();
-                let weak = weak.clone();
                 move |new_name| {
                     let new_name = new_name.to_string();
                     if new_name.is_empty() { return; }
@@ -610,13 +608,7 @@ pub fn run() -> anyhow::Result<()> {
                     } else {
                         s.reload_sidebar();
                     }
-                    if let Some(d) = weak.upgrade() { d.hide().ok(); }
                 }
-            });
-
-            dialog.on_cancelled({
-                let weak = weak.clone();
-                move || { if let Some(d) = weak.upgrade() { d.hide().ok(); } }
             });
 
             dialog.set_current_name(current_name);
@@ -638,11 +630,9 @@ pub fn run() -> anyhow::Result<()> {
         let window_weak = window.as_weak();
         move || {
             let Ok(dialog) = AddFeedDialog::new() else { return };
-            let weak = dialog.as_weak();
 
             dialog.on_accepted({
                 let state = state.clone();
-                let weak = weak.clone();
                 move |url| {
                     let url = url.to_string();
                     if url.is_empty() { return; }
@@ -655,13 +645,7 @@ pub fn run() -> anyhow::Result<()> {
                         }
                         Err(e) => log::warn!("add_feed: {e}"),
                     }
-                    if let Some(d) = weak.upgrade() { d.hide().ok(); }
                 }
-            });
-
-            dialog.on_cancelled({
-                let weak = weak.clone();
-                move || { if let Some(d) = weak.upgrade() { d.hide().ok(); } }
             });
 
             dialog.show().ok();
