@@ -285,4 +285,21 @@ After",
         "#;
         accepted(&r2s2_core::feed::html::html_to_display_text(html));
     }
+
+    #[test]
+    fn converted_feed_html_keeps_text_and_link_urls() {
+        let html = r#"<p>Fish &amp; chips, ~2x faster, <a href="https://example.com/?a=1&amp;b=2">a link</a>.</p>"#;
+        let out = accepted(&r2s2_core::feed::html::html_to_display_text(html));
+        let mut text = String::new();
+        let mut urls = Vec::new();
+        for event in Parser::new_ext(&out, PARSER_OPTIONS) {
+            match event {
+                Event::Text(t) => text.push_str(&t),
+                Event::Start(Tag::Link { dest_url, .. }) => urls.push(dest_url.to_string()),
+                _ => {}
+            }
+        }
+        assert_eq!(text, "Fish & chips, ~2x faster, a link.");
+        assert_eq!(urls, ["https://example.com/?a=1&b=2"]);
+    }
 }

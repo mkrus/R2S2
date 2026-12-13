@@ -10,7 +10,7 @@ reqwest     = { version = "0.13", features = ["rustls", "json", "form"], default
 feed-rs     = "3"
 tokio       = { workspace = true, features = ["rt-multi-thread", "time", "sync", "macros", "net"] }
 open        = { workspace = true }
-htmd        = "0.2"
+htmd        = "0.7"
 serde       = { version = "1", features = ["derive"] }
 chrono      = { version = "0.4", features = ["serde"] }
 anyhow      = { workspace = true }
