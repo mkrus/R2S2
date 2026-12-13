@@ -8,12 +8,16 @@ export component ArticleList {
 
     callback article-selected(int);
 
+    public function show-row(row: int) {
+        list.ensure-row-visible(row, ScrollBehavior.instant);
+    }
+
     // Focus indicator
     Rectangle {
         border-width: root.has-focus ? 2px : 0;
         border-color: Palette.accent-background;
 
-    ListView {
+    list := ListView {
         for item in root.items : Rectangle {
             height: 56px;
             background: item.id == root.selected-article-id

@@ -30,11 +30,21 @@ export component AppWindow inherits Window {
     callback rename-folder(int, string);
     callback remove-feed(int);
 
+    // Scrolls the sidebar so that the row is fully visible.
+    public function show-sidebar-row(row: int) {
+        feed-list.show-row(row);
+    }
+
     // ── Article list ──────────────────────────────────────────────────────────
     in property <[ArticleItem]> article-items;
     in property <int> selected-article-id: -1;
 
     callback article-selected(int);
+
+    // Scrolls the article list so that the row is fully visible.
+    public function show-article-row(row: int) {
+        article-list.show-row(row);
+    }
 
     // ── Article view ──────────────────────────────────────────────────────────
     in property <string> article-title: "";
@@ -163,7 +173,7 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             spacing: 0;
 
-            FeedList {
+            feed-list := FeedList {
                 width: sidebar-width;
                 items: feed-items;
                 selected-feed-id: selected-feed-id;
@@ -199,7 +209,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            ArticleList {
+            article-list := ArticleList {
                 width: article-list-width;
                 items: article-items;
                 selected-article-id: selected-article-id;

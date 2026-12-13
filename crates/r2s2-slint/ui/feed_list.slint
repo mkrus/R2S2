@@ -15,12 +15,16 @@ export component FeedList {
     callback rename-folder(int, string);
     callback remove-feed(int);
 
+    public function show-row(row: int) {
+        list.ensure-row-visible(row, ScrollBehavior.instant);
+    }
+
     // Focus indicator
     Rectangle {
         border-width: root.has-focus ? 2px : 0;
         border-color: Palette.accent-background;
 
-    ListView {
+    list := ListView {
         for item in root.items : Rectangle {
             height: item.kind == 2 ? 38px : item.kind == 0 ? 34px : 28px;
             background: (item.kind == 0 && item.id == root.selected-folder-id) ||

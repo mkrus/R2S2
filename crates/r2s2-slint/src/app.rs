@@ -88,6 +88,11 @@ impl AppState {
         self.article_model.set_vec(items);
     }
 
+    /// The sidebar row of a feed or folder, if the sidebar shows it.
+    fn sidebar_row(&self, kind: i32, id: i32) -> Option<usize> {
+        self.feed_model.iter().position(|item| item.kind == kind && item.id == id)
+    }
+
     fn selection_shows_feed(&self, feed_id: i64) -> bool {
         match self.selected {
             Selection::Feed(id) => id == feed_id,
@@ -477,6 +482,9 @@ pub fn run() -> anyhow::Result<()> {
                 win.set_selected_folder_id(-2);
                 win.set_selected_article_id(-1);
                 win.set_article_has_content(false);
+                if let Some(row) = s.sidebar_row(SIDEBAR_FEED, id) {
+                    win.invoke_show_sidebar_row(row as i32);
+                }
             }
         }
     });
@@ -501,6 +509,9 @@ pub fn run() -> anyhow::Result<()> {
                 win.set_selected_feed_id(-1);
                 win.set_selected_article_id(-1);
                 win.set_article_has_content(false);
+                if let Some(row) = s.sidebar_row(SIDEBAR_FOLDER, id) {
+                    win.invoke_show_sidebar_row(row as i32);
+                }
             }
         }
     });
@@ -685,9 +696,8 @@ pub fn run() -> anyhow::Result<()> {
         let window_weak = window.as_weak();
         move |id| {
             let mut s = state.borrow_mut();
-            if let Some(article) =
-                s.current_articles.iter().find(|a| a.id == id as i64).cloned()
-            {
+            if let Some(row) = s.current_articles.iter().position(|a| a.id == id as i64) {
+                let article = s.current_articles[row].clone();
                 let title: SharedString = article.title.clone().unwrap_or_default().into();
                 let body = rich_text::article_body(article.body.as_deref().unwrap_or_default());
                 let pub_at: SharedString = article
@@ -706,6 +716,7 @@ pub fn run() -> anyhow::Result<()> {
                     win.set_article_body(body);
                     win.set_article_published_at(pub_at);
                     win.set_article_has_content(true);
+                    win.invoke_show_article_row(row as i32);
                 }
                 if !was_read {
                     s.mark_read_and_update(id as i64);
@@ -1089,6 +1100,26 @@ mod tests {
         };
         assert_eq!(unread(SIDEBAR_FEED, feed_id), 3);
         assert_eq!(unread(SIDEBAR_FOLDER, UNFILED_FOLDER_ID), 3);
+    }
+
+    #[test]
+    fn sidebar_row_matches_the_kind_and_the_id() {
+        let mut s = test_state();
+        let folder_id = s.store.insert_folder("News").unwrap();
+        let feed_id = s.store.insert_feed("https://a.example/feed", Some(folder_id)).unwrap();
+        // The same number names a folder and a feed.
+        assert_eq!(folder_id, feed_id);
+        s.reload_sidebar();
+
+        let item = |row| {
+            let item = s.feed_model.row_data(row).unwrap();
+            (item.kind, item.id as i64)
+        };
+        let folder_row = s.sidebar_row(SIDEBAR_FOLDER, folder_id as i32).unwrap();
+        assert_eq!(item(folder_row), (SIDEBAR_FOLDER, folder_id));
+        let feed_row = s.sidebar_row(SIDEBAR_FEED, feed_id as i32).unwrap();
+        assert_eq!(item(feed_row), (SIDEBAR_FEED, feed_id));
+        assert_eq!(s.sidebar_row(SIDEBAR_FEED, feed_id as i32 + 1), None);
     }
 
     #[test]

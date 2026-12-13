@@ -8,7 +8,7 @@ rust-version.workspace = true
 r2s2-core  = { workspace = true }
 open       = { workspace = true }
 rfd        = "0.18"
-slint      = "1.17"
+slint      = "1.19"
 tokio      = { workspace = true, features = ["rt-multi-thread", "sync"] }
 anyhow     = { workspace = true }
 log        = { workspace = true }
@@ -17,4 +17,4 @@ pulldown-cmark = { version = "0.13", default-features = false }
 pulldown-cmark-to-cmark = "23"
 
 [build-dependencies]
-slint-build = "1.17"
+slint-build = "1.19"
