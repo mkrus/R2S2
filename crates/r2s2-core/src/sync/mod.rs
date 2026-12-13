@@ -34,7 +34,7 @@ pub enum UiUpdate {
     SourceAdded { source_id: i64 },
 }
 
-const SYNC_INTERVAL_SECS: u64 = 15 * 60;
+const SYNC_INTERVAL: Duration = Duration::from_mins(15);
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
@@ -82,7 +82,10 @@ async fn run_sync(
     mut rx_cmd: tmpsc::UnboundedReceiver<SyncCommand>,
     tx_ui: tmpsc::UnboundedSender<UiUpdate>,
 ) {
-    let mut interval = tokio::time::interval(Duration::from_secs(SYNC_INTERVAL_SECS));
+    // Unlike `interval()`, the first tick doesn't fire at once,
+    // so the initial sync below doesn't run twice.
+    let mut interval =
+        tokio::time::interval_at(tokio::time::Instant::now() + SYNC_INTERVAL, SYNC_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // Kick off an initial sync immediately.
@@ -257,5 +260,57 @@ async fn connect_feedly(
 fn send_or_log(tx: &tmpsc::UnboundedSender<UiUpdate>, update: UiUpdate) {
     if let Err(_e) = tx.send(update) {
         log::debug!("sync: UI update channel closed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct CountingFetcher {
+        fetches: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl FeedFetcher for CountingFetcher {
+        async fn fetch(
+            &self,
+            _url: &str,
+            _etag: Option<&str>,
+            _last_modified: Option<&str>,
+        ) -> anyhow::Result<FetchResult> {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
+            Ok(FetchResult::NotModified)
+        }
+    }
+
+    /// Runs the sync loop for `minutes` of paused tokio time, and returns the number of fetches.
+    async fn fetches_after(minutes: u64) -> usize {
+        let store = SqliteStore::open_in_memory().unwrap();
+        store.insert_feed("https://a.example/feed", None).unwrap();
+        let fetcher = Arc::new(CountingFetcher::default());
+        let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel();
+        let (tx_ui, _rx_ui) = tmpsc::unbounded_channel();
+
+        let sync = run_sync(store, fetcher.clone(), rx_cmd, tx_ui);
+        let stop = async move {
+            tokio::time::sleep(Duration::from_mins(minutes)).await;
+            drop(tx_cmd);
+        };
+        tokio::join!(sync, stop);
+        fetcher.fetches.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetches_each_feed_once_at_startup() {
+        assert_eq!(fetches_after(1).await, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetches_again_after_the_interval() {
+        assert_eq!(fetches_after(16).await, 2);
     }
 }
