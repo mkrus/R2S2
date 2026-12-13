@@ -7,7 +7,7 @@ rust-version.workspace = true
 [dependencies]
 rusqlite    = { version = "0.44", features = ["bundled"] }
 reqwest     = { version = "0.13", features = ["rustls", "json", "form"], default-features = false }
-feed-rs     = "2"
+feed-rs     = "3"
 tokio       = { workspace = true, features = ["rt-multi-thread", "time", "sync", "macros", "net"] }
 open        = { workspace = true }
 htmd        = "0.2"

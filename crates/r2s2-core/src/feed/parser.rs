@@ -49,10 +49,11 @@ fn entry_to_article(entry: feed_rs::model::Entry, feed_id: i64) -> Article {
         .map(|html| html_to_display_text(&html))
         .filter(|s| !s.is_empty());
 
+    // Epoch milliseconds hold every jiff date that feed-rs gives, also before 1970.
     let published_at = entry
         .published
         .or(entry.updated)
-        .map(|dt| dt.with_timezone(&chrono::Utc));
+        .and_then(|dt| chrono::DateTime::from_timestamp_millis(dt.timestamp().as_millisecond()));
 
     Article {
         id: 0, // DB assigns the real ID on upsert
@@ -143,6 +144,39 @@ mod tests {
         let parsed = parse_feed(RSS_FIXTURE, 1).unwrap();
         let two = parsed.articles.iter().find(|a| a.guid.contains("/2")).unwrap();
         assert!(two.body.is_none());
+    }
+
+    const DATED_ATOM: &[u8] = br#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Dates</title>
+  <entry>
+    <id>offset</id>
+    <published>2024-06-01T02:30:00+02:00</published>
+    <updated>2024-07-01T00:00:00Z</updated>
+  </entry>
+  <entry>
+    <id>updated-only</id>
+    <updated>2024-06-01T00:00:00Z</updated>
+  </entry>
+  <entry>
+    <id>before-1970</id>
+    <published>1969-12-31T23:59:59.250Z</published>
+  </entry>
+</feed>"#;
+
+    #[test]
+    fn dates_convert_to_utc() {
+        let utc = |s: &str| Some(s.parse::<chrono::DateTime<chrono::Utc>>().unwrap());
+        let rss = parse_feed(RSS_FIXTURE, 1).unwrap();
+        assert_eq!(rss.articles[0].published_at, utc("2024-01-01T12:00:00Z"));
+        assert_eq!(rss.articles[1].published_at, None);
+
+        let atom = parse_feed(DATED_ATOM, 1).unwrap();
+        let dates: Vec<_> = atom.articles.iter().map(|a| a.published_at).collect();
+        assert_eq!(
+            dates,
+            [utc("2024-06-01T00:30:00Z"), utc("2024-06-01T00:00:00Z"), utc("1969-12-31T23:59:59.250Z")]
+        );
     }
 
     #[test]
