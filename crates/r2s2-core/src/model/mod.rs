@@ -98,7 +98,6 @@ pub struct FolderState {
     pub folder: Folder,
     pub feeds: Vec<Feed>,
     pub expanded: bool,
-    pub unread_count: i32,
 }
 
 /// In-memory source node including its folder states.
@@ -106,7 +105,6 @@ pub struct FolderState {
 pub struct SourceState {
     pub source: Source,
     pub folder_states: Vec<FolderState>,
-    pub total_unread: i32,
 }
 
 /// What is currently selected in the left pane.

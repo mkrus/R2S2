@@ -196,7 +196,6 @@ mod tests {
                 })
                 .collect(),
             expanded: true,
-            unread_count: 0,
         }
     }
 

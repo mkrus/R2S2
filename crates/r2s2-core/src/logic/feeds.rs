@@ -47,7 +47,6 @@ pub fn build_folder_states(
                 folder,
                 feeds: folder_feeds,
                 expanded,
-                unread_count: 0,
             }
         })
         .collect();
@@ -64,7 +63,6 @@ pub fn build_folder_states(
             },
             feeds: unfiled,
             expanded: true,
-            unread_count: 0,
         });
     }
 
@@ -95,12 +93,7 @@ pub fn build_source_states(
         let src_folders = folders_by_source.remove(&source.id).unwrap_or_default();
         let src_feeds = feeds_by_source.remove(&source.id).unwrap_or_default();
         let folder_states = build_folder_states(src_folders, src_feeds, store)?;
-        let total_unread: i32 = folder_states
-            .iter()
-            .flat_map(|fs| &fs.feeds)
-            .map(|f| store.get_folder_expanded(f.id).map(|_| 0).unwrap_or(0))
-            .sum();
-        result.push(SourceState { source, folder_states, total_unread });
+        result.push(SourceState { source, folder_states });
     }
     Ok(result)
 }
