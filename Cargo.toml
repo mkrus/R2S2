@@ -1,6 +1,18 @@
 [workspace]
 members = ["crates/r2s2-core", "crates/r2s2-slint"]
-resolver = "2"
+resolver = "3"
+
+[workspace.package]
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.96"
+
+[workspace.dependencies]
+r2s2-core = { path = "crates/r2s2-core" }
+anyhow    = "1"
+log       = "0.4"
+open      = "5"
+tokio     = "1"
 
 # Use the local Slint checkout/build instead of the crates.io release.
 # Remove this section to go back to the published "slint" / "slint-build" crates.

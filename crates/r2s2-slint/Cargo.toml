@@ -1,16 +1,17 @@
 [package]
 name = "r2s2"
-version = "0.1.0"
-edition = "2021"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
 
 [dependencies]
-r2s2-core  = { path = "../r2s2-core" }
-open       = "5"
+r2s2-core  = { workspace = true }
+open       = { workspace = true }
 rfd        = "0.15"
 slint      = "1.17"
-tokio      = { version = "1", features = ["rt-multi-thread", "sync"] }
-anyhow     = "1"
-log        = "0.4"
+tokio      = { workspace = true, features = ["rt-multi-thread", "sync"] }
+anyhow     = { workspace = true }
+log        = { workspace = true }
 env_logger = "0.11"
 pulldown-cmark = { version = "0.13", default-features = false }
 pulldown-cmark-to-cmark = "23"

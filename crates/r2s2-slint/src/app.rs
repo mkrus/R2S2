@@ -112,12 +112,13 @@ impl AppState {
             }
             UiUpdate::FeedMetaUpdated { feed_id, title, .. } => {
                 for i in 0..self.feed_model.row_count() {
-                    if let Some(mut item) = self.feed_model.row_data(i) {
-                        if item.kind == SIDEBAR_FEED && item.id == feed_id as i32 {
-                            item.title = title.into();
-                            self.feed_model.set_row_data(i, item);
-                            break;
-                        }
+                    if let Some(mut item) = self.feed_model.row_data(i)
+                        && item.kind == SIDEBAR_FEED
+                        && item.id == feed_id as i32
+                    {
+                        item.title = title.into();
+                        self.feed_model.set_row_data(i, item);
+                        break;
                     }
                 }
             }
@@ -142,12 +143,12 @@ impl AppState {
         }
 
         for i in 0..self.article_model.row_count() {
-            if let Some(mut item) = self.article_model.row_data(i) {
-                if item.id == article_id as i32 {
-                    item.is_read = true;
-                    self.article_model.set_row_data(i, item);
-                    break;
-                }
+            if let Some(mut item) = self.article_model.row_data(i)
+                && item.id == article_id as i32
+            {
+                item.is_read = true;
+                self.article_model.set_row_data(i, item);
+                break;
             }
         }
 
@@ -292,13 +293,14 @@ fn update_feed_unread_in_model(model: &VecModel<FeedListItem>, feed_id: i64, unr
     // Step 1: find the feed row and update it.
     let mut feed_idx = None;
     for i in 0..model.row_count() {
-        if let Some(mut item) = model.row_data(i) {
-            if item.kind == SIDEBAR_FEED && item.id == feed_id as i32 {
-                item.unread_count = unread;
-                model.set_row_data(i, item);
-                feed_idx = Some(i);
-                break;
-            }
+        if let Some(mut item) = model.row_data(i)
+            && item.kind == SIDEBAR_FEED
+            && item.id == feed_id as i32
+        {
+            item.unread_count = unread;
+            model.set_row_data(i, item);
+            feed_idx = Some(i);
+            break;
         }
     }
     let Some(feed_idx) = feed_idx else { return };
@@ -308,22 +310,22 @@ fn update_feed_unread_in_model(model: &VecModel<FeedListItem>, feed_id: i64, unr
     let mut j = feed_idx;
     while j > 0 {
         j -= 1;
-        if let Some(mut folder) = model.row_data(j) {
-            if folder.kind == SIDEBAR_FOLDER {
-                let mut total = 0i32;
-                let mut k = j + 1;
-                while k < model.row_count() {
-                    if let Some(row) = model.row_data(k) {
-                        if row.kind == SIDEBAR_FOLDER || row.kind == SIDEBAR_SOURCE { break; }
-                        total += row.unread_count;
-                    }
-                    k += 1;
+        if let Some(mut folder) = model.row_data(j)
+            && folder.kind == SIDEBAR_FOLDER
+        {
+            let mut total = 0i32;
+            let mut k = j + 1;
+            while k < model.row_count() {
+                if let Some(row) = model.row_data(k) {
+                    if row.kind == SIDEBAR_FOLDER || row.kind == SIDEBAR_SOURCE { break; }
+                    total += row.unread_count;
                 }
-                folder.unread_count = total;
-                model.set_row_data(j, folder);
-                folder_idx = Some(j);
-                break;
+                k += 1;
             }
+            folder.unread_count = total;
+            model.set_row_data(j, folder);
+            folder_idx = Some(j);
+            break;
         }
     }
 
@@ -332,21 +334,21 @@ fn update_feed_unread_in_model(model: &VecModel<FeedListItem>, feed_id: i64, unr
     let mut j = start;
     while j > 0 {
         j -= 1;
-        if let Some(mut source) = model.row_data(j) {
-            if source.kind == SIDEBAR_SOURCE {
-                let mut total = 0i32;
-                let mut k = j + 1;
-                while k < model.row_count() {
-                    if let Some(row) = model.row_data(k) {
-                        if row.kind == SIDEBAR_SOURCE { break; }
-                        if row.kind == SIDEBAR_FOLDER { total += row.unread_count; }
-                    }
-                    k += 1;
+        if let Some(mut source) = model.row_data(j)
+            && source.kind == SIDEBAR_SOURCE
+        {
+            let mut total = 0i32;
+            let mut k = j + 1;
+            while k < model.row_count() {
+                if let Some(row) = model.row_data(k) {
+                    if row.kind == SIDEBAR_SOURCE { break; }
+                    if row.kind == SIDEBAR_FOLDER { total += row.unread_count; }
                 }
-                source.unread_count = total;
-                model.set_row_data(j, source);
-                break;
+                k += 1;
             }
+            source.unread_count = total;
+            model.set_row_data(j, source);
+            break;
         }
     }
 }
@@ -533,14 +535,14 @@ pub fn run() -> anyhow::Result<()> {
                 return;
             }
             s.reload_sidebar();
-            if let Some(win) = window_weak.upgrade() {
-                if win.get_selected_feed_id() == feed_id {
-                    win.set_selected_feed_id(-1);
-                    win.set_selected_article_id(-1);
-                    win.set_article_has_content(false);
-                    s.current_articles.clear();
-                    s.article_model.set_vec(vec![]);
-                }
+            if let Some(win) = window_weak.upgrade()
+                && win.get_selected_feed_id() == feed_id
+            {
+                win.set_selected_feed_id(-1);
+                win.set_selected_article_id(-1);
+                win.set_article_has_content(false);
+                s.current_articles.clear();
+                s.article_model.set_vec(vec![]);
             }
         }
     });
@@ -603,10 +605,9 @@ pub fn run() -> anyhow::Result<()> {
                     let new_name = new_name.to_string();
                     if new_name.is_empty() { return; }
                     let mut s = state.borrow_mut();
-                    if let Err(e) = s.store.rename_folder(folder_id as i64, &new_name) {
-                        log::warn!("rename_folder: {e}");
-                    } else {
-                        s.reload_sidebar();
+                    match s.store.rename_folder(folder_id as i64, &new_name) {
+                        Ok(()) => s.reload_sidebar(),
+                        Err(e) => log::warn!("rename_folder: {e}"),
                     }
                 }
             });
@@ -749,12 +750,10 @@ pub fn run() -> anyhow::Result<()> {
             let sel_feed = win.get_selected_feed_id();
             let sel_folder = win.get_selected_folder_id();
             let current_idx = (0..count).find(|&i| {
-                if let Some(item) = s.feed_model.row_data(i) {
+                s.feed_model.row_data(i).is_some_and(|item| {
                     (item.kind == SIDEBAR_FEED && item.id == sel_feed)
                         || (item.kind == SIDEBAR_FOLDER && item.id == sel_folder)
-                } else {
-                    false
-                }
+                })
             });
 
             let mut next_idx = match current_idx {
@@ -803,11 +802,11 @@ pub fn run() -> anyhow::Result<()> {
             // Update in-memory article list and model.
             for a in s.current_articles.iter_mut() { a.is_read = true; }
             for i in 0..s.article_model.row_count() {
-                if let Some(mut item) = s.article_model.row_data(i) {
-                    if !item.is_read {
-                        item.is_read = true;
-                        s.article_model.set_row_data(i, item);
-                    }
+                if let Some(mut item) = s.article_model.row_data(i)
+                    && !item.is_read
+                {
+                    item.is_read = true;
+                    s.article_model.set_row_data(i, item);
                 }
             }
             // Zero out unread counts in the sidebar.
@@ -888,10 +887,10 @@ pub fn run() -> anyhow::Result<()> {
     window.on_open_in_browser({
         let state = state.clone();
         move || {
-            if let Some(link) = state.borrow().current_article_link.clone() {
-                if let Err(e) = open::that(&link) {
-                    log::warn!("open_in_browser: {e}");
-                }
+            if let Some(link) = state.borrow().current_article_link.clone()
+                && let Err(e) = open::that(&link)
+            {
+                log::warn!("open_in_browser: {e}");
             }
         }
     });

@@ -52,10 +52,10 @@ pub fn parse_opml(xml: &str) -> Vec<OpmlFolder> {
             if depth > 0 {
                 depth -= 1;
             }
-            if depth == 0 {
-                if let Some((name, urls)) = current_folder.take() {
-                    folders.push(OpmlFolder { name: Some(name), feed_urls: urls });
-                }
+            if depth == 0
+                && let Some((name, urls)) = current_folder.take()
+            {
+                folders.push(OpmlFolder { name: Some(name), feed_urls: urls });
             }
         }
     }
