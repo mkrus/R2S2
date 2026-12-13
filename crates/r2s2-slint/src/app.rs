@@ -58,9 +58,7 @@ impl AppState {
 
     fn load_feed(&mut self, feed_id: i64) {
         self.selected = Selection::Feed(feed_id);
-        self.current_articles = self.store.get_articles_for_feed(feed_id).unwrap_or_default();
-        let items: Vec<ArticleItem> = self.current_articles.iter().map(article_to_item).collect();
-        self.article_model.set_vec(items);
+        self.reload_articles();
     }
 
     fn load_folder(&mut self, folder_id: i64) {
@@ -71,10 +69,66 @@ impl AppState {
             .map(|fs| fs.folder.source_id)
             .unwrap_or(LOCAL_SOURCE_ID);
         self.selected = Selection::Folder { source_id, folder_id };
-        self.current_articles =
-            self.store.get_articles_for_folder(folder_id, source_id).unwrap_or_default();
+        self.reload_articles();
+    }
+
+    /// Read the articles of the current selection from the DB into `article_model`.
+    fn reload_articles(&mut self) {
+        let articles = match self.selected {
+            Selection::Feed(feed_id) => self.store.get_articles_for_feed(feed_id),
+            Selection::Folder { source_id, folder_id } => {
+                self.store.get_articles_for_folder(folder_id, source_id)
+            }
+            Selection::None | Selection::Source(_) => return,
+        };
+        self.current_articles = articles
+            .inspect_err(|e| log::warn!("reload_articles: {e}"))
+            .unwrap_or_default();
         let items: Vec<ArticleItem> = self.current_articles.iter().map(article_to_item).collect();
         self.article_model.set_vec(items);
+    }
+
+    fn selection_shows_feed(&self, feed_id: i64) -> bool {
+        match self.selected {
+            Selection::Feed(id) => id == feed_id,
+            Selection::Folder { source_id, folder_id } => self
+                .source_states
+                .iter()
+                .flat_map(|ss| &ss.folder_states)
+                .filter(|fs| fs.folder.id == folder_id && fs.folder.source_id == source_id)
+                .flat_map(|fs| &fs.feeds)
+                .any(|f| f.id == feed_id),
+            Selection::None | Selection::Source(_) => false,
+        }
+    }
+
+    /// Apply an update from the sync loop to the models on screen.
+    fn apply_update(&mut self, update: UiUpdate) {
+        match update {
+            UiUpdate::ArticlesAdded { feed_id, .. } => {
+                if self.selection_shows_feed(feed_id) {
+                    self.reload_articles();
+                }
+            }
+            UiUpdate::FeedMetaUpdated { feed_id, title, .. } => {
+                for i in 0..self.feed_model.row_count() {
+                    if let Some(mut item) = self.feed_model.row_data(i) {
+                        if item.kind == SIDEBAR_FEED && item.id == feed_id as i32 {
+                            item.title = title.into();
+                            self.feed_model.set_row_data(i, item);
+                            break;
+                        }
+                    }
+                }
+            }
+            UiUpdate::UnreadCountChanged { feed_id, unread } => {
+                update_feed_unread_in_model(&self.feed_model, feed_id, unread);
+            }
+            UiUpdate::SyncError { feed_id, message } => {
+                log::warn!("sync error for feed {feed_id}: {message}");
+            }
+            UiUpdate::SourceAdded { .. } => self.reload_sidebar(),
+        }
     }
 
     fn mark_read_and_update(&mut self, article_id: i64) {
@@ -387,7 +441,6 @@ pub fn run() -> anyhow::Result<()> {
                 log::warn!("session_save: {e}");
             }
             if let Some(win) = window_weak.upgrade() {
-                win.set_article_items(ModelRc::from(s.article_model.clone()));
                 win.set_selected_feed_id(id);
                 win.set_selected_folder_id(-2);
                 win.set_selected_article_id(-1);
@@ -412,7 +465,6 @@ pub fn run() -> anyhow::Result<()> {
                 log::warn!("session_save: {e}");
             }
             if let Some(win) = window_weak.upgrade() {
-                win.set_article_items(ModelRc::from(s.article_model.clone()));
                 win.set_selected_folder_id(id);
                 win.set_selected_feed_id(-1);
                 win.set_selected_article_id(-1);
@@ -423,7 +475,6 @@ pub fn run() -> anyhow::Result<()> {
 
     window.on_folder_toggled({
         let state = state.clone();
-        let window_weak = window.as_weak();
         move |id| {
             let mut s = state.borrow_mut();
             let now_expanded = s
@@ -437,9 +488,6 @@ pub fn run() -> anyhow::Result<()> {
                 log::warn!("set_folder_expanded: {e}");
             }
             s.reload_sidebar();
-            if let Some(win) = window_weak.upgrade() {
-                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
-            }
         }
     });
 
@@ -456,7 +504,6 @@ pub fn run() -> anyhow::Result<()> {
             }
             s.reload_sidebar();
             if let Some(win) = window_weak.upgrade() {
-                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
                 if win.get_selected_feed_id() == feed_id {
                     win.set_selected_feed_id(-1);
                     win.set_selected_article_id(-1);
@@ -472,7 +519,6 @@ pub fn run() -> anyhow::Result<()> {
 
     window.on_source_toggled({
         let state = state.clone();
-        let window_weak = window.as_weak();
         move |id| {
             let mut s = state.borrow_mut();
             let now_expanded = s
@@ -485,9 +531,6 @@ pub fn run() -> anyhow::Result<()> {
                 log::warn!("set_source_expanded: {e}");
             }
             s.reload_sidebar();
-            if let Some(win) = window_weak.upgrade() {
-                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
-            }
         }
     });
 
@@ -502,7 +545,6 @@ pub fn run() -> anyhow::Result<()> {
             }
             s.reload_sidebar();
             if let Some(win) = window_weak.upgrade() {
-                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
                 win.set_selected_feed_id(-1);
                 win.set_selected_folder_id(-2);
                 win.set_selected_article_id(-1);
@@ -752,7 +794,6 @@ pub fn run() -> anyhow::Result<()> {
 
     window.on_mark_all_read({
         let state = state.clone();
-        let window_weak = window.as_weak();
         move || {
             let mut s = state.borrow_mut();
             let result = match s.selected {
@@ -779,9 +820,6 @@ pub fn run() -> anyhow::Result<()> {
             }
             // Zero out unread counts in the sidebar.
             s.reload_sidebar();
-            if let Some(win) = window_weak.upgrade() {
-                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
-            }
         }
     });
 
@@ -895,140 +933,20 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
-    window.on_source_added({
-        let state = state.clone();
-        let window_weak = window.as_weak();
-        move |_source_id| {
-            let mut s = state.borrow_mut();
-            s.reload_sidebar();
-            if let Some(win) = window_weak.upgrade() {
-                win.set_feed_items(ModelRc::from(s.feed_model.clone()));
-            }
-        }
-    });
-
     // ── Sync loop ─────────────────────────────────────────────────────────────
 
     let fetcher = Arc::new(HttpFetcher::new()?);
-    let rx_update = spawn_sync_loop(path.clone(), fetcher, rx_cmd);
+    let mut rx_update = spawn_sync_loop(path, fetcher, rx_cmd);
 
-    // ── UiUpdate watcher thread ───────────────────────────────────────────────
-    //
-    // This thread owns its own read-only SqliteStore (WAL mode allows concurrent
-    // reads). It receives UiUpdate messages and calls invoke_from_event_loop with
-    // closures that only capture Send + 'static data (plain vecs, ids, strings)
-    // plus a Weak<AppWindow> handle. Model mutations happen on the event loop
-    // thread via get_*/set_* on the window, bypassing the Rc<VecModel> issue.
-
-    let window_weak = window.as_weak();
-
-    std::thread::spawn(move || {
-        let store = match SqliteStore::open(&path) {
-            Ok(s) => s,
-            Err(e) => { log::error!("watcher: open DB: {e}"); return; }
-        };
-
-        while let Ok(update) = rx_update.recv() {
-            let window_weak = window_weak.clone();
-            match update {
-                UiUpdate::ArticlesAdded { feed_id, .. } => {
-                    let items: Vec<ArticleItem> = store
-                        .get_articles_for_feed(feed_id)
-                        .unwrap_or_default()
-                        .iter()
-                        .map(article_to_item)
-                        .collect();
-                    slint::invoke_from_event_loop(move || {
-                        let Some(win) = window_weak.upgrade() else { return };
-                        if win.get_selected_feed_id() == feed_id as i32 {
-                            win.set_article_items(items.as_slice().into());
-                        }
-                    })
-                    .ok();
-                }
-                UiUpdate::FeedMetaUpdated { feed_id, title, .. } => {
-                    slint::invoke_from_event_loop(move || {
-                        let Some(win) = window_weak.upgrade() else { return };
-                        let model = win.get_feed_items();
-                        for i in 0..model.row_count() {
-                            if let Some(mut item) = model.row_data(i) {
-                                if item.kind == SIDEBAR_FEED && item.id == feed_id as i32 {
-                                    item.title = title.into();
-                                    model.set_row_data(i, item);
-                                    break;
-                                }
-                            }
-                        }
-                    })
-                    .ok();
-                }
-                UiUpdate::UnreadCountChanged { feed_id, unread } => {
-                    slint::invoke_from_event_loop(move || {
-                        let Some(win) = window_weak.upgrade() else { return };
-                        let model = win.get_feed_items();
-                        let count = model.row_count();
-                        // Update the feed row
-                        for i in 0..count {
-                            if let Some(mut item) = model.row_data(i) {
-                                if item.kind == SIDEBAR_FEED && item.id == feed_id as i32 {
-                                    item.unread_count = unread;
-                                    model.set_row_data(i, item);
-                                    break;
-                                }
-                            }
-                        }
-                        // Recompute folder totals
-                        for i in 0..count {
-                            if let Some(mut folder) = model.row_data(i) {
-                                if folder.kind == SIDEBAR_FOLDER {
-                                    let mut total = 0i32;
-                                    let mut k = i + 1;
-                                    while k < count {
-                                        if let Some(row) = model.row_data(k) {
-                                            if row.kind == SIDEBAR_FOLDER || row.kind == SIDEBAR_SOURCE { break; }
-                                            total += row.unread_count;
-                                        }
-                                        k += 1;
-                                    }
-                                    folder.unread_count = total;
-                                    model.set_row_data(i, folder);
-                                }
-                            }
-                        }
-                        // Recompute source totals
-                        for i in 0..count {
-                            if let Some(mut source) = model.row_data(i) {
-                                if source.kind == SIDEBAR_SOURCE {
-                                    let mut total = 0i32;
-                                    let mut k = i + 1;
-                                    while k < count {
-                                        if let Some(row) = model.row_data(k) {
-                                            if row.kind == SIDEBAR_SOURCE { break; }
-                                            if row.kind == SIDEBAR_FOLDER { total += row.unread_count; }
-                                        }
-                                        k += 1;
-                                    }
-                                    source.unread_count = total;
-                                    model.set_row_data(i, source);
-                                }
-                            }
-                        }
-                    })
-                    .ok();
-                }
-                UiUpdate::SyncError { feed_id, message } => {
-                    log::warn!("sync error for feed {feed_id}: {message}");
-                }
-                UiUpdate::SourceAdded { source_id } => {
-                    slint::invoke_from_event_loop(move || {
-                        let Some(win) = window_weak.upgrade() else { return };
-                        win.invoke_source_added(source_id as i32);
-                    })
-                    .ok();
-                }
+    // Updates go through `AppState`, so the models on screen stay the ones it holds.
+    slint::spawn_local({
+        let state = state.clone();
+        async move {
+            while let Some(update) = rx_update.recv().await {
+                state.borrow_mut().apply_update(update);
             }
         }
-    });
+    })?;
 
     // ── Run window ────────────────────────────────────────────────────────────
     // Show first, then focus the FocusScope so keyboard shortcuts (Cmd+N, etc.)
@@ -1080,4 +998,148 @@ pub fn run() -> anyhow::Result<()> {
     slint::run_event_loop()?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state() -> AppState {
+        let (tx_cmd, _rx_cmd) = tmpsc::channel(1);
+        let mut state = AppState {
+            store: SqliteStore::open_in_memory().unwrap(),
+            feed_model: Rc::new(VecModel::default()),
+            article_model: Rc::new(VecModel::default()),
+            tx_cmd,
+            source_states: Vec::new(),
+            current_articles: Vec::new(),
+            current_article_link: None,
+            selected: Selection::None,
+        };
+        state.reload_sidebar();
+        state
+    }
+
+    fn article(feed_id: i64, guid: &str) -> Article {
+        Article {
+            id: 0,
+            feed_id,
+            guid: guid.into(),
+            title: Some(guid.into()),
+            link: None,
+            body: None,
+            published_at: None,
+            is_read: false,
+            is_starred: false,
+            feedly_entry_id: None,
+        }
+    }
+
+    fn articles_added(s: &mut AppState, feed_id: i64, guid: &str) {
+        s.store.upsert_articles(&[article(feed_id, guid)]).unwrap();
+        s.apply_update(UiUpdate::ArticlesAdded { feed_id, articles: Vec::new() });
+    }
+
+    #[test]
+    fn articles_added_reloads_the_selected_feed() {
+        let mut s = test_state();
+        let feed_id = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+        s.load_feed(feed_id);
+
+        articles_added(&mut s, feed_id, "new");
+
+        assert_eq!(s.current_articles.len(), 1);
+        assert_eq!(s.article_model.row_count(), 1);
+        let new_id = s.current_articles[0].id;
+        s.mark_read_and_update(new_id);
+        assert!(s.article_model.row_data(0).unwrap().is_read);
+    }
+
+    #[test]
+    fn articles_added_for_another_feed_keeps_the_list() {
+        let mut s = test_state();
+        let shown = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let other = s.store.insert_feed("https://b.example/feed", None).unwrap();
+        s.reload_sidebar();
+        s.load_feed(shown);
+        // Only a reload of the shown feed would pick this up.
+        s.store.upsert_articles(&[article(shown, "unannounced")]).unwrap();
+
+        articles_added(&mut s, other, "other");
+
+        assert!(s.current_articles.is_empty());
+        assert_eq!(s.article_model.row_count(), 0);
+    }
+
+    #[test]
+    fn articles_added_reloads_a_folder_that_shows_the_feed() {
+        let mut s = test_state();
+        let folder_id = s.store.insert_folder("News").unwrap();
+        let feed_id = s.store.insert_feed("https://a.example/feed", Some(folder_id)).unwrap();
+        s.reload_sidebar();
+        s.load_folder(folder_id);
+
+        articles_added(&mut s, feed_id, "new");
+
+        assert_eq!(s.article_model.row_count(), 1);
+    }
+
+    #[test]
+    fn unread_count_changed_updates_the_feed_and_its_folder() {
+        let mut s = test_state();
+        let feed_id = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+
+        s.apply_update(UiUpdate::UnreadCountChanged { feed_id, unread: 3 });
+
+        let unread = |kind, id: i64| {
+            s.feed_model
+                .iter()
+                .find(|item| item.kind == kind && item.id == id as i32)
+                .unwrap()
+                .unread_count
+        };
+        assert_eq!(unread(SIDEBAR_FEED, feed_id), 3);
+        assert_eq!(unread(SIDEBAR_FOLDER, UNFILED_FOLDER_ID), 3);
+    }
+
+    #[test]
+    fn source_added_reloads_the_sidebar() {
+        let mut s = test_state();
+        let creds = r2s2_core::model::FeedlyCredentials {
+            access_token: String::new(),
+            refresh_token: String::new(),
+            token_expires_at: None,
+            feedly_user_id: String::new(),
+        };
+        let source_id = s.store.insert_feedly_source("Feedly", &creds).unwrap();
+
+        s.apply_update(UiUpdate::SourceAdded { source_id });
+
+        assert!(s
+            .feed_model
+            .iter()
+            .any(|item| item.kind == SIDEBAR_SOURCE && item.id == source_id as i32));
+    }
+
+    #[test]
+    fn feed_meta_updated_sets_the_title() {
+        let mut s = test_state();
+        let feed_id = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+
+        s.apply_update(UiUpdate::FeedMetaUpdated {
+            feed_id,
+            title: "A".into(),
+            site_url: None,
+        });
+
+        let row = s
+            .feed_model
+            .iter()
+            .find(|item| item.kind == SIDEBAR_FEED && item.id == feed_id as i32)
+            .unwrap();
+        assert_eq!(row.title, "A");
+    }
 }

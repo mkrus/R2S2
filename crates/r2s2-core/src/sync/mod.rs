@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -40,16 +40,16 @@ const SYNC_INTERVAL_SECS: u64 = 15 * 60;
 
 /// Spawn the background sync loop on a dedicated OS thread.
 ///
-/// Returns a `Receiver<UiUpdate>` the caller polls (e.g. via a watcher thread
-/// that calls `slint::invoke_from_event_loop` on each message).
+/// Returns the receiver for UI updates.
+/// Its `recv()` needs no tokio runtime, so a GUI event loop can await it.
 ///
 /// The loop shuts down cleanly when `rx_cmd` is dropped (channel closed).
 pub fn spawn_sync_loop(
     db_path: PathBuf,
     fetcher: Arc<dyn FeedFetcher>,
     rx_cmd: tmpsc::Receiver<SyncCommand>,
-) -> mpsc::Receiver<UiUpdate> {
-    let (tx_ui, rx_ui) = mpsc::channel::<UiUpdate>();
+) -> tmpsc::UnboundedReceiver<UiUpdate> {
+    let (tx_ui, rx_ui) = tmpsc::unbounded_channel::<UiUpdate>();
 
     std::thread::spawn(move || {
         let store = match SqliteStore::open(&db_path) {
@@ -80,7 +80,7 @@ async fn run_sync(
     store: SqliteStore,
     fetcher: Arc<dyn FeedFetcher>,
     mut rx_cmd: tmpsc::Receiver<SyncCommand>,
-    tx_ui: mpsc::Sender<UiUpdate>,
+    tx_ui: tmpsc::UnboundedSender<UiUpdate>,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs(SYNC_INTERVAL_SECS));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -135,7 +135,7 @@ async fn run_sync(
 async fn refresh_all(
     store: &SqliteStore,
     fetcher: &dyn FeedFetcher,
-    tx_ui: &mpsc::Sender<UiUpdate>,
+    tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
     let feeds = match store.get_feeds() {
         Ok(f) => f,
@@ -153,7 +153,7 @@ async fn refresh_feed(
     feed: &Feed,
     store: &SqliteStore,
     fetcher: &dyn FeedFetcher,
-    tx_ui: &mpsc::Sender<UiUpdate>,
+    tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
     let feed_id = feed.id;
     log::debug!("sync: fetching feed {} ({})", feed.id, feed.url);
@@ -229,7 +229,7 @@ async fn connect_feedly(
     store: &SqliteStore,
     client_id: &str,
     client_secret: &str,
-    tx_ui: &mpsc::Sender<UiUpdate>,
+    tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
     log::info!("sync: starting Feedly OAuth2 flow");
     match oauth_connect(client_id, client_secret).await {
@@ -254,7 +254,7 @@ async fn connect_feedly(
 }
 
 /// Send a UI update, logging if the receiver has been dropped.
-fn send_or_log(tx: &mpsc::Sender<UiUpdate>, update: UiUpdate) {
+fn send_or_log(tx: &tmpsc::UnboundedSender<UiUpdate>, update: UiUpdate) {
     if let Err(_e) = tx.send(update) {
         log::debug!("sync: UI update channel closed");
     }
