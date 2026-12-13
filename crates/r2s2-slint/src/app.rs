@@ -25,7 +25,7 @@ struct AppState {
     store: SqliteStore,
     feed_model: Rc<VecModel<FeedListItem>>,
     article_model: Rc<VecModel<ArticleItem>>,
-    tx_cmd: tmpsc::Sender<SyncCommand>,
+    tx_cmd: tmpsc::UnboundedSender<SyncCommand>,
     source_states: Vec<SourceState>,
     current_articles: Vec<Article>,
     current_article_link: Option<String>,
@@ -159,6 +159,36 @@ impl AppState {
         if let Some(fid) = feed_id {
             let unread = self.store.unread_count_for_feed(fid).unwrap_or(0);
             update_feed_unread_in_model(&self.feed_model, fid, unread);
+        }
+    }
+
+    /// Add the feeds of an OPML document, and ask the sync loop to fetch them.
+    fn import_opml(&mut self, xml: &str) {
+        let mut added_urls: Vec<String> = Vec::new();
+        for folder in r2s2_core::feed::opml::parse_opml(xml) {
+            let folder_id: Option<i64> = match &folder.name {
+                Some(name) => self.store.insert_folder(name).ok(),
+                None => None,
+            };
+            for url in folder.feed_urls {
+                match core_add_feed(&url, folder_id, &self.store) {
+                    Ok(_) => added_urls.push(url),
+                    Err(e) => log::warn!("import_opml: {url}: {e}"),
+                }
+            }
+        }
+
+        if !added_urls.is_empty() {
+            self.reload_sidebar();
+            for url in added_urls {
+                self.send_command(SyncCommand::AddFeed(url));
+            }
+        }
+    }
+
+    fn send_command(&self, command: SyncCommand) {
+        if self.tx_cmd.send(command).is_err() {
+            log::warn!("sync loop has stopped; command dropped");
         }
     }
 }
@@ -399,7 +429,7 @@ pub fn run() -> anyhow::Result<()> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(-1);
 
-    let (tx_cmd, rx_cmd) = tmpsc::channel::<SyncCommand>(64);
+    let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel::<SyncCommand>();
 
     let feed_model: Rc<VecModel<FeedListItem>> = Rc::new(VecModel::default());
     let article_model: Rc<VecModel<ArticleItem>> = Rc::new(VecModel::default());
@@ -621,7 +651,7 @@ pub fn run() -> anyhow::Result<()> {
                     match core_add_feed(&url, folder_id, &s.store) {
                         Ok(_) => {
                             s.reload_sidebar();
-                            let _ = s.tx_cmd.try_send(SyncCommand::AddFeed(url));
+                            s.send_command(SyncCommand::AddFeed(url));
                         }
                         Err(e) => log::warn!("add_feed: {e}"),
                     }
@@ -660,29 +690,7 @@ pub fn run() -> anyhow::Result<()> {
                     Err(_) => { log::warn!("import_opml: file is not valid UTF-8"); return; }
                 };
 
-                let opml_folders = r2s2_core::feed::opml::parse_opml(&xml);
-                let mut s = state.borrow_mut();
-                let mut added_urls: Vec<String> = Vec::new();
-
-                for folder in opml_folders {
-                    let folder_id: Option<i64> = match &folder.name {
-                        Some(name) => s.store.insert_folder(name).ok(),
-                        None => None,
-                    };
-                    for url in folder.feed_urls {
-                        match core_add_feed(&url, folder_id, &s.store) {
-                            Ok(_) => added_urls.push(url),
-                            Err(e) => log::warn!("import_opml: {url}: {e}"),
-                        }
-                    }
-                }
-
-                if !added_urls.is_empty() {
-                    s.reload_sidebar();
-                    for url in added_urls {
-                        let _ = s.tx_cmd.try_send(SyncCommand::AddFeed(url));
-                    }
-                }
+                state.borrow_mut().import_opml(&xml);
             }).ok();
         }
     });
@@ -928,8 +936,7 @@ pub fn run() -> anyhow::Result<()> {
                 );
                 return;
             }
-            let tx = state.borrow().tx_cmd.clone();
-            let _ = tx.try_send(SyncCommand::ConnectFeedly { client_id, client_secret });
+            state.borrow().send_command(SyncCommand::ConnectFeedly { client_id, client_secret });
         }
     });
 
@@ -1005,7 +1012,7 @@ mod tests {
     use super::*;
 
     fn test_state() -> AppState {
-        let (tx_cmd, _rx_cmd) = tmpsc::channel(1);
+        let (tx_cmd, _rx_cmd) = tmpsc::unbounded_channel();
         let mut state = AppState {
             store: SqliteStore::open_in_memory().unwrap(),
             feed_model: Rc::new(VecModel::default()),
@@ -1121,6 +1128,26 @@ mod tests {
             .feed_model
             .iter()
             .any(|item| item.kind == SIDEBAR_SOURCE && item.id == source_id as i32));
+    }
+
+    #[test]
+    fn import_opml_queues_every_feed() {
+        let mut s = test_state();
+        let (tx_cmd, mut rx_cmd) = tmpsc::unbounded_channel();
+        s.tx_cmd = tx_cmd;
+        let outlines: String = (0..100)
+            .map(|i| format!("<outline xmlUrl=\"https://f{i}.example/feed\"/>\n"))
+            .collect();
+
+        s.import_opml(&format!("<opml>\n<body>\n{outlines}</body>\n</opml>"));
+
+        let mut queued = 0;
+        while let Ok(command) = rx_cmd.try_recv() {
+            assert!(matches!(command, SyncCommand::AddFeed(_)));
+            queued += 1;
+        }
+        assert_eq!(queued, 100);
+        assert_eq!(s.store.get_feeds().unwrap().len(), 100);
     }
 
     #[test]

@@ -47,7 +47,7 @@ const SYNC_INTERVAL_SECS: u64 = 15 * 60;
 pub fn spawn_sync_loop(
     db_path: PathBuf,
     fetcher: Arc<dyn FeedFetcher>,
-    rx_cmd: tmpsc::Receiver<SyncCommand>,
+    rx_cmd: tmpsc::UnboundedReceiver<SyncCommand>,
 ) -> tmpsc::UnboundedReceiver<UiUpdate> {
     let (tx_ui, rx_ui) = tmpsc::unbounded_channel::<UiUpdate>();
 
@@ -79,7 +79,7 @@ pub fn spawn_sync_loop(
 async fn run_sync(
     store: SqliteStore,
     fetcher: Arc<dyn FeedFetcher>,
-    mut rx_cmd: tmpsc::Receiver<SyncCommand>,
+    mut rx_cmd: tmpsc::UnboundedReceiver<SyncCommand>,
     tx_ui: tmpsc::UnboundedSender<UiUpdate>,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs(SYNC_INTERVAL_SECS));
