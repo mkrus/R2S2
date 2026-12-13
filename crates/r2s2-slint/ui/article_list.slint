@@ -18,10 +18,24 @@ export component ArticleList {
         border-color: Palette.accent-background;
 
     list := ListView {
-        for item in root.items : Rectangle {
+        accessible-item-count: root.items.length;
+
+        for item[index] in root.items : Rectangle {
+            property <bool> is-selected: item.id == root.selected-article-id;
+
             height: 56px;
-            background: item.id == root.selected-article-id
-                ? Palette.accent-background : transparent;
+            background: is-selected ? Palette.accent-background : transparent;
+
+            accessible-role: list-item;
+            accessible-label: item.title;
+            accessible-description: item.is-read ? item.published-at
+                : item.published-at == "" ? "Unread" : "Unread, \{item.published-at}";
+            accessible-item-index: index;
+            accessible-item-selectable: true;
+            accessible-item-selected: is-selected;
+            accessible-action-default => {
+                root.article-selected(item.id);
+            }
 
             TouchArea {
                 clicked => { root.article-selected(item.id); }
@@ -33,21 +47,23 @@ export component ArticleList {
                     padding-bottom: 6px;
                     spacing: 3px;
 
-                    Text {
+                    title := Text {
+                        accessible-role: none;
                         text: item.title;
                         font-size: 13px;
                         font-weight: item.is-read ? 400 : 700;
                         overflow: elide;
-                        color: item.id == root.selected-article-id
+                        color: is-selected
                             ? Palette.accent-foreground
                             : (item.is-read ? Palette.foreground.with-alpha(50%)
                                             : Palette.foreground);
                     }
 
                     Text {
+                        accessible-role: none;
                         text: item.published-at;
                         font-size: 11px;
-                        color: item.id == root.selected-article-id
+                        color: is-selected
                             ? Palette.accent-foreground.with-alpha(67%) : Palette.foreground.with-alpha(40%);
                     }
                 }
@@ -58,6 +74,12 @@ export component ArticleList {
                 y: parent.height - 1px;
                 height: 1px;
                 background: Palette.border;
+            }
+
+            // The last child, so that it sees the pointer before the touch areas.
+            // It shows the full title when the row is too narrow for it.
+            if title.preferred-width > title.width : Tooltip {
+                text: @markdown("\{item.title}");
             }
         }
     }

@@ -19,17 +19,40 @@ export component FeedList {
         list.ensure-row-visible(row, ScrollBehavior.instant);
     }
 
+    function toggle(item: FeedListItem) {
+        if (item.kind == SidebarKind.source) { root.source-toggled(item.id); }
+        else { root.folder-toggled(item.id); }
+    }
+
     // Focus indicator
     Rectangle {
         border-width: root.has-focus ? 2px : 0;
         border-color: Palette.accent-background;
 
     list := ListView {
-        for item in root.items : Rectangle {
+        accessible-item-count: root.items.length;
+
+        for item[index] in root.items : Rectangle {
+            property <bool> is-selected: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id) ||
+                                         (item.kind == SidebarKind.feed && item.id == root.selected-feed-id);
+
             height: item.kind == SidebarKind.source ? 38px : item.kind == SidebarKind.folder ? 34px : 28px;
-            background: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id) ||
-                        (item.kind == SidebarKind.feed && item.id == root.selected-feed-id)
-                        ? Palette.accent-background : transparent;
+            background: is-selected ? Palette.accent-background : transparent;
+
+            accessible-role: list-item;
+            accessible-label: item.title;
+            accessible-description: item.unread-count > 0 ? "\{item.unread-count} unread" : "";
+            accessible-item-index: index;
+            accessible-item-selectable: item.kind != SidebarKind.source;
+            accessible-item-selected: is-selected;
+            accessible-expandable: item.kind != SidebarKind.feed;
+            accessible-expanded: item.kind != SidebarKind.feed && item.is-expanded;
+            accessible-action-default => {
+                main-area.clicked();
+            }
+            accessible-action-expand => {
+                if (item.kind != SidebarKind.feed && !item.is-expanded) { root.toggle(item); }
+            }
 
             // The local source (id 1) can't be removed, so its row has no menu.
             ContextMenuArea {
@@ -62,13 +85,12 @@ export component FeedList {
                     if item.kind == SidebarKind.source || item.kind == SidebarKind.folder : TouchArea {
                         width: 22px;
                         clicked => {
-                            if (item.kind == SidebarKind.source) { root.source-toggled(item.id); }
-                            else { root.folder-toggled(item.id); }
+                            root.toggle(item);
                         }
                         Text {
+                            accessible-role: none;
                             text: item.is-expanded ? "▼" : "▶";
-                            color: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id)
-                                ? Palette.accent-foreground : Palette.foreground.with-alpha(50%);
+                            color: is-selected ? Palette.accent-foreground : Palette.foreground.with-alpha(50%);
                             horizontal-alignment: center;
                             vertical-alignment: center;
                             font-size: 10px;
@@ -76,7 +98,7 @@ export component FeedList {
                     }
 
                     // Main content area — selects feed or folder; toggles source.
-                    TouchArea {
+                    main-area := TouchArea {
                         horizontal-stretch: 1;
                         clicked => {
                             if (item.kind == SidebarKind.source) { root.source-toggled(item.id); }
@@ -86,29 +108,33 @@ export component FeedList {
                         HorizontalLayout {
                             padding-left: item.kind == SidebarKind.feed ? item.indent * 16px + 4px : item.kind == SidebarKind.folder ? item.indent * 16px + 2px : 2px;
                             padding-right: 8px;
-                            Text {
+                            title := Text {
+                                accessible-role: none;
                                 text: item.title;
                                 font-weight: item.kind == SidebarKind.source ? 800 : item.kind == SidebarKind.folder ? 700 : 400;
                                 font-size: item.kind == SidebarKind.source ? 14px : 13px;
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
                                 overflow: elide;
-                                color: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id) ||
-                                       (item.kind == SidebarKind.feed && item.id == root.selected-feed-id)
-                                       ? Palette.accent-foreground : Palette.foreground;
+                                color: is-selected ? Palette.accent-foreground : Palette.foreground;
                             }
                             Text {
+                                accessible-role: none;
                                 visible: item.unread-count > 0;
                                 text: "\{item.unread-count}";
                                 font-size: 11px;
                                 vertical-alignment: center;
-                                color: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id) ||
-                                       (item.kind == SidebarKind.feed && item.id == root.selected-feed-id)
-                                       ? Palette.accent-foreground.with-alpha(80%) : Palette.foreground.with-alpha(50%);
+                                color: is-selected ? Palette.accent-foreground.with-alpha(80%) : Palette.foreground.with-alpha(50%);
                             }
                         }
                     }
                 }
+            }
+
+            // The last child, so that it sees the pointer before the touch areas.
+            // It shows the full title when the row is too narrow for it.
+            if title.preferred-width > title.width : Tooltip {
+                text: @markdown("\{item.title}");
             }
         }
     }
