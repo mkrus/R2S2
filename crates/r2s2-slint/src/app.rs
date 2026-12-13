@@ -212,6 +212,47 @@ fn current_folder_id(s: &AppState) -> Option<i64> {
     }
 }
 
+/// The size and the maximized state of the main window, kept between runs.
+#[derive(Debug, PartialEq)]
+struct WindowState {
+    /// The size of the window when it is neither maximized, fullscreen nor minimized.
+    size: Option<slint::LogicalSize>,
+    maximized: bool,
+}
+
+impl WindowState {
+    /// The state of a window, without a size that is not its normal size.
+    fn of(window: &slint::Window) -> Self {
+        let maximized = window.is_maximized();
+        let normal = !maximized && !window.is_fullscreen() && !window.is_minimized();
+        Self {
+            size: normal.then(|| window.size().to_logical(window.scale_factor())),
+            maximized,
+        }
+    }
+
+    fn load(store: &SqliteStore) -> anyhow::Result<Self> {
+        let length = |key| -> anyhow::Result<Option<f32>> {
+            Ok(store.session_load(key)?.and_then(|s| s.parse().ok()))
+        };
+        let size = match (length("window_width")?, length("window_height")?) {
+            (Some(width), Some(height)) => Some(slint::LogicalSize::new(width, height)),
+            _ => None,
+        };
+        Ok(Self { size, maximized: store.session_load("window_maximized")?.as_deref() == Some("true") })
+    }
+
+    /// Without a size, the saved size stays the one of an earlier run.
+    fn save(&self, store: &SqliteStore) -> anyhow::Result<()> {
+        store.session_save("window_maximized", &self.maximized.to_string())?;
+        if let Some(size) = self.size {
+            store.session_save("window_width", &size.width.to_string())?;
+            store.session_save("window_height", &size.height.to_string())?;
+        }
+        Ok(())
+    }
+}
+
 /// Build the flat sidebar item list from source states (fills unread counts).
 /// When only one source exists, source headers are omitted (visual unchanged).
 fn build_feed_items(source_states: &[SourceState], store: &SqliteStore) -> Vec<FeedListItem> {
@@ -411,14 +452,7 @@ pub fn run() -> anyhow::Result<()> {
         .session_load("article_list_width")?
         .and_then(|s| s.parse().ok())
         .unwrap_or(320.0);
-    let win_w: f32 = store
-        .session_load("window_width")?
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1100.0);
-    let win_h: f32 = store
-        .session_load("window_height")?
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(700.0);
+    let window_state = WindowState::load(&store)?;
     let saved_feed_id: i32 = store
         .session_load("selected_feed_id")?
         .and_then(|s| s.parse().ok())
@@ -964,15 +998,11 @@ pub fn run() -> anyhow::Result<()> {
         let window_weak = window.as_weak();
         move || {
             if let Some(win) = window_weak.upgrade() {
-                let sf = win.window().scale_factor();
-                let wsize = win.window().size().to_logical(sf);
+                let window_state = WindowState::of(win.window());
                 let sw = win.get_sidebar_width();
                 let alw = win.get_article_list_width();
                 let s = state.borrow();
-                if let Err(e) = s.store.session_save("window_width", &wsize.width.to_string()) {
-                    log::warn!("session_save: {e}");
-                }
-                if let Err(e) = s.store.session_save("window_height", &wsize.height.to_string()) {
+                if let Err(e) = window_state.save(&s.store) {
                     log::warn!("session_save: {e}");
                 }
                 if let Err(e) = s.store.session_save("sidebar_width", &sw.to_string()) {
@@ -981,14 +1011,19 @@ pub fn run() -> anyhow::Result<()> {
                 if let Err(e) = s.store.session_save("article_list_width", &alw.to_string()) {
                     log::warn!("session_save: {e}");
                 }
-                log::info!("session save: win={}x{} sidebar={} list={}", wsize.width, wsize.height, sw, alw);
+                log::info!("session save: {window_state:?} sidebar={sw} list={alw}");
             }
             slint::CloseRequestResponse::HideWindow
         }
     });
 
+    // Before show(), so that the window opens at this size and state.
+    // Without a saved size, the window opens at its preferred size.
+    if let Some(size) = window_state.size {
+        window.window().set_size(size);
+    }
+    window.window().set_maximized(window_state.maximized);
     window.show()?;
-    window.window().set_size(slint::LogicalSize::new(win_w, win_h));
     slint::run_event_loop()?;
 
     Ok(())
@@ -1116,6 +1151,28 @@ mod tests {
         let feed_row = s.sidebar_row(SidebarKind::Feed, feed_id as i32).unwrap();
         assert_eq!(item(feed_row), (SidebarKind::Feed, feed_id));
         assert_eq!(s.sidebar_row(SidebarKind::Feed, feed_id as i32 + 1), None);
+    }
+
+    #[test]
+    fn window_state_starts_without_a_size() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let state = WindowState::load(&store).unwrap();
+        assert_eq!(state, WindowState { size: None, maximized: false });
+    }
+
+    #[test]
+    fn window_state_keeps_the_last_normal_size() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let normal = WindowState { size: Some(slint::LogicalSize::new(900., 600.)), maximized: false };
+        normal.save(&store).unwrap();
+        assert_eq!(WindowState::load(&store).unwrap(), normal);
+
+        WindowState { size: None, maximized: true }.save(&store).unwrap();
+        let state = WindowState::load(&store).unwrap();
+        assert_eq!(state, WindowState { size: normal.size, maximized: true });
+
+        normal.save(&store).unwrap();
+        assert!(!WindowState::load(&store).unwrap().maximized);
     }
 
     #[test]
