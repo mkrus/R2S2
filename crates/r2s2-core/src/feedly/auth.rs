@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use reqwest::Client;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -54,9 +54,7 @@ pub async fn oauth_connect(client_id: &str, client_secret: &str) -> Result<(Feed
     let token = exchange_code(&http, client_id, client_secret, &code, &redirect_uri).await?;
     let name = fetch_display_name(&http, &token.access_token).await?;
 
-    let expires_at = token
-        .expires_in
-        .map(|secs| Utc::now() + chrono::Duration::seconds(secs));
+    let expires_at = expiry(Utc::now(), token.expires_in);
 
     let creds = FeedlyCredentials {
         access_token: token.access_token,
@@ -66,6 +64,12 @@ pub async fn oauth_connect(client_id: &str, client_secret: &str) -> Result<(Feed
     };
 
     Ok((creds, name))
+}
+
+/// When a token that lives `expires_in` seconds from `now` expires.
+/// `None` when the server sends no lifetime, or one too large for a date.
+fn expiry(now: DateTime<Utc>, expires_in: Option<i64>) -> Option<DateTime<Utc>> {
+    now.checked_add_signed(TimeDelta::try_seconds(expires_in?)?)
 }
 
 // ── Callback server ───────────────────────────────────────────────────────────
@@ -171,4 +175,29 @@ async fn fetch_display_name(http: &Client, access_token: &str) -> Result<String>
         .or(profile.given_name)
         .or(profile.email)
         .unwrap_or_else(|| "Feedly".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn expiry_adds_the_lifetime() {
+        assert_eq!(expiry(now(), Some(3600)), Some(now() + TimeDelta::hours(1)));
+        assert_eq!(expiry(now(), None), None);
+    }
+
+    #[test]
+    fn expiry_out_of_range_is_none() {
+        // Too large for a TimeDelta.
+        assert_eq!(expiry(now(), Some(i64::MAX)), None);
+        // A valid TimeDelta, but too large for a date.
+        assert_eq!(expiry(now(), Some(i64::MAX / 1000)), None);
+    }
 }
