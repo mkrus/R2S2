@@ -22,157 +22,86 @@ export component FeedList {
 
     ListView {
         for item in root.items : Rectangle {
-            property <length> ctx-x: 0;
-            property <length> ctx-y: 0;
-
             height: item.kind == 2 ? 38px : item.kind == 0 ? 34px : 28px;
             background: (item.kind == 0 && item.id == root.selected-folder-id) ||
                         (item.kind == 1 && item.id == root.selected-feed-id)
                         ? Palette.accent-background : transparent;
 
-            // Context menu popup — one per row, shown on right-click.
-            ctx-popup := PopupWindow {
-                x: ctx-x;
-                y: ctx-y;
-                width: 160px;
-                height: 30px;
-
-                Rectangle {
-                    background: Palette.alternate-background;
-                    border-width: 1px;
-                    border-color: Palette.border;
-                    border-radius: 6px;
-                    clip: true;
-
-                    if item.kind == 2 && item.id != 1 : remove-src-ta := TouchArea {
-                        height: 30px;
-                        clicked => {
+            // The local source (id 1) can't be removed, so its row has no menu.
+            ContextMenuArea {
+                enabled: !(item.kind == 2 && item.id == 1);
+                Menu {
+                    if item.kind == 2 : MenuItem {
+                        title: "Remove Source";
+                        activated => {
                             root.remove-source(item.id);
-                            ctx-popup.close();
-                        }
-                        Rectangle {
-                            background: remove-src-ta.has-hover ? #cc3333 : transparent;
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                Text {
-                                    text: "Remove Source";
-                                    font-size: 13px;
-                                    color: remove-src-ta.has-hover ? #ffffff : Palette.foreground;
-                                    vertical-alignment: center;
-                                }
-                            }
                         }
                     }
-
-                    if item.kind == 0 : rename-ta := TouchArea {
-                        height: 30px;
-                        clicked => {
+                    if item.kind == 0 : MenuItem {
+                        title: "Rename Folder";
+                        activated => {
                             root.rename-folder(item.id, item.title);
-                            ctx-popup.close();
-                        }
-                        Rectangle {
-                            background: rename-ta.has-hover ? Palette.accent-background : transparent;
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                Text {
-                                    text: "Rename Folder";
-                                    font-size: 13px;
-                                    color: rename-ta.has-hover ? #ffffff : Palette.foreground;
-                                    vertical-alignment: center;
-                                }
-                            }
                         }
                     }
-
-                    if item.kind == 1 : remove-ta := TouchArea {
-                        height: 30px;
-                        clicked => {
+                    if item.kind == 1 : MenuItem {
+                        title: "Remove Feed";
+                        activated => {
                             root.remove-feed(item.id);
-                            ctx-popup.close();
                         }
-                        Rectangle {
-                            background: remove-ta.has-hover ? #cc3333 : transparent;
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                Text {
-                                    text: "Remove Feed";
-                                    font-size: 13px;
-                                    color: remove-ta.has-hover ? #ffffff : Palette.foreground;
-                                    vertical-alignment: center;
-                                }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 0px;
+
+                    // Chevron — rendered for source (kind==2) and folder (kind==0) rows.
+                    if item.kind == 2 || item.kind == 0 : TouchArea {
+                        width: 22px;
+                        clicked => {
+                            if (item.kind == 2) { root.source-toggled(item.id); }
+                            else { root.folder-toggled(item.id); }
+                        }
+                        Text {
+                            text: item.is-expanded ? "▼" : "▶";
+                            color: (item.kind == 0 && item.id == root.selected-folder-id)
+                                ? #ffffff : Palette.foreground.with-alpha(50%);
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-size: 10px;
+                        }
+                    }
+
+                    // Main content area — selects feed or folder; toggles source.
+                    TouchArea {
+                        horizontal-stretch: 1;
+                        clicked => {
+                            if (item.kind == 2) { root.source-toggled(item.id); }
+                            else if (item.kind == 0) { root.folder-selected(item.id); }
+                            else { root.feed-selected(item.id); }
+                        }
+                        HorizontalLayout {
+                            padding-left: item.kind == 1 ? item.indent * 16px + 4px : item.kind == 0 ? item.indent * 16px + 2px : 2px;
+                            padding-right: 8px;
+                            Text {
+                                text: item.title;
+                                font-weight: item.kind == 2 ? 800 : item.kind == 0 ? 700 : 400;
+                                font-size: item.kind == 2 ? 14px : 13px;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                color: (item.kind == 0 && item.id == root.selected-folder-id) ||
+                                       (item.kind == 1 && item.id == root.selected-feed-id)
+                                       ? #ffffff : Palette.foreground;
                             }
-                        }
-                    }
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 0px;
-
-                // Chevron — rendered for source (kind==2) and folder (kind==0) rows.
-                if item.kind == 2 || item.kind == 0 : TouchArea {
-                    width: 22px;
-                    clicked => {
-                        if (item.kind == 2) { root.source-toggled(item.id); }
-                        else { root.folder-toggled(item.id); }
-                    }
-                    pointer-event(e) => {
-                        if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
-                            ctx-x = self.mouse-x;
-                            ctx-y = self.mouse-y;
-                            ctx-popup.show();
-                        }
-                    }
-                    Text {
-                        text: item.is-expanded ? "▼" : "▶";
-                        color: (item.kind == 0 && item.id == root.selected-folder-id)
-                            ? #ffffff : Palette.foreground.with-alpha(50%);
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        font-size: 10px;
-                    }
-                }
-
-                // Main content area — selects feed or folder; toggles source.
-                TouchArea {
-                    horizontal-stretch: 1;
-                    clicked => {
-                        if (item.kind == 2) { root.source-toggled(item.id); }
-                        else if (item.kind == 0) { root.folder-selected(item.id); }
-                        else { root.feed-selected(item.id); }
-                    }
-                    pointer-event(e) => {
-                        if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
-                            ctx-x = self.mouse-x;
-                            ctx-y = self.mouse-y;
-                            ctx-popup.show();
-                        }
-                    }
-                    HorizontalLayout {
-                        padding-left: item.kind == 1 ? item.indent * 16px + 4px : item.kind == 0 ? item.indent * 16px + 2px : 2px;
-                        padding-right: 8px;
-                        Text {
-                            text: item.title;
-                            font-weight: item.kind == 2 ? 800 : item.kind == 0 ? 700 : 400;
-                            font-size: item.kind == 2 ? 14px : 13px;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            color: (item.kind == 0 && item.id == root.selected-folder-id) ||
-                                   (item.kind == 1 && item.id == root.selected-feed-id)
-                                   ? #ffffff : Palette.foreground;
-                        }
-                        Text {
-                            visible: item.unread-count > 0;
-                            text: "\{item.unread-count}";
-                            font-size: 11px;
-                            vertical-alignment: center;
-                            color: (item.kind == 0 && item.id == root.selected-folder-id) ||
-                                   (item.kind == 1 && item.id == root.selected-feed-id)
-                                   ? #ffffffcc : Palette.foreground.with-alpha(50%);
+                            Text {
+                                visible: item.unread-count > 0;
+                                text: "\{item.unread-count}";
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                color: (item.kind == 0 && item.id == root.selected-folder-id) ||
+                                       (item.kind == 1 && item.id == root.selected-feed-id)
+                                       ? #ffffffcc : Palette.foreground.with-alpha(50%);
+                            }
                         }
                     }
                 }
