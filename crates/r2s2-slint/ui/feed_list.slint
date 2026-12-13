@@ -1,4 +1,4 @@
-import { FeedListItem } from "types.slint";
+import { FeedListItem, SidebarKind } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
 
 export component FeedList {
@@ -26,28 +26,28 @@ export component FeedList {
 
     list := ListView {
         for item in root.items : Rectangle {
-            height: item.kind == 2 ? 38px : item.kind == 0 ? 34px : 28px;
-            background: (item.kind == 0 && item.id == root.selected-folder-id) ||
-                        (item.kind == 1 && item.id == root.selected-feed-id)
+            height: item.kind == SidebarKind.source ? 38px : item.kind == SidebarKind.folder ? 34px : 28px;
+            background: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id) ||
+                        (item.kind == SidebarKind.feed && item.id == root.selected-feed-id)
                         ? Palette.accent-background : transparent;
 
             // The local source (id 1) can't be removed, so its row has no menu.
             ContextMenuArea {
-                enabled: !(item.kind == 2 && item.id == 1);
+                enabled: !(item.kind == SidebarKind.source && item.id == 1);
                 Menu {
-                    if item.kind == 2 : MenuItem {
+                    if item.kind == SidebarKind.source : MenuItem {
                         title: "Remove Source";
                         activated => {
                             root.remove-source(item.id);
                         }
                     }
-                    if item.kind == 0 : MenuItem {
+                    if item.kind == SidebarKind.folder : MenuItem {
                         title: "Rename Folder";
                         activated => {
                             root.rename-folder(item.id, item.title);
                         }
                     }
-                    if item.kind == 1 : MenuItem {
+                    if item.kind == SidebarKind.feed : MenuItem {
                         title: "Remove Feed";
                         activated => {
                             root.remove-feed(item.id);
@@ -58,16 +58,16 @@ export component FeedList {
                 HorizontalLayout {
                     spacing: 0px;
 
-                    // Chevron — rendered for source (kind==2) and folder (kind==0) rows.
-                    if item.kind == 2 || item.kind == 0 : TouchArea {
+                    // Chevron — rendered for source and folder rows.
+                    if item.kind == SidebarKind.source || item.kind == SidebarKind.folder : TouchArea {
                         width: 22px;
                         clicked => {
-                            if (item.kind == 2) { root.source-toggled(item.id); }
+                            if (item.kind == SidebarKind.source) { root.source-toggled(item.id); }
                             else { root.folder-toggled(item.id); }
                         }
                         Text {
                             text: item.is-expanded ? "▼" : "▶";
-                            color: (item.kind == 0 && item.id == root.selected-folder-id)
+                            color: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id)
                                 ? Palette.accent-foreground : Palette.foreground.with-alpha(50%);
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -79,22 +79,22 @@ export component FeedList {
                     TouchArea {
                         horizontal-stretch: 1;
                         clicked => {
-                            if (item.kind == 2) { root.source-toggled(item.id); }
-                            else if (item.kind == 0) { root.folder-selected(item.id); }
+                            if (item.kind == SidebarKind.source) { root.source-toggled(item.id); }
+                            else if (item.kind == SidebarKind.folder) { root.folder-selected(item.id); }
                             else { root.feed-selected(item.id); }
                         }
                         HorizontalLayout {
-                            padding-left: item.kind == 1 ? item.indent * 16px + 4px : item.kind == 0 ? item.indent * 16px + 2px : 2px;
+                            padding-left: item.kind == SidebarKind.feed ? item.indent * 16px + 4px : item.kind == SidebarKind.folder ? item.indent * 16px + 2px : 2px;
                             padding-right: 8px;
                             Text {
                                 text: item.title;
-                                font-weight: item.kind == 2 ? 800 : item.kind == 0 ? 700 : 400;
-                                font-size: item.kind == 2 ? 14px : 13px;
+                                font-weight: item.kind == SidebarKind.source ? 800 : item.kind == SidebarKind.folder ? 700 : 400;
+                                font-size: item.kind == SidebarKind.source ? 14px : 13px;
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
                                 overflow: elide;
-                                color: (item.kind == 0 && item.id == root.selected-folder-id) ||
-                                       (item.kind == 1 && item.id == root.selected-feed-id)
+                                color: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id) ||
+                                       (item.kind == SidebarKind.feed && item.id == root.selected-feed-id)
                                        ? Palette.accent-foreground : Palette.foreground;
                             }
                             Text {
@@ -102,8 +102,8 @@ export component FeedList {
                                 text: "\{item.unread-count}";
                                 font-size: 11px;
                                 vertical-alignment: center;
-                                color: (item.kind == 0 && item.id == root.selected-folder-id) ||
-                                       (item.kind == 1 && item.id == root.selected-feed-id)
+                                color: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id) ||
+                                       (item.kind == SidebarKind.feed && item.id == root.selected-feed-id)
                                        ? Palette.accent-foreground.with-alpha(80%) : Palette.foreground.with-alpha(50%);
                             }
                         }
