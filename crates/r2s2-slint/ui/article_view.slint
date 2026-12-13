@@ -1,13 +1,19 @@
-import { ScrollView, Palette } from "std-widgets.slint";
+import { Button, Palette, ScrollView } from "std-widgets.slint";
 
 export component ArticleView {
     in property <string> title: "";
     in property <styled-text> body;
     in property <string> published-at: "";
     in property <bool> has-article: false;
+    in property <int> article-id: -1;
 
     callback open-in-browser();
     callback open-link(string);
+
+    // A new article starts at the top.
+    changed article-id => {
+        scroll.content-y = 0;
+    }
 
     // Use a VerticalLayout as the outer container so conditional children
     // participate in layout and can stretch to fill available space.
@@ -27,19 +33,13 @@ export component ArticleView {
             }
 
             // Article content
-            Flickable {
+            scroll := ScrollView {
                 visible: root.has-article;
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: parent.height;
-                content-width: self.width;
                 // A mouse drag selects the body text; the wheel and touch still scroll.
                 mouse-drag-pan-enabled: false;
 
                 VerticalLayout {
                     alignment: start;
-                    width: parent.content-width;
                     padding: 16px;
                     spacing: 8px;
 
@@ -59,25 +59,15 @@ export component ArticleView {
                         color: Palette.foreground.with-alpha(40%);
                     }
 
-                    // Open in Browser button
-                    Rectangle {
-                        height: 28px;
-                        width: 140px;
-                        background: touch-open.has-hover ? Palette.accent-background.darker(0.15) : Palette.accent-background;
-                        border-radius: 4px;
+                    HorizontalLayout {
+                        alignment: start;
 
-                        touch-open := TouchArea {
+                        Button {
+                            text: "Open in Browser";
+                            primary: true;
                             clicked => {
                                 root.open-in-browser();
                             }
-                        }
-
-                        Text {
-                            text: "Open in Browser";
-                            font-size: 12px;
-                            color: Palette.accent-foreground;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
                         }
                     }
 
@@ -89,7 +79,6 @@ export component ArticleView {
 
                     // Body
                     StyledText {
-                        width: parent.width - 32px;
                         text: root.body;
                         default-font-size: 15px;
                         default-color: Palette.foreground;
