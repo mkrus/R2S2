@@ -64,7 +64,7 @@ export component FeedList {
                         Text {
                             text: item.is-expanded ? "▼" : "▶";
                             color: (item.kind == 0 && item.id == root.selected-folder-id)
-                                ? #ffffff : Palette.foreground.with-alpha(50%);
+                                ? Palette.accent-foreground : Palette.foreground.with-alpha(50%);
                             horizontal-alignment: center;
                             vertical-alignment: center;
                             font-size: 10px;
@@ -91,7 +91,7 @@ export component FeedList {
                                 overflow: elide;
                                 color: (item.kind == 0 && item.id == root.selected-folder-id) ||
                                        (item.kind == 1 && item.id == root.selected-feed-id)
-                                       ? #ffffff : Palette.foreground;
+                                       ? Palette.accent-foreground : Palette.foreground;
                             }
                             Text {
                                 visible: item.unread-count > 0;
@@ -100,7 +100,7 @@ export component FeedList {
                                 vertical-alignment: center;
                                 color: (item.kind == 0 && item.id == root.selected-folder-id) ||
                                        (item.kind == 1 && item.id == root.selected-feed-id)
-                                       ? #ffffffcc : Palette.foreground.with-alpha(50%);
+                                       ? Palette.accent-foreground.with-alpha(80%) : Palette.foreground.with-alpha(50%);
                             }
                         }
                     }

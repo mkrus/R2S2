@@ -35,7 +35,7 @@ export component ArticleList {
                         font-weight: item.is-read ? 400 : 700;
                         overflow: elide;
                         color: item.id == root.selected-article-id
-                            ? #ffffff
+                            ? Palette.accent-foreground
                             : (item.is-read ? Palette.foreground.with-alpha(50%)
                                             : Palette.foreground);
                     }
@@ -44,7 +44,7 @@ export component ArticleList {
                         text: item.published-at;
                         font-size: 11px;
                         color: item.id == root.selected-article-id
-                            ? #ffffffaa : Palette.foreground.with-alpha(40%);
+                            ? Palette.accent-foreground.with-alpha(67%) : Palette.foreground.with-alpha(40%);
                     }
                 }
             }

@@ -75,7 +75,7 @@ export component ArticleView {
                         Text {
                             text: "Open in Browser";
                             font-size: 12px;
-                            color: #ffffff;
+                            color: Palette.accent-foreground;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -93,6 +93,8 @@ export component ArticleView {
                         text: root.body;
                         default-font-size: 15px;
                         default-color: Palette.foreground;
+                        // 70% accent and 30% text color, so links stay readable on the background.
+                        link-color: Palette.accent-background.mix(Palette.foreground, 0.7);
                         selectable: true;
                         link-clicked(url) => {
                             root.open-link(url);
