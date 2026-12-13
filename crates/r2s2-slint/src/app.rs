@@ -956,8 +956,6 @@ pub fn run() -> anyhow::Result<()> {
     })?;
 
     // ── Run window ────────────────────────────────────────────────────────────
-    // Show first, then focus the FocusScope so keyboard shortcuts (Cmd+N, etc.)
-    // are active immediately without requiring a click in the layout area.
 
     // Restore previously selected feed or folder (callbacks are now registered).
     if saved_feed_id >= 0 {
@@ -1001,7 +999,6 @@ pub fn run() -> anyhow::Result<()> {
 
     window.show()?;
     window.window().set_size(slint::LogicalSize::new(win_w, win_h));
-    window.invoke_focus_shortcuts();
     slint::run_event_loop()?;
 
     Ok(())
