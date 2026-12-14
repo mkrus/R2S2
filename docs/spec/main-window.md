@@ -22,12 +22,33 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - The window uses Slint's `MenuBar`.
   On macOS it is the native menu bar.
-- The menu bar has one menu, File.
-- File holds Add Feed (Control+N), Import OPML (Control+Shift+O) and Connect Feedly.
-  Connect Feedly has no shortcut.
-- Connect Feedly needs the environment variables `FEEDLY_CLIENT_ID` and `FEEDLY_CLIENT_SECRET`.
-  When one is missing, the action only writes a log line.
-- No menu item is ever disabled.
+- The menu bar has three menus: File, Edit and Article.
+- File holds Add Feed… (Control+N) and Import OPML… (Control+Shift+O).
+- Edit holds Rename Folder…, Remove Feed and Remove Source.
+  Article holds Next Unread, Mark All Read and Open in Browser.
+- A menu item is disabled while its action cannot run.
+- A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML… and Rename Folder….
+  Remove Feed and Remove Source have none, because a confirmation asks for no input.
+
+### Actions
+
+- No menu and no toolbar offers Connect Feedly.
+  The Feedly code stays.
+  A Feedly source that already exists still shows in the sidebar, and Remove Source works on it.
+- Remove Feed and Remove Source ask for confirmation first, from the menus and the context menu.
+  A small dialog names the feed or the source that the action acts on, and says what goes with it.
+  It has Remove and Cancel buttons.
+  Cancel has the initial focus, so Enter does not remove.
+  Escape cancels.
+  The removal is local: a Feedly account does not change, and the dialog says so.
+- Remove Feed, Rename Folder and Remove Source in the menus act on the selected sidebar row.
+  In the context menu they act on the row that the menu opened on, and do not change the selection.
+  Each is disabled unless the selected row is of its kind: a feed, a folder or a source.
+  Remove Source is also disabled for the local source (id 1), as the context menu is.
+  Rename Folder is also disabled for the synthetic "Unfiled" folder (id -1), in the menus and the context menu.
+- Mark All Read is disabled only when nothing is selected.
+- Open in Browser is disabled when no article with a link is selected.
+  Closing the article, by any path, disables it.
 
 ### Sidebar
 
@@ -37,10 +58,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - A click on a folder row or a feed row selects it.
   A click on a source row selects the source, and expands or collapses it.
   A click on the chevron of a source or a folder only expands or collapses it.
-- The context menu of a row holds Remove Source, Rename Folder or Remove Feed, by row kind.
+- The context menu of a row holds Remove Source, Rename Folder… or Remove Feed, by row kind.
   The local source (id 1) has no context menu.
+  For the "Unfiled" folder, Rename Folder… is shown disabled.
 - Feed rows, folder rows and source rows are selectable for accessibility, and report their selected state.
-- Remove Source and Remove Feed in the context menu ask first, in a dialog that names the item and has Remove and Cancel buttons.
 - Removing a feed clears the feed, the article and the article view on screen when that feed is selected.
   When a folder or a source is selected, the article list reloads.
   It then no longer shows the articles of the removed feed.
@@ -143,23 +164,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: The menus and the toolbar offer only these actions.
   Add Feed, Import OPML, Quit, Open in Browser, Next Unread, Mark All Read, Remove Feed, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle and Reset Pane Widths.
   Star, mark as unread and search are not part of this area.
-- **Not built**: No menu and no toolbar offers Connect Feedly.
-  The Feedly code stays.
-  A Feedly source that already exists still shows in the sidebar, and Remove Source works on it.
-  The Behavior line "File holds Add Feed (Control+N), Import OPML (Control+Shift+O) and Connect Feedly" changes when the code lands.
-  So does the line "Connect Feedly needs the environment variables ... the action only writes a log line".
 - **Not built**: Refresh All sends `SyncCommand::RefreshAll`.
   Refresh Feed sends `SyncCommand::RefreshFeed` for the selected feed.
   The Refresh line "No part of the UI sends them" changes.
 - **Not built**: Each action that already has a keyboard key or a context menu entry keeps it.
   The menu and the toolbar call the same code as the key and the context menu.
-- **Not built**: Remove Feed and Remove Source ask for confirmation first, from the menus and the context menu.
-  A small dialog names the feed or the source that the action acts on, and says what goes with it.
-  It has Remove and Cancel buttons.
-  Cancel has the initial focus, so Enter does not remove.
-  Escape cancels.
-  The removal is local: a Feedly account does not change, and the dialog says so.
-  The Sidebar line "Remove Source and Remove Feed in the context menu act at once, with no confirmation" changes.
 - **Not built**: A key that runs an action follows the enabled state of the action.
   When the action is disabled, the key does nothing.
   This covers N, L and the new shortcuts.
@@ -168,15 +177,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Menus
 
 - **Not built**: The menu bar keeps Slint's `MenuBar`, and has four menus: File, Edit, View and Article.
-  The Behavior > Menu bar line "The menu bar has one menu, File" changes.
+  The Behavior > Menu bar line "The menu bar has three menus: File, Edit and Article" changes.
 - **Not built**: Each action appears in one menu.
   File holds Add Feed, Import OPML and Quit.
   Edit holds Rename Folder, Remove Feed and Remove Source.
   View holds the sidebar item, Refresh All, Refresh Feed and Reset Pane Widths.
   Article holds Next Unread, Mark All Read and Open in Browser.
-  The Behavior > Menu bar line "File holds Add Feed ... and Connect Feedly" changes.
-- **Not built**: A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML… and Rename Folder….
-  Remove Feed and Remove Source have none, because a confirmation asks for no input.
+  The Behavior > Menu bar lines about the contents of File, Edit and Article change.
 - **Not built**: File holds Quit, with the shortcut Control+Q.
   Quit saves everything that closing the window saves, then closes the app.
   The Layout section says what that is.
@@ -192,27 +199,17 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: Each shortcut uses `Control`, which Slint maps to Command on macOS.
   No new shortcut takes a key that the Behavior > Keyboard section already uses.
 - **Not built**: An action that cannot run shows as disabled, in the menu and in the toolbar.
-  The Behavior > Menu bar line "No menu item is ever disabled" changes.
+  The Behavior > Menu bar line "A menu item is disabled while its action cannot run" covers the menus only.
   No menu item and no status line shows the reason, because only a toolbar button has a tooltip.
   The toolbar button of a disabled action has a tooltip with the reason, as the Toolbar section says.
 - **Not built**: Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled.
   So is the sidebar item.
-- **Not built**: Remove Feed, Rename Folder and Remove Source in the menus act on the selected sidebar row.
-  In the context menu they act on the row that the menu opened on, and do not change the selection, as today.
-  Each is disabled unless the selected row is of its kind: a feed, a folder or a source.
-  Remove Source is also disabled for the local source (id 1), as the context menu is today.
-  Rename Folder is also disabled for the synthetic "Unfiled" folder (id -1), in the menus and the context menu.
-  The Behavior > Sidebar line about the context menu of a row changes for the Unfiled folder.
-  It is the line that starts "The context menu of a row holds".
 - **Not built**: The Edit items stay enabled while the sidebar is hidden.
-- **Not built**: Mark All Read is disabled only when nothing is selected.
-  The Behavior > Keyboard line for L changes: L also marks the articles of a selected source.
 - **Not built**: Next Unread is disabled when no article in any feed is unread.
   With a source selected, it looks in that source's article list first, as it does for a folder today.
   When none of them is unread, it moves on to the next feed or folder with unread articles, counted from the selected source.
   It can select a feed or folder that a hidden sidebar holds.
 - **Not built**: Refresh Feed is disabled when no feed is selected.
-- **Not built**: Open in Browser is disabled when no article with a link is selected.
 
 ### Sync status
 

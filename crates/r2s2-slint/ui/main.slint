@@ -1,4 +1,4 @@
-import { FeedListItem, ArticleItem } from "types.slint";
+import { ActionState, FeedListItem, ArticleItem } from "types.slint";
 import { FeedList } from "feed_list.slint";
 import { ArticleList } from "article_list.slint";
 import { ArticleView } from "article_view.slint";
@@ -64,7 +64,19 @@ export component AppWindow inherits Window {
     // ── Menu actions ──────────────────────────────────────────────────────────
     callback add-feed-menu();
     callback import-opml();
-    callback connect-feedly();
+    // The Edit menu acts on the selected row.
+    callback rename-selected-folder();
+    callback remove-selected-feed();
+    callback remove-selected-source();
+
+    in property <ActionState> mark-all-read-action;
+    in property <ActionState> next-unread-action;
+    in property <ActionState> open-in-browser-action;
+    in property <ActionState> remove-feed-action;
+    in property <ActionState> rename-folder-action;
+    in property <ActionState> remove-source-action;
+    in property <ActionState> refresh-all-action;
+    in property <ActionState> refresh-feed-action;
 
     // ── Navigation ───────────────────────────────────────────────────────────
     // delta: -1 = previous, +1 = next
@@ -95,11 +107,60 @@ export component AppWindow inherits Window {
                     root.import-opml();
                 }
             }
+        }
+
+        Menu {
+            title: "Edit";
+            MenuItem {
+                title: "Rename Folder…";
+                enabled: root.rename-folder-action.enabled;
+                activated => {
+                    root.rename-selected-folder();
+                }
+            }
 
             MenuItem {
-                title: "Connect Feedly…";
+                title: "Remove Feed";
+                enabled: root.remove-feed-action.enabled;
                 activated => {
-                    root.connect-feedly();
+                    root.remove-selected-feed();
+                }
+            }
+
+            MenuItem {
+                title: "Remove Source";
+                enabled: root.remove-source-action.enabled;
+                activated => {
+                    root.remove-selected-source();
+                }
+            }
+        }
+
+        Menu {
+            title: "Article";
+            MenuItem {
+                title: "Next Unread";
+                shortcut: @keys(N);
+                enabled: root.next-unread-action.enabled;
+                activated => {
+                    root.next-unread();
+                }
+            }
+
+            MenuItem {
+                title: "Mark All Read";
+                shortcut: @keys(L);
+                enabled: root.mark-all-read-action.enabled;
+                activated => {
+                    root.mark-all-read();
+                }
+            }
+
+            MenuItem {
+                title: "Open in Browser";
+                enabled: root.open-in-browser-action.enabled;
+                activated => {
+                    root.open-in-browser();
                 }
             }
         }
@@ -122,14 +183,18 @@ export component AppWindow inherits Window {
         KeyBinding {
             keys: @keys(N);
             activated => {
-                root.next-unread();
+                if (root.next-unread-action.enabled) {
+                    root.next-unread();
+                }
             }
         }
 
         KeyBinding {
             keys: @keys(L);
             activated => {
-                root.mark-all-read();
+                if (root.mark-all-read-action.enabled) {
+                    root.mark-all-read();
+                }
             }
         }
 

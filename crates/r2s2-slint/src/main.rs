@@ -1,5 +1,6 @@
 slint::include_modules!();
 
+mod actions;
 mod app;
 mod rich_text;
 mod ui_state;

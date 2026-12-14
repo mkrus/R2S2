@@ -13,6 +13,7 @@ use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
 use r2s2_core::model::{Article, Feed, Selection, SourceKind, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
+use crate::actions::ActionInputs;
 use crate::rich_text;
 use crate::ui_state;
 use crate::{
@@ -23,7 +24,7 @@ use crate::{
 /// Apply an update from the sync loop, then copy the app state to the window.
 fn apply_update_to_window(state: &mut AppState, update: UiUpdate, window: &AppWindow) {
     state.apply_update(update);
-    ui_state::apply(window, &ui_state::ui_state(state));
+    ui_state::refresh(window, state);
 }
 
 // ── AppState ──────────────────────────────────────────────────────────────────
@@ -37,6 +38,10 @@ pub(crate) struct AppState {
     /// The unread count of each feed, by feed id.
     feed_unread: HashMap<i64, i32>,
     current_articles: Vec<Article>,
+    /// The article that the window shows, if any.
+    selected_article: Option<i64>,
+    /// The link of `selected_article`.
+    /// It is `None` whenever `selected_article` is.
     current_article_link: Option<String>,
     selected: Selection,
     /// True from `UiUpdate::SyncStarted` to `UiUpdate::SyncDone`.
@@ -96,18 +101,45 @@ impl AppState {
         }
     }
 
+    /// Show an article.
+    /// An empty link counts as no link.
+    fn open_article(&mut self, id: i64, link: Option<String>) {
+        self.selected_article = Some(id);
+        self.current_article_link = link.filter(|link| !link.is_empty());
+    }
+
+    /// Close the article that the window shows.
+    fn close_article(&mut self) {
+        self.selected_article = None;
+        self.current_article_link = None;
+    }
+
+    /// What the actions depend on.
+    pub(crate) fn action_inputs(&self) -> ActionInputs {
+        ActionInputs {
+            selection: self.selected.clone(),
+            sync_running: self.sync_running,
+            any_unread: self.feed_unread.values().any(|&unread| unread > 0),
+            selected_article: self.selected_article,
+            article_has_link: self.current_article_link.is_some(),
+        }
+    }
+
     fn load_feed(&mut self, feed_id: i64) {
         self.selected = Selection::Feed(feed_id);
+        self.close_article();
         self.reload_articles();
     }
 
     fn load_folder(&mut self, source_id: i64, folder_id: i64) {
         self.selected = Selection::Folder { source_id, folder_id };
+        self.close_article();
         self.reload_articles();
     }
 
     fn load_source(&mut self, source_id: i64) {
         self.selected = Selection::Source(source_id);
+        self.close_article();
         self.reload_articles();
     }
 
@@ -190,16 +222,22 @@ impl AppState {
             }
             Selection::Folder { .. } | Selection::Source(_) => {
                 self.reload_articles();
-                if article_removed { FeedRemoval::ArticleClosed } else { FeedRemoval::Kept }
+                if article_removed {
+                    self.close_article();
+                    FeedRemoval::ArticleClosed
+                } else {
+                    FeedRemoval::Kept
+                }
             }
             _ => FeedRemoval::Kept,
         })
     }
 
-    /// Select nothing, and empty the article list.
+    /// Select nothing, close the article, and empty the article list.
     /// The saved keys stay as they are.
     fn clear_selection(&mut self) {
         self.selected = Selection::None;
+        self.close_article();
         self.current_articles.clear();
         self.article_model.set_vec(vec![]);
     }
@@ -576,6 +614,34 @@ fn restore_saved_selection(state: &RefCell<AppState>, window: &AppWindow, saved:
     }
 }
 
+/// Show an article of the list in the window, and mark it read.
+fn select_article_in_window(state: &RefCell<AppState>, window: &AppWindow, id: i32) {
+    let mut s = state.borrow_mut();
+    let Some(row) = s.current_articles.iter().position(|a| a.id == id as i64) else { return };
+    let article = s.current_articles[row].clone();
+    let title: SharedString = article.title.clone().unwrap_or_default().into();
+    let body = rich_text::article_body(article.body.as_deref().unwrap_or_default());
+    let pub_at: SharedString = article
+        .published_at
+        .map(|dt| dt.format("%b %d, %Y").to_string())
+        .unwrap_or_default()
+        .into();
+    s.open_article(id as i64, article.link.clone());
+    if let Err(e) = s.store.session_save("selected_article_id", &id.to_string()) {
+        log::warn!("session_save: {e}");
+    }
+    window.set_selected_article_id(id);
+    window.set_article_title(title);
+    window.set_article_body(body);
+    window.set_article_published_at(pub_at);
+    window.set_article_has_content(true);
+    window.invoke_show_article_row(row as i32);
+    if !article.is_read {
+        s.mark_read_and_update(id as i64);
+    }
+    ui_state::refresh(window, &s);
+}
+
 /// Remove a feed, then show the result in the window.
 fn remove_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, feed_id: i32) {
     let mut s = state.borrow_mut();
@@ -589,6 +655,7 @@ fn remove_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, feed_id:
         }
         Some(FeedRemoval::Kept) | None => {}
     }
+    ui_state::refresh(window, &s);
 }
 
 /// Remove a source, then show the selection in the window when it cleared.
@@ -598,6 +665,7 @@ fn remove_source_in_window(state: &RefCell<AppState>, window: &AppWindow, source
     if s.remove_source(i64::from(source_id)) && s.selected != before {
         show_selection(window, &s.selected);
     }
+    ui_state::refresh(window, &s);
 }
 
 /// What a removal dialog removes.
@@ -707,6 +775,107 @@ fn connect_removal(window: &AppWindow, state: &Rc<RefCell<AppState>>) -> Removal
         move |source_id| {
             if let Some(win) = window_weak.upgrade() {
                 confirm_removal(&state, &win, &holder, RemovalKind::Source, source_id);
+            }
+        }
+    });
+    window.on_remove_selected_feed({
+        let state = state.clone();
+        let holder = holder.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let selected = state.borrow().selected.clone();
+            if let (Selection::Feed(id), Some(win)) = (selected, window_weak.upgrade()) {
+                confirm_removal(&state, &win, &holder, RemovalKind::Feed, id as i32);
+            }
+        }
+    });
+    window.on_remove_selected_source({
+        let state = state.clone();
+        let holder = holder.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let selected = state.borrow().selected.clone();
+            match (selected, window_weak.upgrade()) {
+                (Selection::Source(id), Some(win)) if id != LOCAL_SOURCE_ID => {
+                    confirm_removal(&state, &win, &holder, RemovalKind::Source, id as i32);
+                }
+                _ => {}
+            }
+        }
+    });
+    holder
+}
+
+type RenameDialogHolder = Rc<RefCell<Option<RenameFolderDialog>>>;
+
+impl AppState {
+    /// The id and the name of the selected folder, unless it is the "Unfiled" folder.
+    fn renamable_selected_folder(&self) -> Option<(i32, SharedString)> {
+        let Selection::Folder { source_id, folder_id } = self.selected else { return None };
+        if folder_id == UNFILED_FOLDER_ID {
+            return None;
+        }
+        self.source_states
+            .iter()
+            .filter(|ss| ss.source.id == source_id)
+            .flat_map(|ss| &ss.folder_states)
+            .find(|fs| fs.folder.id == folder_id)
+            .map(|fs| (folder_id as i32, fs.folder.name.clone().into()))
+    }
+}
+
+/// Show the dialog that renames a folder.
+fn open_rename_dialog(
+    state: &Rc<RefCell<AppState>>,
+    window: &AppWindow,
+    holder: &RenameDialogHolder,
+    folder_id: i32,
+    current_name: SharedString,
+) {
+    let Ok(dialog) = RenameFolderDialog::new() else { return };
+
+    dialog.on_accepted({
+        let state = state.clone();
+        move |new_name| {
+            let new_name = new_name.to_string();
+            if new_name.is_empty() { return; }
+            let mut s = state.borrow_mut();
+            match s.store.rename_folder(folder_id as i64, &new_name) {
+                Ok(()) => s.reload_sidebar(),
+                Err(e) => log::warn!("rename_folder: {e}"),
+            }
+        }
+    });
+
+    dialog.set_current_name(current_name);
+    dialog.show().ok();
+    center_dialog_on_parent(window, &dialog, 360.0, 110.0);
+    *holder.borrow_mut() = Some(dialog);
+}
+
+/// Connect the rename callbacks of the window to the rename dialog.
+/// The context menu renames the folder of its own row, and the Edit menu the selected folder.
+/// The returned handle lets tests reach the open dialog.
+fn connect_rename(window: &AppWindow, state: &Rc<RefCell<AppState>>) -> RenameDialogHolder {
+    let holder: RenameDialogHolder = Rc::new(RefCell::new(None));
+    window.on_rename_folder({
+        let state = state.clone();
+        let holder = holder.clone();
+        let window_weak = window.as_weak();
+        move |folder_id, current_name| {
+            if let Some(win) = window_weak.upgrade() {
+                open_rename_dialog(&state, &win, &holder, folder_id, current_name);
+            }
+        }
+    });
+    window.on_rename_selected_folder({
+        let state = state.clone();
+        let holder = holder.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let target = state.borrow().renamable_selected_folder();
+            if let (Some((folder_id, name)), Some(win)) = (target, window_weak.upgrade()) {
+                open_rename_dialog(&state, &win, &holder, folder_id, name);
             }
         }
     });
@@ -931,6 +1100,7 @@ pub fn run() -> anyhow::Result<()> {
         source_states: Vec::new(),
         feed_unread: HashMap::new(),
         current_articles: Vec::new(),
+        selected_article: None,
         current_article_link: None,
         selected: Selection::None,
         sync_running: false,
@@ -948,6 +1118,7 @@ pub fn run() -> anyhow::Result<()> {
             s.select_feed(id as i64);
             if let Some(win) = window_weak.upgrade() {
                 show_selection(&win, &s.selected);
+                ui_state::refresh(&win, &s);
                 if let Some(row) = s.selected_row() {
                     win.invoke_show_sidebar_row(row as i32);
                 }
@@ -963,6 +1134,7 @@ pub fn run() -> anyhow::Result<()> {
             s.select_folder(source_id as i64, id as i64);
             if let Some(win) = window_weak.upgrade() {
                 show_selection(&win, &s.selected);
+                ui_state::refresh(&win, &s);
                 if let Some(row) = s.selected_row() {
                     win.invoke_show_sidebar_row(row as i32);
                 }
@@ -978,6 +1150,7 @@ pub fn run() -> anyhow::Result<()> {
             s.select_source(id as i64);
             if let Some(win) = window_weak.upgrade() {
                 show_selection(&win, &s.selected);
+                ui_state::refresh(&win, &s);
                 if let Some(row) = s.selected_row() {
                     win.invoke_show_sidebar_row(row as i32);
                 }
@@ -1026,37 +1199,7 @@ pub fn run() -> anyhow::Result<()> {
 
     // ── Rename folder ─────────────────────────────────────────────────────────
 
-    let rename_folder_dialog: Rc<RefCell<Option<RenameFolderDialog>>> =
-        Rc::new(RefCell::new(None));
-
-    window.on_rename_folder({
-        let state = state.clone();
-        let dialog_holder = rename_folder_dialog.clone();
-        let window_weak = window.as_weak();
-        move |folder_id, current_name| {
-            let Ok(dialog) = RenameFolderDialog::new() else { return };
-
-            dialog.on_accepted({
-                let state = state.clone();
-                move |new_name| {
-                    let new_name = new_name.to_string();
-                    if new_name.is_empty() { return; }
-                    let mut s = state.borrow_mut();
-                    match s.store.rename_folder(folder_id as i64, &new_name) {
-                        Ok(()) => s.reload_sidebar(),
-                        Err(e) => log::warn!("rename_folder: {e}"),
-                    }
-                }
-            });
-
-            dialog.set_current_name(current_name);
-            dialog.show().ok();
-            if let Some(parent) = window_weak.upgrade() {
-                center_dialog_on_parent(&parent, &dialog, 360.0, 110.0);
-            }
-            *dialog_holder.borrow_mut() = Some(dialog);
-        }
-    });
+    connect_rename(&window, &state);
 
     // ── Add feed ──────────────────────────────────────────────────────────────
 
@@ -1071,6 +1214,7 @@ pub fn run() -> anyhow::Result<()> {
 
             dialog.on_accepted({
                 let state = state.clone();
+                let window_weak = window_weak.clone();
                 move |url| {
                     let url = url.to_string();
                     if url.is_empty() { return; }
@@ -1080,6 +1224,9 @@ pub fn run() -> anyhow::Result<()> {
                         Ok(_) => {
                             s.reload_sidebar();
                             s.send_command(SyncCommand::AddFeed(url));
+                            if let Some(win) = window_weak.upgrade() {
+                                ui_state::refresh(&win, &s);
+                            }
                         }
                         Err(e) => log::warn!("add_feed: {e}"),
                     }
@@ -1096,8 +1243,10 @@ pub fn run() -> anyhow::Result<()> {
 
     window.on_import_opml({
         let state = state.clone();
+        let window_weak = window.as_weak();
         move || {
             let state = state.clone();
+            let window_weak = window_weak.clone();
             slint::spawn_local(async move {
                 let Some(file) = rfd::AsyncFileDialog::new()
                     .set_title("Import OPML")
@@ -1112,7 +1261,11 @@ pub fn run() -> anyhow::Result<()> {
                     Err(_) => { log::warn!("import_opml: file is not valid UTF-8"); return; }
                 };
 
-                state.borrow_mut().import_opml(&xml);
+                let mut s = state.borrow_mut();
+                s.import_opml(&xml);
+                if let Some(win) = window_weak.upgrade() {
+                    ui_state::refresh(&win, &s);
+                }
             }).ok();
         }
     });
@@ -1121,32 +1274,8 @@ pub fn run() -> anyhow::Result<()> {
         let state = state.clone();
         let window_weak = window.as_weak();
         move |id| {
-            let mut s = state.borrow_mut();
-            if let Some(row) = s.current_articles.iter().position(|a| a.id == id as i64) {
-                let article = s.current_articles[row].clone();
-                let title: SharedString = article.title.clone().unwrap_or_default().into();
-                let body = rich_text::article_body(article.body.as_deref().unwrap_or_default());
-                let pub_at: SharedString = article
-                    .published_at
-                    .map(|dt| dt.format("%b %d, %Y").to_string())
-                    .unwrap_or_default()
-                    .into();
-                let was_read = article.is_read;
-                s.current_article_link = article.link.clone();
-                if let Err(e) = s.store.session_save("selected_article_id", &id.to_string()) {
-                    log::warn!("session_save: {e}");
-                }
-                if let Some(win) = window_weak.upgrade() {
-                    win.set_selected_article_id(id);
-                    win.set_article_title(title);
-                    win.set_article_body(body);
-                    win.set_article_published_at(pub_at);
-                    win.set_article_has_content(true);
-                    win.invoke_show_article_row(row as i32);
-                }
-                if !was_read {
-                    s.mark_read_and_update(id as i64);
-                }
+            if let Some(win) = window_weak.upgrade() {
+                select_article_in_window(&state, &win, id);
             }
         }
     });
@@ -1186,7 +1315,14 @@ pub fn run() -> anyhow::Result<()> {
 
     window.on_mark_all_read({
         let state = state.clone();
-        move || state.borrow_mut().mark_all_read()
+        let window_weak = window.as_weak();
+        move || {
+            let mut s = state.borrow_mut();
+            s.mark_all_read();
+            if let Some(win) = window_weak.upgrade() {
+                ui_state::refresh(&win, &s);
+            }
+        }
     });
 
     window.on_next_unread({
@@ -1246,8 +1382,10 @@ pub fn run() -> anyhow::Result<()> {
     window.on_open_in_browser({
         let state = state.clone();
         move || {
-            if let Some(link) = state.borrow().current_article_link.clone()
-                && let Err(e) = open::that(&link)
+            let s = state.borrow();
+            if s.selected_article.is_some()
+                && let Some(link) = &s.current_article_link
+                && let Err(e) = open::that(link)
             {
                 log::warn!("open_in_browser: {e}");
             }
@@ -1262,23 +1400,6 @@ pub fn run() -> anyhow::Result<()> {
         }
         if let Err(e) = open::that(url.as_str()) {
             log::warn!("open_link: {e}");
-        }
-    });
-
-    // ── Feedly ────────────────────────────────────────────────────────────────
-
-    window.on_connect_feedly({
-        let state = state.clone();
-        move || {
-            let client_id = std::env::var("FEEDLY_CLIENT_ID").unwrap_or_default();
-            let client_secret = std::env::var("FEEDLY_CLIENT_SECRET").unwrap_or_default();
-            if client_id.is_empty() || client_secret.is_empty() {
-                log::error!(
-                    "connect_feedly: set FEEDLY_CLIENT_ID and FEEDLY_CLIENT_SECRET env vars"
-                );
-                return;
-            }
-            state.borrow().send_command(SyncCommand::ConnectFeedly { client_id, client_secret });
         }
     });
 
@@ -1306,6 +1427,7 @@ pub fn run() -> anyhow::Result<()> {
 
     // Restore the saved selection (callbacks are now registered).
     restore_saved_selection(&state, &window, &saved);
+    ui_state::refresh(&window, &state.borrow());
 
     // Save window size and panel widths when the window is about to close.
     // This fires for both the title-bar X button and Cmd-Q on macOS.
@@ -1361,6 +1483,7 @@ mod tests {
             source_states: Vec::new(),
             feed_unread: HashMap::new(),
             current_articles: Vec::new(),
+            selected_article: None,
             current_article_link: None,
             selected: Selection::None,
             sync_running: false,
@@ -2820,5 +2943,589 @@ mod tests {
         window.invoke_remove_source(feedly as i32);
         click_dialog_button(holder.borrow().as_ref().unwrap(), "Remove");
         assert_eq!(source_ids(&state.borrow()), [LOCAL_SOURCE_ID]);
+    }
+
+    // ── Actions ───────────────────────────────────────────────────────────────
+
+    fn actions_of(s: &AppState) -> crate::actions::Actions {
+        ui_state::ui_state(s).actions
+    }
+
+    fn reason_of(state: crate::actions::ActionState) -> (bool, &'static str) {
+        (state.enabled, state.reason)
+    }
+
+    /// A feed with one article per link, unread.
+    /// Returns the feed id.
+    fn feed_with_linked_articles(s: &mut AppState, links: &[Option<&str>]) -> i64 {
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let articles: Vec<Article> = links
+            .iter()
+            .enumerate()
+            .map(|(i, link)| Article { link: link.map(String::from), ..article(feed, &format!("g{i}")) })
+            .collect();
+        s.store.upsert_articles(&articles).unwrap();
+        s.reload_sidebar();
+        feed
+    }
+
+    fn article_id(s: &AppState, guid: &str) -> i32 {
+        s.current_articles.iter().find(|a| a.guid == guid).unwrap().id as i32
+    }
+
+    #[test]
+    fn next_unread_follows_an_unread_count_change() {
+        let mut s = test_state();
+        let feed_id = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+        assert_eq!(reason_of(actions_of(&s).next_unread), (false, "No unread articles."));
+
+        s.apply_update(UiUpdate::UnreadCountChanged { feed_id, unread: 3 });
+        assert_eq!(reason_of(actions_of(&s).next_unread), (true, ""));
+
+        s.apply_update(UiUpdate::UnreadCountChanged { feed_id, unread: 0 });
+        assert_eq!(reason_of(actions_of(&s).next_unread), (false, "No unread articles."));
+    }
+
+    #[test]
+    fn next_unread_follows_reading_and_mark_all_read() {
+        let mut s = test_state();
+        let feed = feed_with_linked_articles(&mut s, &[None, None]);
+        assert!(actions_of(&s).next_unread.enabled);
+        s.load_feed(feed);
+
+        s.mark_read_and_update(s.current_articles[0].id);
+        assert!(actions_of(&s).next_unread.enabled);
+
+        s.mark_all_read();
+        assert!(!actions_of(&s).next_unread.enabled);
+    }
+
+    #[test]
+    fn the_actions_follow_the_selection() {
+        let mut s = test_state();
+        let (local_feed, _) = two_unfiled_sources(&mut s);
+        let feedly = source_ids(&s)[1];
+        let folder_id = s.store.insert_folder("News").unwrap();
+        s.store.insert_feed("https://c.example/feed", Some(folder_id)).unwrap();
+        s.reload_sidebar();
+        let enabled = |s: &AppState| {
+            let a = actions_of(s);
+            [a.mark_all_read, a.remove_feed, a.rename_folder, a.remove_source].map(|x| x.enabled)
+        };
+        assert_eq!(enabled(&s), [false, false, false, false]);
+
+        s.select_feed(local_feed);
+        assert_eq!(enabled(&s), [true, true, false, false]);
+        s.select_folder(1, folder_id);
+        assert_eq!(enabled(&s), [true, false, true, false]);
+        s.select_folder(1, UNFILED_FOLDER_ID);
+        assert_eq!(enabled(&s), [true, false, false, false]);
+        s.select_source(1);
+        assert_eq!(enabled(&s), [true, false, false, false]);
+        s.select_source(feedly);
+        assert_eq!(enabled(&s), [true, false, false, true]);
+    }
+
+    #[test]
+    fn open_in_browser_follows_an_article_select() {
+        let mut s = test_state();
+        let feed = feed_with_linked_articles(&mut s, &[Some("https://a.example/1"), None]);
+        s.load_feed(feed);
+        let linked = article_id(&s, "g0");
+        let plain = article_id(&s, "g1");
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        let shown = |window: &AppWindow| {
+            let a = window.get_open_in_browser_action();
+            (a.enabled, a.reason.to_string())
+        };
+        assert_eq!(reason_of(actions_of(&state.borrow()).open_in_browser), (false, "Select an article first."));
+
+        select_article_in_window(&state, &window, linked);
+        assert_eq!(reason_of(actions_of(&state.borrow()).open_in_browser), (true, ""));
+        assert_eq!(shown(&window), (true, String::new()));
+
+        select_article_in_window(&state, &window, plain);
+        assert_eq!(
+            reason_of(actions_of(&state.borrow()).open_in_browser),
+            (false, "This article has no link.")
+        );
+        assert_eq!(shown(&window), (false, "This article has no link.".into()));
+    }
+
+    #[test]
+    fn selecting_an_article_that_is_not_listed_changes_nothing() {
+        let mut s = test_state();
+        let feed = feed_with_linked_articles(&mut s, &[Some("https://a.example/1")]);
+        s.load_feed(feed);
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+
+        select_article_in_window(&state, &window, 999);
+
+        assert_eq!(state.borrow().selected_article, None);
+        assert!(!actions_of(&state.borrow()).open_in_browser.enabled);
+    }
+
+    #[test]
+    fn an_empty_link_counts_as_no_link() {
+        let mut s = test_state();
+
+        s.open_article(4, Some(String::new()));
+
+        assert_eq!(s.selected_article, Some(4));
+        assert_eq!(s.current_article_link, None);
+        assert_eq!(
+            reason_of(actions_of(&s).open_in_browser),
+            (false, "This article has no link.")
+        );
+    }
+
+    fn assert_article_closed(s: &AppState) {
+        assert_eq!(s.selected_article, None);
+        assert_eq!(s.current_article_link, None);
+        assert_eq!(
+            reason_of(actions_of(s).open_in_browser),
+            (false, "Select an article first.")
+        );
+    }
+
+    #[test]
+    fn selecting_a_feed_folder_or_source_closes_the_article() {
+        for select in 0..3 {
+            let mut s = test_state();
+            let (local_feed, _) = two_unfiled_sources(&mut s);
+            s.open_article(7, Some("https://a.example/1".into()));
+            assert!(actions_of(&s).open_in_browser.enabled);
+
+            match select {
+                0 => s.select_feed(local_feed),
+                1 => s.select_folder(1, UNFILED_FOLDER_ID),
+                _ => s.select_source(1),
+            }
+
+            assert_article_closed(&s);
+        }
+    }
+
+    #[test]
+    fn removing_the_selected_feed_closes_the_article() {
+        let mut s = test_state();
+        let (local_feed, _) = two_unfiled_sources(&mut s);
+        s.select_feed(local_feed);
+        s.open_article(7, Some("https://a.example/1".into()));
+
+        assert_eq!(s.remove_feed(local_feed, Some(7)), Some(FeedRemoval::SelectionCleared));
+
+        assert_article_closed(&s);
+    }
+
+    #[test]
+    fn removing_the_feed_of_the_open_article_closes_it_and_another_feed_keeps_it() {
+        let mut s = test_state();
+        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
+        s.select_source(1);
+        let open = s.current_articles.iter().find(|a| a.feed_id == local_feed).unwrap().id;
+        s.open_article(open, Some("https://a.example/1".into()));
+
+        assert_eq!(s.remove_feed(feedly_feed, Some(open)), Some(FeedRemoval::Kept));
+        assert_eq!(s.selected_article, Some(open));
+        assert!(actions_of(&s).open_in_browser.enabled);
+
+        assert_eq!(s.remove_feed(local_feed, Some(open)), Some(FeedRemoval::ArticleClosed));
+        assert_article_closed(&s);
+    }
+
+    #[test]
+    fn removing_a_feed_of_a_selected_folder_closes_its_open_article() {
+        let mut s = test_state();
+        let folder_id = s.store.insert_folder("News").unwrap();
+        let first = s.store.insert_feed("https://a.example/feed", Some(folder_id)).unwrap();
+        let second = s.store.insert_feed("https://b.example/feed", Some(folder_id)).unwrap();
+        s.store.upsert_articles(&[article(first, "a"), article(second, "b")]).unwrap();
+        s.reload_sidebar();
+        s.select_folder(1, folder_id);
+        let open = s.current_articles.iter().find(|a| a.feed_id == first).unwrap().id;
+        s.open_article(open, Some("https://a.example/1".into()));
+
+        assert_eq!(s.remove_feed(first, Some(open)), Some(FeedRemoval::ArticleClosed));
+
+        assert_article_closed(&s);
+    }
+
+    #[test]
+    fn removing_a_source_that_holds_the_selection_closes_the_article() {
+        let mut s = test_state();
+        let (_, feedly_feed) = two_unfiled_sources(&mut s);
+        let feedly = source_ids(&s)[1];
+        s.select_feed(feedly_feed);
+        s.open_article(7, Some("https://a.example/1".into()));
+
+        assert!(s.remove_source(feedly));
+
+        assert_article_closed(&s);
+    }
+
+    #[test]
+    fn removing_another_source_keeps_the_open_article() {
+        let mut s = test_state();
+        let (local_feed, _) = two_unfiled_sources(&mut s);
+        let feedly = source_ids(&s)[1];
+        s.select_feed(local_feed);
+        s.open_article(7, Some("https://a.example/1".into()));
+
+        assert!(s.remove_source(feedly));
+
+        assert_eq!(s.selected_article, Some(7));
+        assert!(actions_of(&s).open_in_browser.enabled);
+    }
+
+    #[test]
+    fn the_actions_follow_a_removal() {
+        let mut s = test_state();
+        let (_, feedly_feed) = two_unfiled_sources(&mut s);
+        s.select_feed(feedly_feed);
+        assert!(actions_of(&s).remove_feed.enabled);
+
+        s.remove_feed(feedly_feed, None).unwrap();
+
+        let a = actions_of(&s);
+        assert!(!a.remove_feed.enabled && !a.mark_all_read.enabled);
+        assert_eq!(s.selected, Selection::None);
+
+        let feedly = source_ids(&s)[1];
+        s.select_source(feedly);
+        assert!(actions_of(&s).remove_source.enabled);
+
+        assert!(s.remove_source(feedly));
+
+        let a = actions_of(&s);
+        assert!(!a.remove_source.enabled && !a.mark_all_read.enabled);
+    }
+
+    #[test]
+    fn the_refresh_actions_follow_a_sync_start_and_done() {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+        s.select_feed(feed);
+        let window = crate::ui_test::new_window();
+        let refresh = |window: &AppWindow| {
+            let (all, one) = (window.get_refresh_all_action(), window.get_refresh_feed_action());
+            ((all.enabled, all.reason.to_string()), (one.enabled, one.reason.to_string()))
+        };
+        ui_state::refresh(&window, &s);
+        assert_eq!(refresh(&window), ((true, String::new()), (true, String::new())));
+
+        apply_update_to_window(&mut s, UiUpdate::SyncStarted, &window);
+        let running = (false, "A sync is running.".to_string());
+        assert_eq!(refresh(&window), (running.clone(), running));
+
+        apply_update_to_window(&mut s, UiUpdate::SyncDone, &window);
+        assert_eq!(refresh(&window), ((true, String::new()), (true, String::new())));
+    }
+
+    // ── Menus ─────────────────────────────────────────────────────────────────
+
+    /// The state of a window test: the app state, the window with its dialogs, and the window shown.
+    struct MenuFixture {
+        state: Rc<RefCell<AppState>>,
+        window: AppWindow,
+        removal: RemovalDialogHolder,
+        rename: RenameDialogHolder,
+    }
+
+    fn menu_fixture(state: AppState) -> MenuFixture {
+        let state = Rc::new(RefCell::new(state));
+        let window = crate::ui_test::new_window();
+        let removal = connect_removal(&window, &state);
+        let rename = connect_rename(&window, &state);
+        crate::ui_test::show(&window);
+        ui_state::refresh(&window, &state.borrow());
+        MenuFixture { state, window, removal, rename }
+    }
+
+    impl MenuFixture {
+        fn click(&self, menu: &str, item: &str) {
+            crate::ui_test::click_menu_item(&self.window, menu, item);
+        }
+
+        fn removal_subject(&self) -> Option<String> {
+            self.removal.borrow().as_ref().map(|d| d.get_subject().to_string())
+        }
+
+        fn rename_name(&self) -> Option<String> {
+            self.rename.borrow().as_ref().map(|d| d.get_current_name().to_string())
+        }
+    }
+
+    #[test]
+    fn the_menu_bar_has_the_file_edit_and_article_menus() {
+        let fixture = menu_fixture(test_state());
+        let labels = |window: &AppWindow, id: &str| -> Vec<String> {
+            i_slint_backend_testing::ElementQuery::from_root(window)
+                .match_id(id)
+                .find_all()
+                .iter()
+                .filter_map(|e| e.accessible_label())
+                .map(|l| l.to_string())
+                .collect()
+        };
+        assert_eq!(labels(&fixture.window, "MenuBarItemBase::label"), ["File", "Edit", "Article"]);
+
+        let items = |menu: &str| {
+            crate::ui_test::open_menu(&fixture.window, menu);
+            labels(&fixture.window, "MenuItemBase::label")
+        };
+        assert_eq!(items("File"), ["Add Feed…", "Import OPML…"]);
+        assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Remove Source"]);
+        assert_eq!(items("Article"), ["Next Unread", "Mark All Read", "Open in Browser"]);
+        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut"), ["N", "L", ""]);
+    }
+
+    /// Clicks the three Edit items for a selection.
+    /// Returns how often each of the window callbacks ran: rename, remove feed, remove source.
+    fn edit_item_runs(selection: impl FnOnce(&mut AppState, i64)) -> [u32; 3] {
+        let mut s = test_state();
+        let (local_feed, _) = two_unfiled_sources(&mut s);
+        let folder_id = s.store.insert_folder("News").unwrap();
+        s.store.insert_feed("https://c.example/feed", Some(folder_id)).unwrap();
+        s.reload_sidebar();
+        selection(&mut s, local_feed);
+        let window = crate::ui_test::new_window();
+        let runs: Rc<RefCell<[u32; 3]>> = Rc::default();
+        window.on_rename_selected_folder({
+            let runs = runs.clone();
+            move || runs.borrow_mut()[0] += 1
+        });
+        window.on_remove_selected_feed({
+            let runs = runs.clone();
+            move || runs.borrow_mut()[1] += 1
+        });
+        window.on_remove_selected_source({
+            let runs = runs.clone();
+            move || runs.borrow_mut()[2] += 1
+        });
+        ui_state::refresh(&window, &s);
+        crate::ui_test::show(&window);
+
+        for item in ["Rename Folder…", "Remove Feed", "Remove Source"] {
+            crate::ui_test::click_menu_item(&window, "Edit", item);
+        }
+
+        *runs.borrow()
+    }
+
+    #[test]
+    fn an_edit_item_activates_only_while_its_action_is_enabled() {
+        let folder = |s: &AppState| {
+            s.source_states[0].folder_states.iter().find(|f| f.folder.name == "News").unwrap().folder.id
+        };
+        assert_eq!(edit_item_runs(|_, _| {}), [0, 0, 0]);
+        assert_eq!(edit_item_runs(|s, feed| s.select_feed(feed)), [0, 1, 0]);
+        assert_eq!(edit_item_runs(|s, _| s.select_folder(1, folder(s))), [1, 0, 0]);
+        assert_eq!(edit_item_runs(|s, _| s.select_folder(1, UNFILED_FOLDER_ID)), [0, 0, 0]);
+        assert_eq!(edit_item_runs(|s, _| s.select_source(source_ids(s)[1])), [0, 0, 1]);
+        assert_eq!(edit_item_runs(|s, _| s.select_source(1)), [0, 0, 0]);
+    }
+
+    #[test]
+    fn the_selected_row_callbacks_ignore_a_row_of_another_kind() {
+        let mut s = test_state();
+        two_unfiled_sources(&mut s);
+        s.select_source(1);
+        let fixture = menu_fixture(s);
+
+        fixture.window.invoke_remove_selected_source();
+        fixture.window.invoke_remove_selected_feed();
+        fixture.window.invoke_rename_selected_folder();
+        assert_eq!((fixture.removal_subject(), fixture.rename_name()), (None, None));
+
+        fixture.state.borrow_mut().select_folder(1, UNFILED_FOLDER_ID);
+        fixture.window.invoke_rename_selected_folder();
+        assert_eq!(fixture.rename_name(), None);
+    }
+
+    #[test]
+    fn edit_remove_feed_acts_on_the_selected_feed() {
+        let mut s = test_state();
+        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
+        s.select_feed(feedly_feed);
+        let fixture = menu_fixture(s);
+
+        fixture.click("Edit", "Remove Feed");
+
+        assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the feed “https://b.example/feed”?"));
+        assert_eq!(fixture.state.borrow().selected, Selection::Feed(feedly_feed));
+        assert!(feed_exists(&fixture.state, local_feed) && feed_exists(&fixture.state, feedly_feed));
+    }
+
+    #[test]
+    fn edit_remove_feed_does_nothing_while_no_feed_is_selected() {
+        let mut s = test_state();
+        two_unfiled_sources(&mut s);
+        s.select_folder(1, UNFILED_FOLDER_ID);
+        let fixture = menu_fixture(s);
+
+        fixture.click("Edit", "Remove Feed");
+
+        assert_eq!(fixture.removal_subject(), None);
+    }
+
+    #[test]
+    fn edit_remove_source_acts_on_the_selected_source_but_not_the_local_one() {
+        let mut s = test_state();
+        two_unfiled_sources(&mut s);
+        let feedly = source_ids(&s)[1];
+        s.select_source(1);
+        let fixture = menu_fixture(s);
+
+        fixture.click("Edit", "Remove Source");
+        assert_eq!(fixture.removal_subject(), None);
+
+        fixture.state.borrow_mut().select_source(feedly);
+        ui_state::refresh(&fixture.window, &fixture.state.borrow());
+        fixture.click("Edit", "Remove Source");
+        assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the source “Feedly”?"));
+        assert_eq!(fixture.state.borrow().selected, Selection::Source(feedly));
+    }
+
+    #[test]
+    fn edit_rename_folder_opens_the_dialog_for_the_selected_folder() {
+        let mut s = test_state();
+        let folder_id = s.store.insert_folder("News").unwrap();
+        s.store.insert_feed("https://a.example/feed", Some(folder_id)).unwrap();
+        s.reload_sidebar();
+        s.select_folder(1, folder_id);
+        let fixture = menu_fixture(s);
+
+        fixture.click("Edit", "Rename Folder…");
+
+        assert_eq!(fixture.rename_name().as_deref(), Some("News"));
+        assert_eq!(fixture.state.borrow().selected, Selection::Folder { source_id: 1, folder_id });
+    }
+
+    #[test]
+    fn edit_rename_folder_does_nothing_for_the_unfiled_folder() {
+        let mut s = test_state();
+        s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+        s.select_folder(1, UNFILED_FOLDER_ID);
+        let fixture = menu_fixture(s);
+
+        fixture.click("Edit", "Rename Folder…");
+
+        assert_eq!(fixture.rename_name(), None);
+    }
+
+    #[test]
+    fn the_context_menu_callbacks_act_on_their_own_row() {
+        let mut s = test_state();
+        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
+        s.select_feed(feedly_feed);
+        let fixture = menu_fixture(s);
+
+        fixture.window.invoke_remove_feed(local_feed as i32);
+        assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the feed “https://a.example/feed”?"));
+        fixture.window.invoke_rename_folder(9, "Other".into());
+        assert_eq!(fixture.rename_name().as_deref(), Some("Other"));
+
+        assert_eq!(fixture.state.borrow().selected, Selection::Feed(feedly_feed));
+    }
+
+    #[test]
+    fn removing_the_selected_feed_from_the_menu_disables_its_actions() {
+        let mut s = test_state();
+        let (_, feedly_feed) = two_unfiled_sources(&mut s);
+        s.select_feed(feedly_feed);
+        let fixture = menu_fixture(s);
+        assert!(fixture.window.get_remove_feed_action().enabled);
+
+        fixture.click("Edit", "Remove Feed");
+        click_dialog_button(fixture.removal.borrow().as_ref().unwrap(), "Remove");
+
+        assert!(!feed_exists(&fixture.state, feedly_feed));
+        assert!(!fixture.window.get_remove_feed_action().enabled);
+        assert!(!fixture.window.get_mark_all_read_action().enabled);
+    }
+
+    #[test]
+    fn removing_the_selected_source_from_the_menu_disables_its_actions() {
+        let mut s = test_state();
+        two_unfiled_sources(&mut s);
+        let feedly = source_ids(&s)[1];
+        s.select_source(feedly);
+        let fixture = menu_fixture(s);
+        assert!(fixture.window.get_remove_source_action().enabled);
+
+        fixture.click("Edit", "Remove Source");
+        click_dialog_button(fixture.removal.borrow().as_ref().unwrap(), "Remove");
+
+        assert_eq!(source_ids(&fixture.state.borrow()), [LOCAL_SOURCE_ID]);
+        assert!(!fixture.window.get_remove_source_action().enabled);
+        assert!(!fixture.window.get_mark_all_read_action().enabled);
+    }
+
+    // ── Keys of the Article menu ──────────────────────────────────────────────
+
+    /// Types N and L in a window for this state.
+    /// Returns how often the window asked for Next Unread and for Mark All Read.
+    fn key_runs(state: AppState) -> (u32, u32) {
+        let window = crate::ui_test::new_window();
+        let next = Rc::new(std::cell::Cell::new(0));
+        let mark = Rc::new(std::cell::Cell::new(0));
+        window.on_next_unread({
+            let next = next.clone();
+            move || next.set(next.get() + 1)
+        });
+        window.on_mark_all_read({
+            let mark = mark.clone();
+            move || mark.set(mark.get() + 1)
+        });
+        ui_state::refresh(&window, &state);
+        crate::ui_test::show(&window);
+
+        crate::ui_test::press_key(&window, "n");
+        crate::ui_test::press_key(&window, "l");
+
+        (next.get(), mark.get())
+    }
+
+    /// A feed whose articles are all read, selected.
+    /// Next Unread is off, and Mark All Read is on.
+    fn all_read_feed_selected() -> AppState {
+        let mut s = test_state();
+        let feed = feed_with_linked_articles(&mut s, &[None]);
+        s.store.mark_all_read_feed(feed).unwrap();
+        s.reload_sidebar();
+        s.select_feed(feed);
+        s
+    }
+
+    /// A feed with an unread article, and nothing selected.
+    /// Next Unread is on, and Mark All Read is off.
+    fn unread_feed_not_selected() -> AppState {
+        let mut s = test_state();
+        feed_with_linked_articles(&mut s, &[None]);
+        s
+    }
+
+    #[test]
+    fn n_does_nothing_while_next_unread_is_disabled() {
+        assert_eq!(key_runs(all_read_feed_selected()).0, 0);
+        assert_eq!(key_runs(test_state()).0, 0);
+    }
+
+    #[test]
+    fn l_does_nothing_while_mark_all_read_is_disabled() {
+        assert_eq!(key_runs(unread_feed_not_selected()).1, 0);
+        assert_eq!(key_runs(test_state()).1, 0);
+    }
+
+    #[test]
+    fn n_and_l_run_once_while_their_actions_are_enabled() {
+        assert_eq!(key_runs(unread_feed_not_selected()).0, 1);
+        assert_eq!(key_runs(all_read_feed_selected()).1, 1);
     }
 }

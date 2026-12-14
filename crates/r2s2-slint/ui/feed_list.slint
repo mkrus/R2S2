@@ -70,7 +70,9 @@ export component FeedList {
                         }
                     }
                     if item.kind == SidebarKind.folder : MenuItem {
-                        title: "Rename Folder";
+                        title: "Rename Folder…";
+                        // Id -1 is the Unfiled folder.
+                        enabled: item.id != -1;
                         activated => {
                             root.rename-folder(item.id, item.title);
                         }

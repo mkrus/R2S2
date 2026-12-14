@@ -24,3 +24,9 @@ export struct ArticleItem {
     is-read: bool,
     is-starred: bool,
 }
+
+// Whether an action can run, and why not.
+export struct ActionState {
+    enabled: bool,
+    reason: string,
+}
