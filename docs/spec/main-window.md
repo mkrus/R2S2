@@ -46,6 +46,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It then no longer shows the articles of the removed feed.
   If the open article belongs to the removed feed, it closes.
   An open article of another feed stays open.
+  When it removes the last feed of the selected "Unfiled" folder, the row disappears and the selection clears on screen.
+  Nothing is selected, and the open article closes, as when the selected feed is removed.
+  A real folder that loses its last feed keeps its row and its selection.
   Removing a feed does not change the saved selection keys.
 - Removing a source clears the selection on screen, and the saved keys `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
   It does so only when the selection is that source, or one of its folders or feeds.
@@ -157,10 +160,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Escape cancels.
   The removal is local: a Feedly account does not change, and the dialog says so.
   The Sidebar line "Remove Source and Remove Feed in the context menu act at once, with no confirmation" changes.
-- **Not built**: When Remove Feed removes the last feed of the selected "Unfiled" folder, its row disappears and the selection clears on screen.
-  Nothing is selected, and the open article closes, as when the selected feed is removed.
-  The restore at start selects nothing for an "Unfiled" folder that its source no longer lists.
-  The Behavior > Sidebar line "Removing a feed clears the feed, the article and the article view on screen when that feed is selected" gains this case.
 - **Not built**: A key that runs an action follows the enabled state of the action.
   When the action is disabled, the key does nothing.
   This covers N, L and the new shortcuts.

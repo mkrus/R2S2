@@ -157,9 +157,7 @@ impl AppState {
         }
         self.reload_sidebar();
         if after != self.selected {
-            self.selected = after;
-            self.current_articles.clear();
-            self.article_model.set_vec(vec![]);
+            self.clear_selection();
             self.save_selection();
         }
         true
@@ -180,9 +178,11 @@ impl AppState {
         self.reload_sidebar();
         Some(match self.selected {
             Selection::Feed(id) if id == feed_id => {
-                self.selected = Selection::None;
-                self.current_articles.clear();
-                self.article_model.set_vec(vec![]);
+                self.clear_selection();
+                FeedRemoval::SelectionCleared
+            }
+            Selection::Folder { source_id, folder_id } if self.folder_gone(source_id, folder_id) => {
+                self.clear_selection();
                 FeedRemoval::SelectionCleared
             }
             Selection::Folder { .. } | Selection::Source(_) => {
@@ -191,6 +191,25 @@ impl AppState {
             }
             _ => FeedRemoval::Kept,
         })
+    }
+
+    /// Select nothing, and empty the article list.
+    /// The saved keys stay as they are.
+    fn clear_selection(&mut self) {
+        self.selected = Selection::None;
+        self.current_articles.clear();
+        self.article_model.set_vec(vec![]);
+    }
+
+    /// True when the sidebar no longer lists the folder.
+    /// Only the "Unfiled" folder can vanish, when it loses its last feed.
+    fn folder_gone(&self, source_id: i64, folder_id: i64) -> bool {
+        folder_id == UNFILED_FOLDER_ID
+            && !self
+                .source_states
+                .iter()
+                .flat_map(|ss| &ss.folder_states)
+                .any(|fs| fs.folder.id == folder_id && fs.folder.source_id == source_id)
     }
 
     /// Read the articles of the current selection from the DB into `article_model`.
@@ -1970,6 +1989,58 @@ mod tests {
         assert!(s.current_articles.is_empty());
         assert_eq!(s.article_model.row_count(), 0);
         assert_eq!(saved_keys(&s), keys);
+    }
+
+    #[test]
+    fn removing_the_last_feed_of_the_selected_unfiled_folder_clears_the_selection() {
+        let mut s = test_state();
+        let (local_feed, _) = two_unfiled_sources(&mut s);
+        s.select_folder(1, UNFILED_FOLDER_ID);
+        s.store.session_save("selected_article_id", "9").unwrap();
+        let keys = saved_keys(&s);
+
+        assert_eq!(s.remove_feed(local_feed, Some(9)), Some(FeedRemoval::SelectionCleared));
+
+        assert_eq!(s.selected, Selection::None);
+        assert!(s.current_articles.is_empty());
+        assert_eq!(s.article_model.row_count(), 0);
+        assert_eq!(s.sidebar_row(SidebarKind::Folder, 1, -1), None);
+        assert_eq!(saved_keys(&s), keys);
+    }
+
+    #[test]
+    fn removing_a_feed_of_the_selected_unfiled_folder_that_keeps_another_keeps_the_selection() {
+        let mut s = test_state();
+        let (local_feed, _) = two_unfiled_sources(&mut s);
+        let other = s.store.insert_feed("https://c.example/feed", None).unwrap();
+        s.store.upsert_articles(&[article(other, "c1")]).unwrap();
+        s.reload_sidebar();
+        s.select_folder(1, UNFILED_FOLDER_ID);
+
+        assert_eq!(s.remove_feed(local_feed, None), Some(FeedRemoval::Kept));
+
+        assert_eq!(s.selected, Selection::Folder { source_id: 1, folder_id: UNFILED_FOLDER_ID });
+        assert_eq!(s.article_model.row_count(), 1);
+    }
+
+    #[test]
+    fn removing_the_last_feed_of_the_selected_unfiled_folder_clears_the_window() {
+        let state = Rc::new(RefCell::new(test_state()));
+        let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
+        let window = crate::ui_test::new_window();
+        connect_removal(&window, &state);
+        state.borrow_mut().select_folder(1, UNFILED_FOLDER_ID);
+        show_selection(&window, &Selection::Folder { source_id: 1, folder_id: UNFILED_FOLDER_ID });
+        let open = state.borrow().current_articles[0].id as i32;
+        window.set_selected_article_id(open);
+        window.set_article_has_content(true);
+
+        window.invoke_remove_feed(local_feed as i32);
+
+        assert_eq!((window.get_selected_folder_id(), window.get_selected_folder_source_id()), (-2, -1));
+        assert_eq!(window.get_selected_article_id(), -1);
+        assert!(!window.get_article_has_content());
+        assert_eq!(state.borrow().selected, Selection::None);
     }
 
     #[test]
