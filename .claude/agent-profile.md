@@ -105,7 +105,7 @@ The facts for the UI design stage.
 ## Git
 
 - Commit author: `mike@hupahup.com`
-- Commit prefixes: `feat:`, `fix:`, `refactor:`, `build:`, `chore:`, `perf:`, with a scope such as `(slint)`, `(core)`, `(sync)`, `(feedly)` or `(deps)`
+- Commit prefixes: `feat:`, `fix:`, `refactor:`, `build:`, `chore:`, `perf:`, `docs:`, with a scope such as `(slint)`, `(core)`, `(sync)`, `(feedly)` or `(deps)`
 - Subagents work in the worktree the brief names, with plain `git`.
 - The coordinator's history tool: plain `git`
 - Branches start from: `master`

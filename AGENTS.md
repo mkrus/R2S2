@@ -20,7 +20,7 @@ The agent facts, such as paths, commands and known traps, are in `.claude/agent-
 
 - Each task ends in one commit.
 - Use a conventional prefix with a scope, such as `fix(slint):` or `refactor(core):`.
-  The prefixes in use are `feat`, `fix`, `refactor`, `perf`, `build` and `chore`.
+  The prefixes in use are `feat`, `fix`, `refactor`, `perf`, `build`, `chore` and `docs`.
 - Write the subject as a command, such as "Keep the selected row visible".
 - The body says what changed and why.
   Write it in Simplified Technical English, with one sentence per line.
