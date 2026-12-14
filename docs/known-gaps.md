@@ -37,6 +37,8 @@ Each gap below is known and open.
   This happens when the article closes, for example after Remove Feed.
   Slint drops the focus of the hidden body text at the next key, and that key does nothing.
   The keys work again after a click in a pane.
+- The sidebar slide honors the system reduced-motion setting on Windows only.
+  Slint's winit backend reads that setting on Windows only, so on macOS and Linux the sidebar always slides.
 
 ## Feedly
 

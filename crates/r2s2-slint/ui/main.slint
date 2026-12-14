@@ -35,7 +35,8 @@ export component AppWindow inherits Window {
     pure callback moved-widths(int, length, PaneWidths, length, length, bool) -> PaneWidths;
     callback reset-pane-widths();
 
-    // The widths that the panes have now, within the limits of the window.
+    // The widths that the panes end with, within the limits of the window.
+    // Hiding or showing the sidebar sets them at once; the drawn widths below follow.
     out property <PaneWidths> shown-pane-widths: root.shown-widths(root.sidebar-width, root.article-list-width, root.width, root.sidebar-visible);
 
     // The widths after the farthest move to the left and to the right.
@@ -45,10 +46,30 @@ export component AppWindow inherits Window {
     property <PaneWidths> lowest-list-widths: root.moved-widths(1, root.sidebar-width, root.shown-pane-widths, -100000px, root.width, root.sidebar-visible);
     property <PaneWidths> highest-list-widths: root.moved-widths(1, root.sidebar-width, root.shown-pane-widths, 100000px, root.width, root.sidebar-visible);
 
+    // The widths with the sidebar shown and with it hidden.
+    property <PaneWidths> full-widths: root.shown-widths(root.sidebar-width, root.article-list-width, root.width, true);
+    property <PaneWidths> bare-widths: root.shown-widths(root.sidebar-width, root.article-list-width, root.width, false);
+
+    // How much of the sidebar shows: 1 when shown, 0 when hidden.
+    // Only a change of `sidebar-visible` moves it, so a splitter move or a window resize does not animate.
+    // Only `toggle-sidebar` turns the animation on, so the restore at start does not animate.
+    // The animation is skipped when the system asks for reduced motion.
+    property <bool> sidebar-animates: false;
+    property <float> reveal: root.sidebar-visible ? 1 : 0;
+    animate reveal {
+        enabled: root.sidebar-animates;
+        duration: 180ms;
+        easing: ease-out;
+    }
+
+    // The widths and the x that the panes have now, while the sidebar slides.
+    out property <length> sidebar-drawn-width: root.full-widths.sidebar * root.reveal;
+    property <length> list-drawn-width: root.full-widths.list * root.reveal + root.bare-widths.list * (1 - root.reveal);
+
     // The x of each splitter, and of the article list and the view after it.
-    property <length> sidebar-splitter-x: root.shown-pane-widths.sidebar;
-    property <length> list-x: root.sidebar-visible ? root.sidebar-splitter-x + SplitterSize.width : 0px;
-    property <length> list-splitter-x: root.list-x + root.shown-pane-widths.list;
+    property <length> sidebar-splitter-x: root.sidebar-drawn-width;
+    out property <length> list-x: root.sidebar-drawn-width + SplitterSize.width * root.reveal;
+    property <length> list-splitter-x: root.list-x + root.list-drawn-width;
     property <length> view-x: root.list-splitter-x + SplitterSize.width;
 
     // True while the pane scope has the keyboard focus.
@@ -71,6 +92,7 @@ export component AppWindow inherits Window {
                 pane-scope.focus();
             }
         }
+        root.sidebar-animates = true;
         root.sidebar-visible = !root.sidebar-visible;
     }
 
@@ -440,7 +462,7 @@ export component AppWindow inherits Window {
                 // These catch the clicks that no row takes: the headers and the empty space.
                 TouchArea {
                     x: 0px;
-                    width: root.shown-pane-widths.sidebar;
+                    width: root.sidebar-drawn-width;
                     visible: root.sidebar-visible;
                     pointer-event(event) => {
                         if (event.kind == PointerEventKind.down) {
@@ -451,7 +473,7 @@ export component AppWindow inherits Window {
 
                 TouchArea {
                     x: root.list-x;
-                    width: root.shown-pane-widths.list;
+                    width: root.list-drawn-width;
                     pointer-event(event) => {
                         if (event.kind == PointerEventKind.down) {
                             root.click-pane(1);
@@ -459,54 +481,67 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                feed-list := FeedList {
+                // The sidebar slides with its edge, and the part that leaves is clipped.
+                // While it hides, it still shows, but takes no click.
+                sidebar-clip := Rectangle {
                     x: 0px;
                     height: parent.height;
-                    width: root.shown-pane-widths.sidebar;
-                    visible: root.sidebar-visible;
-                    items: feed-items;
-                    selected-feed-id: selected-feed-id;
-                    selected-folder-id: selected-folder-id;
-                    selected-folder-source-id: selected-folder-source-id;
-                    selected-source-id: selected-source-id;
-                    has-focus: root.focused-panel == 0;
-                    header-detail: root.sidebar-header-detail;
-                    placeholder: root.sidebar-placeholder;
-                    feed-selected(id) => {
-                        root.click-pane(0);
-                        root.feed-selected(id);
+                    width: root.sidebar-drawn-width;
+                    visible: root.reveal > 0;
+                    clip: true;
+
+                    feed-list := FeedList {
+                        x: parent.width - self.width;
+                        height: parent.height;
+                        width: root.full-widths.sidebar;
+                        items: feed-items;
+                        selected-feed-id: selected-feed-id;
+                        selected-folder-id: selected-folder-id;
+                        selected-folder-source-id: selected-folder-source-id;
+                        selected-source-id: selected-source-id;
+                        has-focus: root.focused-panel == 0;
+                        header-detail: root.sidebar-header-detail;
+                        placeholder: root.sidebar-placeholder;
+                        feed-selected(id) => {
+                            root.click-pane(0);
+                            root.feed-selected(id);
+                        }
+                        folder-selected(source, id) => {
+                            root.click-pane(0);
+                            root.folder-selected(source, id);
+                        }
+                        source-selected(id) => {
+                            root.click-pane(0);
+                            root.source-selected(id);
+                        }
+                        folder-toggled(id) => {
+                            root.click-pane(0);
+                            root.folder-toggled(id);
+                        }
+                        source-toggled(id) => {
+                            root.click-pane(0);
+                            root.source-toggled(id);
+                        }
+                        remove-source(id) => {
+                            root.remove-source(id);
+                        }
+                        rename-folder(id, name) => {
+                            root.rename-folder(id, name);
+                        }
+                        remove-feed(id) => {
+                            root.remove-feed(id);
+                        }
                     }
-                    folder-selected(source, id) => {
-                        root.click-pane(0);
-                        root.folder-selected(source, id);
-                    }
-                    source-selected(id) => {
-                        root.click-pane(0);
-                        root.source-selected(id);
-                    }
-                    folder-toggled(id) => {
-                        root.click-pane(0);
-                        root.folder-toggled(id);
-                    }
-                    source-toggled(id) => {
-                        root.click-pane(0);
-                        root.source-toggled(id);
-                    }
-                    remove-source(id) => {
-                        root.remove-source(id);
-                    }
-                    rename-folder(id, name) => {
-                        root.rename-folder(id, name);
-                    }
-                    remove-feed(id) => {
-                        root.remove-feed(id);
+
+                    TouchArea {
+                        visible: !root.sidebar-visible;
                     }
                 }
 
                 article-list := ArticleList {
                     x: root.list-x;
                     height: parent.height;
-                    width: root.shown-pane-widths.list;
+                    width: root.list-drawn-width;
                     items: article-items;
                     selected-article-id: selected-article-id;
                     has-focus: root.focused-panel == 1;

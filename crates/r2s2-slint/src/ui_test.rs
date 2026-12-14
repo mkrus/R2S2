@@ -901,6 +901,20 @@ mod tests {
         click_menu_item(window, "View", "Hide Sidebar");
     }
 
+    fn pass(milliseconds: u64) {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(milliseconds));
+    }
+
+    /// Lets the sidebar animation end.
+    fn settle() {
+        pass(300);
+    }
+
+    /// The width of the sidebar and the x of the article list, as drawn now.
+    fn drawn(window: &AppWindow) -> (f32, f32) {
+        (window.get_sidebar_drawn_width(), window.get_list_x())
+    }
+
     #[test]
     fn the_view_item_hides_and_shows_the_sidebar() {
         let window = new_window();
@@ -960,6 +974,7 @@ mod tests {
         assert_eq!(view_width(), 1100.0 - 220.0 - 320.0 - 10.0);
 
         hide_sidebar(&window);
+        settle();
         assert_eq!(view_width(), 1100.0 - 320.0 - 5.0);
 
         resize(&window, 600);
@@ -994,8 +1009,173 @@ mod tests {
         assert_eq!((rows(&window), lists(&window)), (1, 1));
 
         hide_sidebar(&window);
+        settle();
 
         assert_eq!((rows(&window), lists(&window)), (0, 0));
+    }
+
+    #[test]
+    fn hiding_the_sidebar_slides_it_out_in_180_milliseconds() {
+        let window = new_window();
+        show(&window);
+        assert_eq!(drawn(&window), (220.0, 225.0));
+
+        hide_sidebar(&window);
+        pass(90);
+        let (width, list_x) = drawn(&window);
+        assert!(width > 0.0 && width < 220.0, "{width}");
+        assert!(list_x > 0.0 && list_x < 225.0, "{list_x}");
+        assert_eq!(shown(&window), (0.0, 320.0));
+
+        pass(90);
+        assert_eq!(drawn(&window), (0.0, 0.0));
+        assert_eq!(sizes_of(&window, "ArticleList")[0], 320.0);
+        assert_eq!(sizes_of(&window, "ArticleView")[0], 1100.0 - 320.0 - 5.0);
+    }
+
+    #[test]
+    fn showing_the_sidebar_slides_it_in_180_milliseconds() {
+        let window = new_window();
+        show(&window);
+        hide_sidebar(&window);
+        settle();
+
+        click_menu_item(&window, "View", "Show Sidebar");
+        pass(90);
+        let (width, list_x) = drawn(&window);
+        assert!(width > 0.0 && width < 220.0, "{width}");
+        assert!(list_x > 0.0 && list_x < 225.0, "{list_x}");
+        assert_eq!(sizes_of(&window, "ArticleList")[0], 320.0);
+
+        pass(90);
+        assert_eq!(drawn(&window), (220.0, 225.0));
+        assert_eq!(sizes_of(&window, "ArticleView")[0], 1100.0 - 220.0 - 320.0 - 10.0);
+    }
+
+    #[test]
+    fn the_shortcut_and_the_toolbar_button_slide_the_sidebar_too() {
+        let window = new_window();
+        show(&window);
+
+        press_control_alt(&window, "s");
+        pass(90);
+        let (width, _) = drawn(&window);
+        assert!(width > 0.0 && width < 220.0, "{width}");
+        settle();
+
+        click(&tool_button(&window, "Sidebar").button);
+        pass(90);
+        let (width, _) = drawn(&window);
+        assert!(width > 0.0 && width < 220.0, "{width}");
+        settle();
+        assert_eq!(drawn(&window), (220.0, 225.0));
+    }
+
+    #[test]
+    fn a_splitter_move_does_not_animate() {
+        let window = new_window();
+        show(&window);
+
+        focus_splitter(&window, 0);
+        press_key(&window, slint::platform::Key::RightArrow);
+        assert_eq!(drawn(&window), (236.0, 241.0));
+
+        click(&list_splitter(&window));
+        press_key(&window, slint::platform::Key::RightArrow);
+        assert_eq!(sizes_of(&window, "ArticleList")[0], 336.0);
+        assert_eq!(drawn(&window), (236.0, 241.0));
+    }
+
+    #[test]
+    fn a_window_resize_does_not_animate() {
+        let window = new_window();
+        show(&window);
+
+        resize(&window, 600);
+        assert_eq!(drawn(&window), (140.0, 145.0));
+
+        resize(&window, 1100);
+        assert_eq!(drawn(&window), (220.0, 225.0));
+    }
+
+    #[test]
+    fn a_sidebar_that_starts_hidden_is_not_animated() {
+        let window = new_window();
+        window.set_sidebar_visible(false);
+        assert_eq!(drawn(&window), (0.0, 0.0));
+
+        show(&window);
+        assert_eq!(drawn(&window), (0.0, 0.0));
+    }
+
+    #[test]
+    fn reduced_motion_hides_and_shows_the_sidebar_at_once() {
+        use i_slint_backend_testing::MotionPreference;
+        let window = new_window();
+        show(&window);
+        i_slint_backend_testing::set_motion_preference(MotionPreference::Reduced);
+
+        hide_sidebar(&window);
+        let hidden = drawn(&window);
+        click_menu_item(&window, "View", "Show Sidebar");
+        let shown_again = drawn(&window);
+
+        i_slint_backend_testing::set_motion_preference(MotionPreference::NoPreference);
+        assert_eq!(hidden, (0.0, 0.0));
+        assert_eq!(shown_again, (220.0, 225.0));
+    }
+
+    #[test]
+    fn a_toggle_in_mid_animation_turns_back_from_where_it_is() {
+        let window = new_window();
+        show(&window);
+        hide_sidebar(&window);
+        pass(90);
+        let (middle, _) = drawn(&window);
+
+        press_control_alt(&window, "s");
+        assert_eq!(drawn(&window).0, middle);
+        pass(40);
+        let (later, _) = drawn(&window);
+        assert!(later > middle && later < 220.0, "{middle} {later}");
+
+        settle();
+        assert_eq!(drawn(&window), (220.0, 225.0));
+        assert!(window.get_sidebar_visible());
+    }
+
+    #[test]
+    fn the_wanted_widths_do_not_change_during_the_animation() {
+        let window = new_window();
+        show(&window);
+
+        hide_sidebar(&window);
+        pass(90);
+        assert_eq!(wanted(&window), (220.0, 320.0));
+        settle();
+        click_menu_item(&window, "View", "Show Sidebar");
+        pass(90);
+        assert_eq!(wanted(&window), (220.0, 320.0));
+    }
+
+    #[test]
+    fn the_sidebar_rows_take_no_click_while_it_hides() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![source_row(4)])));
+        let selected = Rc::new(Cell::new(-1));
+        window.on_source_selected({
+            let selected = selected.clone();
+            move |id| selected.set(id)
+        });
+        show(&window);
+        hide_sidebar(&window);
+        pass(30);
+        let row = find_by_id(&window, "FeedList::main-area");
+
+        click(&row);
+
+        assert_eq!(selected.get(), -1);
+        assert_eq!(window.get_focused_panel(), 1);
     }
 
     #[test]
@@ -1807,6 +1987,7 @@ mod tests {
         assert_eq!(by_type(&window, "PaneHeader").len(), 2);
 
         hide_sidebar(&window);
+        settle();
 
         assert_eq!(by_type(&window, "PaneHeader").len(), 1);
     }

@@ -27,7 +27,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A restore or a window resize never changes a saved width.
   Reset Pane Widths saves nothing at once, and the next Quit or close saves.
 - Hiding the sidebar does not change the selection.
-  The sidebar takes no width while it is hidden, and its wanted width stays.
+  The sidebar takes no width once it is hidden, and its wanted width stays.
   A splitter move leaves that wanted width as it is.
   The list and the view share the room.
 - Hiding the sidebar sets the focused pane to the article list, only when the sidebar was the focused pane.
@@ -37,6 +37,20 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Showing the sidebar leaves the focused pane and the keyboard focus as they are.
 - The sidebar can hide.
   The View item, Control+Alt+S and the Sidebar button of the toolbar hide and show it.
+- Hiding and showing the sidebar animate.
+  The sidebar width goes to 0, or back to its shown width, in about 180 milliseconds with an ease-out curve.
+  The article list and the article view slide along with the edge of the sidebar.
+  The article list keeps its width, and the view takes the rest.
+  The sidebar clips its rows to its width, so nothing draws outside it.
+- The state of a hidden sidebar applies at once, at the start of the animation.
+  Its rows, its splitter and its header take no click, no Tab focus and no key.
+  The focus rules of Hiding the sidebar apply at once.
+- A toggle during the animation turns it back from the width it has.
+- Only the View item, Control+Alt+S and the Sidebar button animate.
+  A splitter drag, a splitter key move, a window resize and the start of the app do not.
+- When the system asks for reduced motion, the sidebar hides and shows at once.
+- The animation never changes the wanted widths or the saved widths.
+  The shown widths are the widths that the panes end with.
 - The default widths are 220 pixels for the sidebar and 320 pixels for the article list.
 - The app keeps a wanted width for the sidebar and for the article list.
 - At start, and when the window size changes, the shown widths are the wanted widths within the limits.
