@@ -75,3 +75,50 @@ impl FeedFetcher for HttpFetcher {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use super::*;
+
+    /// A fetcher that connects to local test servers directly, even with a proxy set.
+    fn local_fetcher() -> HttpFetcher {
+        let client = Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        HttpFetcher { client }
+    }
+
+    /// Answers one request with `status` on a free local port, and returns the URL.
+    fn serve_once(status: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/feed", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            // Read the whole request, so that the close doesn't reset the connection.
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let _ = write!(&stream, "HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n");
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_failed_status_names_the_status_and_the_url() {
+        let url = serve_once("404 Not Found");
+        let e = local_fetcher().fetch(&url, None, None).await.err().expect("an error");
+        let message = e.to_string();
+        assert!(message.contains("404 Not Found"), "{message}");
+        assert!(message.contains(&url), "{message}");
+    }
+
+    #[tokio::test]
+    async fn not_modified_is_not_an_error() {
+        let url = serve_once("304 Not Modified");
+        let result = local_fetcher().fetch(&url, Some("\"e\""), None).await.unwrap();
+        assert!(matches!(result, FetchResult::NotModified));
+    }
+}

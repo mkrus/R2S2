@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
-use reqwest::Client;
+use reqwest::{Client, Url};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -12,7 +12,7 @@ use crate::model::FeedlyCredentials;
 const AUTH_URL: &str = "https://cloud.feedly.com/v3/auth/auth";
 const TOKEN_URL: &str = "https://cloud.feedly.com/v3/auth/token";
 const PROFILE_URL: &str = "https://cloud.feedly.com/v3/profile";
-const CALLBACK_TIMEOUT_SECS: u64 = 120;
+const CALLBACK_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// Run the browser-based OAuth2 authorization code flow.
 ///
@@ -36,20 +36,12 @@ pub async fn oauth_connect(client_id: &str, client_secret: &str) -> Result<(Feed
     let port = listener.local_addr()?.port();
     let redirect_uri = format!("http://localhost:{port}/cb");
 
-    let auth_url = format!(
-        "{AUTH_URL}?response_type=code&client_id={}&redirect_uri={}&scope=https://cloud.feedly.com/subscriptions",
-        urlencoding::encode(client_id),
-        urlencoding::encode(&redirect_uri),
-    );
+    let auth_url = auth_url(client_id, &redirect_uri)?;
+    open::that(auth_url.as_str()).context("open browser for Feedly auth")?;
 
-    open::that(&auth_url).context("open browser for Feedly auth")?;
-
-    let code = tokio::time::timeout(
-        Duration::from_secs(CALLBACK_TIMEOUT_SECS),
-        accept_code(listener),
-    )
-    .await
-    .context("OAuth callback timed out after 2 minutes")??;
+    let code = tokio::time::timeout(CALLBACK_TIMEOUT, accept_code(listener))
+        .await
+        .context("OAuth callback timed out after 2 minutes")??;
 
     let token = exchange_code(&http, client_id, client_secret, &code, &redirect_uri).await?;
     let name = fetch_display_name(&http, &token.access_token).await?;
@@ -64,6 +56,19 @@ pub async fn oauth_connect(client_id: &str, client_secret: &str) -> Result<(Feed
     };
 
     Ok((creds, name))
+}
+
+/// The Feedly page where the user allows R2S2 to read their subscriptions.
+fn auth_url(client_id: &str, redirect_uri: &str) -> Result<Url> {
+    Ok(Url::parse_with_params(
+        AUTH_URL,
+        [
+            ("response_type", "code"),
+            ("client_id", client_id),
+            ("redirect_uri", redirect_uri),
+            ("scope", "https://cloud.feedly.com/subscriptions"),
+        ],
+    )?)
 }
 
 /// When a token that lives `expires_in` seconds from `now` expires.
@@ -182,6 +187,20 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+
+    #[test]
+    fn auth_url_encodes_every_parameter() {
+        let url = auth_url("id&x=1", "http://localhost:4000/cb").unwrap();
+        assert_eq!(url.as_str().split('?').next(), Some(AUTH_URL));
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        let expected = [
+            ("response_type", "code"),
+            ("client_id", "id&x=1"),
+            ("redirect_uri", "http://localhost:4000/cb"),
+            ("scope", "https://cloud.feedly.com/subscriptions"),
+        ];
+        assert_eq!(pairs, expected.map(|(k, v)| (k.to_string(), v.to_string())));
+    }
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()

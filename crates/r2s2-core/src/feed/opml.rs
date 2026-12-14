@@ -49,9 +49,7 @@ pub fn parse_opml(xml: &str) -> Vec<OpmlFolder> {
                 depth += 1;
             }
         } else if trimmed.starts_with("</outline>") {
-            if depth > 0 {
-                depth -= 1;
-            }
+            depth = depth.saturating_sub(1);
             if depth == 0
                 && let Some((name, urls)) = current_folder.take()
             {

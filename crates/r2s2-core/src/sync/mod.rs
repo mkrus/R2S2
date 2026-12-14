@@ -56,20 +56,18 @@ pub fn spawn_sync_loop<F: FeedFetcher + 'static>(
     let (tx_ui, rx_ui) = tmpsc::unbounded_channel::<UiUpdate>();
 
     std::thread::spawn(move || {
-        let store = match SqliteStore::open(&db_path) {
-            Ok(s) => s,
-            Err(e) => {
-                log::error!("sync: failed to open DB: {e}");
-                return;
-            }
+        let Ok(store) = SqliteStore::open(&db_path)
+            .inspect_err(|e| log::error!("sync: failed to open DB: {e}"))
+        else {
+            return;
         };
 
-        let rt = match tokio::runtime::Builder::new_current_thread()
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-        {
-            Ok(rt) => rt,
-            Err(e) => { log::error!("sync: failed to build tokio runtime: {e}"); return; }
+            .inspect_err(|e| log::error!("sync: failed to build tokio runtime: {e}"))
+        else {
+            return;
         };
 
         rt.block_on(run_sync(store, fetcher, rx_cmd, tx_ui));
@@ -157,13 +155,13 @@ async fn refresh_all<F: FeedFetcher + 'static>(
     fetcher: &Arc<F>,
     tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
-    let mut feeds = match store.get_feeds() {
-        Ok(f) => f.into_iter(),
-        Err(e) => {
-            log::error!("sync: get_feeds failed: {e}");
-            return;
-        }
+    let Ok(feeds) = store
+        .get_feeds()
+        .inspect_err(|e| log::error!("sync: get_feeds failed: {e}"))
+    else {
+        return;
     };
+    let mut feeds = feeds.into_iter();
     let mut fetches = JoinSet::new();
     loop {
         while fetches.len() < PARALLEL_FETCHES

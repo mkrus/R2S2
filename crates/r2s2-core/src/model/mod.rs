@@ -108,18 +108,13 @@ pub struct SourceState {
 }
 
 /// What is currently selected in the left pane.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Selection {
+    #[default]
     None,
     Source(i64),
     Folder { source_id: i64, folder_id: i64 },
     Feed(i64),
-}
-
-impl Default for Selection {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 /// Result returned by navigation logic (`next_unread`, `prev_unread`).

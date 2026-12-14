@@ -1,5 +1,5 @@
 use anyhow::Context;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::model::{Article, Feed, FeedlyCredentials, Folder, Source, SourceKind, UNFILED_FOLDER_ID};
 use crate::store::FeedMetaUpdate;
@@ -387,18 +387,16 @@ pub fn first_unread_article(
     conn: &Connection,
     feed_id: i64,
 ) -> anyhow::Result<Option<i64>> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id FROM articles
-             WHERE feed_id = ?1 AND is_read = 0
-             ORDER BY published_at DESC
-             LIMIT 1",
-        )
-        .context("prepare first_unread_article")?;
-    let mut rows = stmt
-        .query_map(params![feed_id], |r| r.get(0))
-        .context("query first_unread_article")?;
-    Ok(rows.next().transpose().context("read first_unread_article row")?)
+    conn.query_row(
+        "SELECT id FROM articles
+         WHERE feed_id = ?1 AND is_read = 0
+         ORDER BY published_at DESC
+         LIMIT 1",
+        params![feed_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .context("query first_unread_article")
 }
 
 pub fn unread_count_for_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<i32> {

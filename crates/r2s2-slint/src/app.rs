@@ -31,22 +31,27 @@ struct AppState {
 impl AppState {
     /// Reload sources + folders + feeds from DB and repopulate `feed_model`.
     fn reload_sidebar(&mut self) {
-        let sources = match self.store.get_sources() {
-            Ok(s) => s,
-            Err(e) => { log::error!("reload_sidebar: get_sources: {e}"); return; }
+        let Ok(sources) = self.store.get_sources()
+            .inspect_err(|e| log::error!("reload_sidebar: get_sources: {e}"))
+        else {
+            return;
         };
-        let folders = match self.store.get_folders() {
-            Ok(f) => f,
-            Err(e) => { log::error!("reload_sidebar: get_folders: {e}"); return; }
+        let Ok(folders) = self.store.get_folders()
+            .inspect_err(|e| log::error!("reload_sidebar: get_folders: {e}"))
+        else {
+            return;
         };
-        let feeds = match self.store.get_feeds() {
-            Ok(f) => f,
-            Err(e) => { log::error!("reload_sidebar: get_feeds: {e}"); return; }
+        let Ok(feeds) = self.store.get_feeds()
+            .inspect_err(|e| log::error!("reload_sidebar: get_feeds: {e}"))
+        else {
+            return;
         };
-        self.source_states = match build_source_states(sources, folders, feeds, &self.store) {
-            Ok(s) => s,
-            Err(e) => { log::error!("reload_sidebar: build_source_states: {e}"); return; }
+        let Ok(source_states) = build_source_states(sources, folders, feeds, &self.store)
+            .inspect_err(|e| log::error!("reload_sidebar: build_source_states: {e}"))
+        else {
+            return;
         };
+        self.source_states = source_states;
 
         let items = build_feed_items(&self.source_states, &self.store);
         self.feed_model.set_vec(items);
@@ -87,6 +92,12 @@ impl AppState {
     /// The sidebar row of a feed or folder, if the sidebar shows it.
     fn sidebar_row(&self, kind: SidebarKind, id: i32) -> Option<usize> {
         self.feed_model.iter().position(|item| item.kind == kind && item.id == id)
+    }
+
+    /// The sidebar row of the selected feed or folder.
+    fn selected_sidebar_row(&self, feed_id: i32, folder_id: i32) -> Option<usize> {
+        self.sidebar_row(SidebarKind::Feed, feed_id)
+            .or_else(|| self.sidebar_row(SidebarKind::Folder, folder_id))
     }
 
     fn selection_shows_feed(&self, feed_id: i64) -> bool {
@@ -253,6 +264,17 @@ impl WindowState {
     }
 }
 
+/// The row `delta` rows away from `current`, kept inside `0..len`.
+/// Without a current row, a step down goes to the first row, and a step up to the last.
+/// `len` must not be 0.
+fn step(current: Option<usize>, delta: i32, len: usize) -> usize {
+    match current {
+        None if delta > 0 => 0,
+        None => len - 1,
+        Some(i) => i.saturating_add_signed(delta as isize).min(len - 1),
+    }
+}
+
 /// Build the flat sidebar item list from source states (fills unread counts).
 /// When only one source exists, source headers are omitted (visual unchanged).
 fn build_feed_items(source_states: &[SourceState], store: &SqliteStore) -> Vec<FeedListItem> {
@@ -398,19 +420,15 @@ fn update_feed_unread_in_model(model: &VecModel<FeedListItem>, feed_id: i64, unr
 // ── DB path ───────────────────────────────────────────────────────────────────
 
 pub fn db_path() -> PathBuf {
+    let home = std::env::home_dir();
     let base = if cfg!(target_os = "macos") {
-        std::env::var("HOME")
-            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
-            .unwrap_or_else(|_| PathBuf::from("."))
+        home.map(|h| h.join("Library").join("Application Support"))
     } else {
-        std::env::var("XDG_DATA_HOME")
+        std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
-            .or_else(|_| {
-                std::env::var("HOME")
-                    .map(|h| PathBuf::from(h).join(".local").join("share"))
-            })
-            .unwrap_or_else(|_| PathBuf::from("."))
-    };
+            .or_else(|| home.map(|h| h.join(".local").join("share")))
+    }
+    .unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("R2S2");
     std::fs::create_dir_all(&dir).ok();
     dir.join("r2s2.db")
@@ -555,8 +573,7 @@ pub fn run() -> anyhow::Result<()> {
                 .iter()
                 .flat_map(|ss| &ss.folder_states)
                 .find(|fs| fs.folder.id == id as i64)
-                .map(|fs| fs.expanded)
-                .unwrap_or(true);
+                .is_none_or(|fs| fs.expanded);
             if let Err(e) = s.store.set_folder_expanded(id as i64, !now_expanded) {
                 log::warn!("set_folder_expanded: {e}");
             }
@@ -598,8 +615,7 @@ pub fn run() -> anyhow::Result<()> {
                 .source_states
                 .iter()
                 .find(|ss| ss.source.id == id as i64)
-                .map(|ss| ss.source.expanded)
-                .unwrap_or(true);
+                .is_none_or(|ss| ss.source.expanded);
             if let Err(e) = s.store.set_source_expanded(id as i64, !now_expanded) {
                 log::warn!("set_source_expanded: {e}");
             }
@@ -764,13 +780,7 @@ pub fn run() -> anyhow::Result<()> {
             let Some(win) = window_weak.upgrade() else { return };
             let current_id = win.get_selected_article_id();
             let current_idx = s.current_articles.iter().position(|a| a.id == current_id as i64);
-            let next_idx = match current_idx {
-                None => if delta > 0 { 0 } else { s.current_articles.len() - 1 },
-                Some(i) => {
-                    let next = i as i64 + delta as i64;
-                    next.clamp(0, s.current_articles.len() as i64 - 1) as usize
-                }
-            };
+            let next_idx = step(current_idx, delta, s.current_articles.len());
             let next_id = s.current_articles[next_idx].id;
             // Release the borrow before firing the shared on_article_selected logic.
             drop(s);
@@ -787,30 +797,21 @@ pub fn run() -> anyhow::Result<()> {
             let count = s.feed_model.row_count();
             if count == 0 { return; }
 
-            // Find current selection in the feed model.
-            let sel_feed = win.get_selected_feed_id();
-            let sel_folder = win.get_selected_folder_id();
-            let current_idx = (0..count).find(|&i| {
-                s.feed_model.row_data(i).is_some_and(|item| {
-                    (item.kind == SidebarKind::Feed && item.id == sel_feed)
-                        || (item.kind == SidebarKind::Folder && item.id == sel_folder)
-                })
-            });
-
-            let mut next_idx = match current_idx {
-                None => if delta > 0 { 0 } else { count - 1 },
-                Some(i) => {
-                    let next = i as i64 + delta as i64;
-                    next.clamp(0, count as i64 - 1) as usize
-                }
-            };
+            let current_idx = s.selected_sidebar_row(
+                win.get_selected_feed_id(),
+                win.get_selected_folder_id(),
+            );
+            let mut next_idx = step(current_idx, delta, count);
 
             // Skip SidebarKind::Source rows.
             while let Some(item) = s.feed_model.row_data(next_idx) {
                 if item.kind != SidebarKind::Source { break; }
-                let candidate = next_idx as i64 + delta as i64;
-                if candidate < 0 || candidate >= count as i64 { break; }
-                next_idx = candidate as usize;
+                let Some(candidate) =
+                    next_idx.checked_add_signed(delta as isize).filter(|&c| c < count)
+                else {
+                    break;
+                };
+                next_idx = candidate;
             }
 
             if let Some(item) = s.feed_model.row_data(next_idx) {
@@ -888,21 +889,17 @@ pub fn run() -> anyhow::Result<()> {
                 let s = state.borrow();
                 let count = s.feed_model.row_count();
                 if count == 0 { return; }
-                let sel_feed = win.get_selected_feed_id();
-                let sel_folder = win.get_selected_folder_id();
-                let current_sidebar_idx = (0..count).find(|&i| {
-                    s.feed_model.row_data(i).map(|item| {
-                        (item.kind == SidebarKind::Feed && item.id == sel_feed)
-                            || (item.kind == SidebarKind::Folder && item.id == sel_folder)
-                    }).unwrap_or(false)
-                });
+                let current_sidebar_idx = s.selected_sidebar_row(
+                    win.get_selected_feed_id(),
+                    win.get_selected_folder_id(),
+                );
                 let start = current_sidebar_idx.map(|i| i + 1).unwrap_or(0);
                 (0..count)
                     .map(|offset| (start + offset) % count)
                     .find(|&i| {
-                        s.feed_model.row_data(i)
-                            .map(|item| item.unread_count > 0 && item.kind != SidebarKind::Source)
-                            .unwrap_or(false)
+                        s.feed_model.row_data(i).is_some_and(|item| {
+                            item.unread_count > 0 && item.kind != SidebarKind::Source
+                        })
                     })
                     .and_then(|i| s.feed_model.row_data(i).map(|item| (item.kind, item.id)))
             };
@@ -1173,6 +1170,16 @@ mod tests {
 
         normal.save(&store).unwrap();
         assert!(!WindowState::load(&store).unwrap().maximized);
+    }
+
+    #[test]
+    fn step_stays_inside_the_rows() {
+        assert_eq!(step(None, 1, 5), 0);
+        assert_eq!(step(None, -1, 5), 4);
+        assert_eq!(step(Some(2), 1, 5), 3);
+        assert_eq!(step(Some(2), -1, 5), 1);
+        assert_eq!(step(Some(0), -1, 5), 0);
+        assert_eq!(step(Some(4), 1, 5), 4);
     }
 
     #[test]
