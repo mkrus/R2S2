@@ -1,8 +1,9 @@
-import { ActionState, FeedListItem, ArticleItem, PaneWidths } from "types.slint";
+import { ActionState, FeedListItem, ArticleItem, PaneWidths, ToolbarTips } from "types.slint";
 import { FeedList } from "feed_list.slint";
 import { ArticleList } from "article_list.slint";
 import { ArticleView } from "article_view.slint";
 import { Splitter, SplitterSize } from "splitter.slint";
+import { Toolbar } from "toolbar.slint";
 export { AddFeedDialog } from "add_feed_dialog.slint";
 export { RenameFolderDialog } from "rename_folder_dialog.slint";
 export { ConfirmRemoveDialog } from "confirm_remove_dialog.slint";
@@ -109,11 +110,11 @@ export component AppWindow inherits Window {
     in property <string> article-published-at: "";
     in property <bool> article-has-content: false;
 
-    callback open-in-browser();
     callback open-link(string);
 
     // ── Menu actions ──────────────────────────────────────────────────────────
     callback add-feed-menu();
+    callback open-in-browser();
     callback import-opml();
     callback quit();
     callback refresh-all();
@@ -131,6 +132,7 @@ export component AppWindow inherits Window {
     in property <ActionState> remove-source-action;
     in property <ActionState> refresh-all-action;
     in property <ActionState> refresh-feed-action;
+    in property <ToolbarTips> toolbar-tips;
 
     // ── Navigation ───────────────────────────────────────────────────────────
     // delta: -1 = previous, +1 = next
@@ -344,112 +346,156 @@ export component AppWindow inherits Window {
             }
         }
 
-        // ── Layout ────────────────────────────────────────────────────────────
-        // The splitters come after the pane scope, so Tab reaches the panes first.
-        pane-scope := FocusScope {
+        // The toolbar comes first, so Tab reaches its buttons first.
+        toolbar := Toolbar {
             x: 0px;
             y: 0px;
-            width: root.list-splitter-x;
-
-            feed-list := FeedList {
-                x: 0px;
-                width: root.shown-pane-widths.sidebar;
-                visible: root.sidebar-visible;
-                items: feed-items;
-                selected-feed-id: selected-feed-id;
-                selected-folder-id: selected-folder-id;
-                selected-folder-source-id: selected-folder-source-id;
-                selected-source-id: selected-source-id;
-                has-focus: root.focused-panel == 0;
-                feed-selected(id) => {
-                    root.feed-selected(id);
-                }
-                folder-selected(source, id) => {
-                    root.folder-selected(source, id);
-                }
-                source-selected(id) => {
-                    root.source-selected(id);
-                }
-                folder-toggled(id) => {
-                    root.folder-toggled(id);
-                }
-                source-toggled(id) => {
-                    root.source-toggled(id);
-                }
-                remove-source(id) => {
-                    root.remove-source(id);
-                }
-                rename-folder(id, name) => {
-                    root.rename-folder(id, name);
-                }
-                remove-feed(id) => {
-                    root.remove-feed(id);
-                }
+            width: root.width;
+            sidebar-visible: root.sidebar-visible;
+            refresh-all-action: root.refresh-all-action;
+            refresh-feed-action: root.refresh-feed-action;
+            next-unread-action: root.next-unread-action;
+            mark-all-read-action: root.mark-all-read-action;
+            open-in-browser-action: root.open-in-browser-action;
+            tips: root.toolbar-tips;
+            toggle-sidebar => {
+                root.toggle-sidebar();
             }
-
-            article-list := ArticleList {
-                x: root.list-x;
-                width: root.shown-pane-widths.list;
-                items: article-items;
-                selected-article-id: selected-article-id;
-                has-focus: root.focused-panel == 1;
-                article-selected(id) => {
-                    root.article-selected(id);
-                }
+            add-feed => {
+                root.add-feed-menu();
             }
-        }
-
-        sidebar-splitter := Splitter {
-            x: root.sidebar-splitter-x;
-            y: 0px;
-            visible: root.sidebar-visible;
-            label: "Resize sidebar";
-            value: root.shown-pane-widths.sidebar;
-            minimum: root.lowest-widths.sidebar;
-            maximum: root.highest-widths.sidebar;
-            moved(delta) => {
-                root.move-splitter(0, delta);
+            refresh-all => {
+                root.refresh-all();
             }
-        }
-
-        // A closing menu gives the focus back to the item that had it.
-        // If that is the hidden first splitter, the focus falls to the next item, which is this one.
-        FocusScope {
-            focus-on-tab-navigation: false;
-            focus-on-click: false;
-            focus-gained => {
-                if (!root.sidebar-visible) {
-                    pane-scope.focus();
-                }
+            refresh-feed => {
+                root.refresh-feed();
             }
-        }
-
-        list-splitter := Splitter {
-            x: root.list-splitter-x;
-            y: 0px;
-            label: "Resize article list";
-            value: root.shown-pane-widths.list;
-            minimum: root.lowest-list-widths.list;
-            maximum: root.highest-list-widths.list;
-            moved(delta) => {
-                root.move-splitter(1, delta);
+            next-unread => {
+                root.next-unread();
             }
-        }
-
-        ArticleView {
-            x: root.view-x;
-            y: 0px;
-            width: root.width - self.x;
-            title: article-title;
-            body: article-body;
-            published-at: article-published-at;
-            has-article: article-has-content;
-            article-id: selected-article-id;
-            open-in-browser() => {
+            mark-all-read => {
+                root.mark-all-read();
+            }
+            open-in-browser => {
                 root.open-in-browser();
             }
-            open-link(url) => {
-                root.open-link(url);
+            focus-released => {
+                scope.focus();
+            }
+        }
+
+        // ── Layout ────────────────────────────────────────────────────────────
+        // The panes sit under the toolbar.
+        // The splitters come after the pane scope, so Tab reaches the panes first.
+        panes := Rectangle {
+            y: toolbar.height;
+            height: parent.height - toolbar.height;
+
+            pane-scope := FocusScope {
+                x: 0px;
+                y: 0px;
+                width: root.list-splitter-x;
+
+                feed-list := FeedList {
+                    x: 0px;
+                    height: parent.height;
+                    width: root.shown-pane-widths.sidebar;
+                    visible: root.sidebar-visible;
+                    items: feed-items;
+                    selected-feed-id: selected-feed-id;
+                    selected-folder-id: selected-folder-id;
+                    selected-folder-source-id: selected-folder-source-id;
+                    selected-source-id: selected-source-id;
+                    has-focus: root.focused-panel == 0;
+                    feed-selected(id) => {
+                        root.feed-selected(id);
+                    }
+                    folder-selected(source, id) => {
+                        root.folder-selected(source, id);
+                    }
+                    source-selected(id) => {
+                        root.source-selected(id);
+                    }
+                    folder-toggled(id) => {
+                        root.folder-toggled(id);
+                    }
+                    source-toggled(id) => {
+                        root.source-toggled(id);
+                    }
+                    remove-source(id) => {
+                        root.remove-source(id);
+                    }
+                    rename-folder(id, name) => {
+                        root.rename-folder(id, name);
+                    }
+                    remove-feed(id) => {
+                        root.remove-feed(id);
+                    }
+                }
+
+                article-list := ArticleList {
+                    x: root.list-x;
+                    height: parent.height;
+                    width: root.shown-pane-widths.list;
+                    items: article-items;
+                    selected-article-id: selected-article-id;
+                    has-focus: root.focused-panel == 1;
+                    article-selected(id) => {
+                        root.article-selected(id);
+                    }
+                }
+            }
+
+            sidebar-splitter := Splitter {
+                x: root.sidebar-splitter-x;
+                y: 0px;
+                visible: root.sidebar-visible;
+                label: "Resize sidebar";
+                value: root.shown-pane-widths.sidebar;
+                minimum: root.lowest-widths.sidebar;
+                maximum: root.highest-widths.sidebar;
+                moved(delta) => {
+                    root.move-splitter(0, delta);
+                }
+            }
+
+            // A closing menu gives the focus back to the item that had it.
+            // If that is the hidden first splitter, the focus falls to the next item, which is this one.
+            FocusScope {
+                focus-on-tab-navigation: false;
+                focus-on-click: false;
+                focus-gained => {
+                    if (!root.sidebar-visible) {
+                        pane-scope.focus();
+                    }
+                }
+            }
+
+            list-splitter := Splitter {
+                x: root.list-splitter-x;
+                y: 0px;
+                label: "Resize article list";
+                value: root.shown-pane-widths.list;
+                minimum: root.lowest-list-widths.list;
+                maximum: root.highest-list-widths.list;
+                moved(delta) => {
+                    root.move-splitter(1, delta);
+                }
+            }
+
+            ArticleView {
+                x: root.view-x;
+                y: 0px;
+                height: parent.height;
+                width: root.width - self.x;
+                title: article-title;
+                body: article-body;
+                published-at: article-published-at;
+                has-article: article-has-content;
+                article-id: selected-article-id;
+                open-link(url) => {
+                    root.open-link(url);
+                }
             }
         }
     }

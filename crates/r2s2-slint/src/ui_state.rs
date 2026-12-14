@@ -1,20 +1,65 @@
-use crate::actions::{self, Actions};
+use crate::actions::{self, ActionState, Actions};
 use crate::app::AppState;
-use crate::{ActionState as WindowActionState, AppWindow};
+use crate::{ActionState as WindowActionState, AppWindow, TipText, ToolbarTips};
+
+/// The text of a toolbar tooltip.
+/// The reason is empty while the action can run.
+#[derive(Debug, PartialEq)]
+pub struct Tip {
+    pub name: String,
+    pub reason: String,
+}
+
+pub fn tooltip(name: &str, state: &ActionState) -> Tip {
+    let reason = if state.enabled { "" } else { state.reason };
+    Tip { name: name.to_string(), reason: reason.to_string() }
+}
+
+/// The tooltips of the toolbar buttons whose action can be disabled.
+#[derive(Debug, PartialEq)]
+pub struct Tooltips {
+    pub refresh_all: Tip,
+    pub refresh_feed: Tip,
+    pub next_unread: Tip,
+    pub mark_all_read: Tip,
+    pub open_in_browser: Tip,
+}
+
+fn tooltips(a: &Actions) -> Tooltips {
+    Tooltips {
+        refresh_all: tooltip("Refresh All", &a.refresh_all),
+        refresh_feed: tooltip("Refresh Feed", &a.refresh_feed),
+        next_unread: tooltip("Next Unread", &a.next_unread),
+        mark_all_read: tooltip("Mark All Read", &a.mark_all_read),
+        open_in_browser: tooltip("Open in Browser", &a.open_in_browser),
+    }
+}
 
 /// What the window shows of the app state, apart from the models.
 #[derive(Debug, PartialEq)]
 pub struct UiState {
     pub sync_running: bool,
     pub actions: Actions,
+    pub tooltips: Tooltips,
+}
+
+impl UiState {
+    pub fn new(sync_running: bool, actions: Actions) -> Self {
+        let tooltips = tooltips(&actions);
+        Self { sync_running, actions, tooltips }
+    }
 }
 
 pub fn ui_state(state: &AppState) -> UiState {
-    UiState { sync_running: state.sync_running, actions: actions::actions(&state.action_inputs()) }
+    UiState::new(state.sync_running, actions::actions(&state.action_inputs()))
 }
 
 fn window_action(state: actions::ActionState) -> WindowActionState {
     WindowActionState { enabled: state.enabled, reason: state.reason.into() }
+}
+
+fn tip_text(tip: &Tip) -> TipText {
+    TipText { name: tip.name.as_str().into(), reason: tip.reason.as_str().into() }
 }
 
 /// Copy a `UiState` to the window properties.
@@ -29,6 +74,14 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_remove_source_action(window_action(a.remove_source));
     window.set_refresh_all_action(window_action(a.refresh_all));
     window.set_refresh_feed_action(window_action(a.refresh_feed));
+    let t = &ui.tooltips;
+    window.set_toolbar_tips(ToolbarTips {
+        refresh_all: tip_text(&t.refresh_all),
+        refresh_feed: tip_text(&t.refresh_feed),
+        next_unread: tip_text(&t.next_unread),
+        mark_all_read: tip_text(&t.mark_all_read),
+        open_in_browser: tip_text(&t.open_in_browser),
+    });
 }
 
 /// Copy the app state to the window.
@@ -45,8 +98,12 @@ mod tests {
     use crate::actions::ActionInputs;
     use crate::ui_test;
 
+    fn tip(name: &str, reason: &str) -> Tip {
+        Tip { name: name.into(), reason: reason.into() }
+    }
+
     fn ui(inputs: ActionInputs) -> UiState {
-        UiState { sync_running: inputs.sync_running, actions: actions::actions(&inputs) }
+        UiState::new(inputs.sync_running, actions::actions(&inputs))
     }
 
     #[test]
@@ -96,5 +153,67 @@ mod tests {
         assert_eq!(shown(window.get_remove_source_action()), (false, String::new()));
         assert_eq!(shown(window.get_refresh_all_action()), (false, "A sync is running.".into()));
         assert_eq!(shown(window.get_refresh_feed_action()), (false, "A sync is running.".into()));
+    }
+
+    #[test]
+    fn a_tooltip_is_the_name_while_the_action_can_run() {
+        let on = ActionState { enabled: true, reason: "" };
+        assert_eq!(tooltip("Refresh All", &on), tip("Refresh All", ""));
+    }
+
+    #[test]
+    fn a_tooltip_adds_the_reason_while_the_action_cannot_run() {
+        let off = ActionState { enabled: false, reason: "A sync is running." };
+        assert_eq!(tooltip("Refresh All", &off), tip("Refresh All", "A sync is running."));
+    }
+
+    #[test]
+    fn a_tooltip_with_no_reason_has_an_empty_reason() {
+        let off = ActionState { enabled: false, reason: "" };
+        assert_eq!(tooltip("Rename Folder", &off), tip("Rename Folder", ""));
+    }
+
+    #[test]
+    fn the_ui_state_holds_one_tooltip_for_each_toolbar_action() {
+        let inputs = ActionInputs {
+            selection: Selection::None,
+            sync_running: true,
+            any_unread: false,
+            selected_article: Some(3),
+            article_has_link: false,
+        };
+
+        assert_eq!(
+            ui(inputs).tooltips,
+            Tooltips {
+                refresh_all: tip("Refresh All", "A sync is running."),
+                refresh_feed: tip("Refresh Feed", "A sync is running."),
+                next_unread: tip("Next Unread", "No unread articles."),
+                mark_all_read: tip("Mark All Read", "Select a feed, folder or source first."),
+                open_in_browser: tip("Open in Browser", "This article has no link."),
+            }
+        );
+    }
+
+    #[test]
+    fn apply_copies_the_tooltips_to_the_window() {
+        let window = ui_test::new_window();
+        let inputs = ActionInputs {
+            selection: Selection::Feed(1),
+            sync_running: false,
+            any_unread: true,
+            selected_article: Some(3),
+            article_has_link: true,
+        };
+
+        apply(&window, &ui(inputs));
+
+        let tips = window.get_toolbar_tips();
+        let shown = |t: TipText| (t.name.to_string(), t.reason.to_string());
+        assert_eq!(shown(tips.refresh_all), ("Refresh All".into(), String::new()));
+        assert_eq!(shown(tips.refresh_feed), ("Refresh Feed".into(), String::new()));
+        assert_eq!(shown(tips.next_unread), ("Next Unread".into(), String::new()));
+        assert_eq!(shown(tips.mark_all_read), ("Mark All Read".into(), String::new()));
+        assert_eq!(shown(tips.open_in_browser), ("Open in Browser".into(), String::new()));
     }
 }

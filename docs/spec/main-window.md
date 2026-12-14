@@ -31,11 +31,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A splitter move leaves that wanted width as it is.
   The list and the view share the room.
 - Hiding the sidebar sets the focused pane to the article list, whatever holds the keyboard focus.
-  That covers the menu item and Control+Alt+S.
+  That covers the menu item, Control+Alt+S and the toolbar button.
   If the keyboard focus is in the sidebar or in the first splitter, it moves to the article list.
   Showing the sidebar leaves the focused pane and the keyboard focus as they are.
 - The sidebar can hide.
-  The View item and Control+Alt+S hide and show it.
+  The View item, Control+Alt+S and the Sidebar button of the toolbar hide and show it.
 - The default widths are 220 pixels for the sidebar and 320 pixels for the article list.
 - The app keeps a wanted width for the sidebar and for the article list.
 - At start, and when the window size changes, the shown widths are the wanted widths within the limits.
@@ -62,7 +62,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Its minimum and maximum are the bounds of a move, for the current window size.
   Its value is the shown width in pixels.
   The increment and decrement actions move it by 16 pixels.
-- The window has no header over any pane, and no toolbar.
+- The window has a toolbar over the panes, and no header over any pane.
+  The panes fill the height under the toolbar.
 
 ### Menu bar
 
@@ -85,8 +86,62 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML… and Rename Folder….
   Remove Feed and Remove Source have none, because a confirmation asks for no input.
 
+### Toolbar
+
+- The window has a toolbar over the panes.
+- The toolbar has seven icon-only buttons, in this order.
+  They are Sidebar, Add Feed, Refresh All, Refresh Feed, Next Unread, Mark All Read and Open in Browser.
+  Import OPML, Quit, Rename Folder, Remove Feed and Remove Source are in the menus only.
+  The context menu keeps the removal and rename items.
+- Open in Browser is in the toolbar and in the Article menu only.
+- The Sidebar button is a normal button that toggles the sidebar.
+  Its accessible name is always "Sidebar", with a checked state.
+  Its icon, and a mark under it, show the state without a fill color, as the design page draws it.
+  The icon is `panel-left-close` while the sidebar shows, and `panel-left-open` while it hides.
+  The mark is a 3 pixel bar in the text color, and it shows only while the sidebar shows.
+  Its tooltip is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
+- Each toolbar button has an accessible label with its name.
+  An enabled button has a tooltip with its name.
+- A disabled toolbar button has a tooltip with two lines.
+  The first line is the name in bold, and the second line is the reason.
+  Its accessible description is the reason, only while the button is disabled.
+- The reason texts are these.
+  Refresh All and Refresh Feed, while a sync runs: "A sync is running."
+  Refresh Feed, with no feed selected: "Select a feed first."
+  When two reasons hold, the sync reason shows before the selection reason.
+  Mark All Read, with nothing selected: "Select a feed, folder or source first."
+  Open in Browser, with no article selected: "Select an article first."
+  Open in Browser, when the article has no link: "This article has no link."
+  When both hold, "Select an article first." shows first.
+  Next Unread, with no unread article: "No unread articles."
+- A disabled button takes no keyboard focus, and a tooltip shows on hover only.
+  A keyboard user sees the disabled state in the menus.
+- The toolbar sits inside the key scope.
+  N, L, J, K and the arrow keys work while a toolbar button has focus.
+  N and L also work while a splitter has focus.
+- Tab moves through the enabled toolbar buttons from left to right.
+  Then it moves to the key scope that holds the panes, then to the first splitter, then to the second splitter.
+  With the sidebar hidden, only the second splitter is in the order.
+  Shift+Tab goes back.
+- A focused toolbar button that becomes disabled gives the keyboard focus back to the key scope.
+  An example is Refresh All when a sync starts.
+  The pane that last had focus then keeps working.
+- Enter and Space activate the focused button.
+- The icons come from the Lucide set, which has an open license.
+  The app copies of the icons and the license file of the set are in `crates/r2s2-slint/ui/icons/lucide/`.
+  The build embeds the icons in the binary.
+
 ### Actions
 
+- The menus and the toolbar offer only these actions.
+  Add Feed, Import OPML, Quit, Open in Browser, Next Unread, Mark All Read, Remove Feed, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle and Reset Pane Widths.
+  Star, mark as unread and search are not part of this area.
+- Each action that already has a keyboard key or a context menu entry keeps it.
+  The menu and the toolbar call the same code as the key and the context menu.
+- An action that cannot run shows as disabled, in the menu and in the toolbar.
+  The Behavior > Menu bar line "A menu item is disabled while its action cannot run" covers the menus only.
+  No menu item and no status line shows the reason, because only a toolbar button has a tooltip.
+  The toolbar button of a disabled action has a tooltip with the reason, as the Toolbar section says.
 - No menu and no toolbar offers Connect Feedly.
   The Feedly code stays.
   A Feedly source that already exists still shows in the sidebar, and Remove Source works on it.
@@ -186,7 +241,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Article view
 
 - With no article selected, the view shows "Select an article".
-- With an article selected, the view shows the title, the date, an Open in Browser button and the body.
+- With an article selected, the view shows the title, the date and the body.
 - The body text can be selected.
   A click on a link in the body opens it in the browser.
 - Selecting another article scrolls the view to the top.
@@ -202,7 +257,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Left Arrow moves the focus to the sidebar, and Right Arrow to the article list, while no splitter has focus.
   On a focused splitter they move the splitter.
 - Left Arrow does nothing while the sidebar is hidden.
-- Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the focused pane.
+- Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the pane that last had focus.
+- The app tracks the focused pane in its own property, not only in the keyboard focus.
+  While a toolbar button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus.
+  While a toolbar button has focus, Left Arrow and Right Arrow move the pane focus.
+  On a focused splitter they move the splitter.
 
 ### Refresh
 
@@ -229,75 +288,17 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-### Actions
-
-- **Not built**: The menus and the toolbar offer only these actions.
-  Add Feed, Import OPML, Quit, Open in Browser, Next Unread, Mark All Read, Remove Feed, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle and Reset Pane Widths.
-  Star, mark as unread and search are not part of this area.
-- **Not built**: Each action that already has a keyboard key or a context menu entry keeps it.
-  The menu and the toolbar call the same code as the key and the context menu.
-
 ### Menus
 
 - **Not built**: The Article menu shows N on Next Unread and L on Mark All Read.
   Each menu item has the same key as its key binding.
   Neither key fires while a text field has focus.
-- **Not built**: An action that cannot run shows as disabled, in the menu and in the toolbar.
-  The Behavior > Menu bar line "A menu item is disabled while its action cannot run" covers the menus only.
-  No menu item and no status line shows the reason, because only a toolbar button has a tooltip.
-  The toolbar button of a disabled action has a tooltip with the reason, as the Toolbar section says.
 
 ### Sync status
 
 - **Not built**: While the sync state is running, the right end of the toolbar shows a busy indicator.
   It is a spinner with the accessible label "Sync running", and the text "Syncing…".
   Both go when the sync state is no longer running.
-
-### Toolbar
-
-- **Not built**: The window has a toolbar over the panes.
-  The Behavior > Layout line "The window has no header over any pane, and no toolbar" changes.
-- **Not built**: The toolbar has seven icon-only buttons, in this order.
-  They are Sidebar, Add Feed, Refresh All, Refresh Feed, Next Unread, Mark All Read and Open in Browser.
-  Import OPML, Quit, Rename Folder, Remove Feed and Remove Source are in the menus only.
-  The context menu keeps the removal and rename items.
-- **Not built**: Open in Browser is in the toolbar and in the Article menu only.
-  The Behavior > Article view line "the view shows the title, the date, an Open in Browser button and the body" changes.
-- **Not built**: The Sidebar button is a normal button that toggles the sidebar.
-  Its accessible name is always "Sidebar", with a checked state.
-  Its icon, and a mark under it, show the state without a fill color, as the design page draws it.
-  The Behavior > Layout line "The View item and Control+Alt+S hide and show it" gains the button.
-  Its tooltip is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
-- **Not built**: Each toolbar button has an accessible label with its name.
-  An enabled button has a tooltip with its name.
-- **Not built**: A disabled toolbar button has a tooltip with two lines.
-  The first line is the name, and the second line is the reason.
-  Its accessible description is the reason, only while the button is disabled.
-- **Not built**: The reason texts are these.
-  Refresh All and Refresh Feed, while a sync runs: "A sync is running."
-  Refresh Feed, with no feed selected: "Select a feed first."
-  When two reasons hold, the sync reason shows before the selection reason.
-  Mark All Read, with nothing selected: "Select a feed, folder or source first."
-  Open in Browser, with no article selected: "Select an article first."
-  Open in Browser, when the article has no link: "This article has no link."
-  When both hold, "Select an article first." shows first.
-  Next Unread, with no unread article: "No unread articles."
-- **Not built**: A disabled button takes no keyboard focus, and a tooltip shows on hover only.
-  A keyboard user sees the disabled state in the menus.
-- **Not built**: The toolbar sits inside the key scope.
-  N, L, J, K and the arrow keys work while a toolbar button has focus.
-  N and L also work while a splitter has focus.
-- **Not built**: Tab moves through the enabled toolbar buttons from left to right.
-  Then it moves to the key scope that holds the panes, then to the first splitter, then to the second splitter.
-  With the sidebar hidden, only the second splitter is in the order.
-  Shift+Tab goes back.
-- **Not built**: A focused toolbar button that becomes disabled gives the keyboard focus back to the key scope.
-  An example is Refresh All when a sync starts.
-  The pane that last had focus then keeps working.
-- **Not built**: Enter and Space activate the focused button.
-- **Not built**: The icons come from the Lucide set, which has an open license.
-  The license file of the set is in the repo.
-  The icons for each button are in `docs/design/main-window-cleanup/icons/lucide/`.
 
 ### Layout
 
@@ -308,7 +309,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The count is the unread articles in the list shown.
   It is the same number as the count of the selected row in the sidebar.
   The article view has no header.
-  This changes the Behavior > Layout line that the Toolbar section names.
+  This changes the Behavior > Layout line "The window has a toolbar over the panes, and no header over any pane".
 - **Not built**: An article row shows an unread dot before a bold title, for an unread article.
   Its second line shows the feed name and the date.
   When the list is narrower than 240 pixels, the line shows the date only.
@@ -317,11 +318,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: Sidebar rows and article rows are compact.
   An unread count keeps its width, and only the title is cut.
   The Behavior > Sidebar line "Each row shows a title and, when it is above zero, an unread count" keeps its meaning.
-- **Not built**: The app tracks the focused pane in its own property, not only in the keyboard focus.
-  While a toolbar button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus.
-  While a toolbar button has focus, Left Arrow and Right Arrow move the pane focus, as today.
-  On a focused splitter they move the splitter.
-  The Behavior > Keyboard line "Up Arrow and K step ... in the focused pane" changes.
 - **Not built**: With nothing selected, the list shows "Select a feed, folder or source to see its articles."
   With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."
   With no feeds, the list shows "No articles yet."

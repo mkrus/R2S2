@@ -1,4 +1,4 @@
-import { Button, Palette, ScrollView } from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 
 export component ArticleView {
     in property <string> title: "";
@@ -7,7 +7,6 @@ export component ArticleView {
     in property <bool> has-article: false;
     in property <int> article-id: -1;
 
-    callback open-in-browser();
     callback open-link(string);
 
     // A new article starts at the top.
@@ -57,18 +56,6 @@ export component ArticleView {
                         text: root.published-at;
                         font-size: 11px;
                         color: Palette.foreground.with-alpha(40%);
-                    }
-
-                    HorizontalLayout {
-                        alignment: start;
-
-                        Button {
-                            text: "Open in Browser";
-                            primary: true;
-                            clicked => {
-                                root.open-in-browser();
-                            }
-                        }
                     }
 
                     // Divider

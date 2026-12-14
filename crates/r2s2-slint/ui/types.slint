@@ -36,3 +36,18 @@ export struct PaneWidths {
     sidebar: length,
     list: length,
 }
+
+// The name, and the reason while the action cannot run.
+export struct TipText {
+    name: string,
+    reason: string,
+}
+
+// The tooltips of the toolbar buttons whose action can be disabled.
+export struct ToolbarTips {
+    refresh-all: TipText,
+    refresh-feed: TipText,
+    next-unread: TipText,
+    mark-all-read: TipText,
+    open-in-browser: TipText,
+}

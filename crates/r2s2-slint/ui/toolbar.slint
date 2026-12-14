@@ -1,0 +1,238 @@
+import { Button, Palette } from "std-widgets.slint";
+import { ActionState, TipText, ToolbarTips } from "types.slint";
+
+component ToolSep inherits Rectangle {
+    width: 13px;
+
+    Rectangle {
+        width: 1px;
+        height: 22px;
+        background: Palette.border;
+    }
+}
+
+// An icon-only button with a tooltip.
+// The tooltip shows on hover, also while the button is disabled.
+component ToolButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <string> description;
+    // The tooltip: the name in bold, and the reason below it.
+    in property <TipText> tip: { name: root.name };
+    in property <bool> enabled: true;
+    in property <bool> checkable: false;
+    in property <bool> checked: false;
+    callback clicked();
+    // A focused button that becomes disabled asks for its focus to go elsewhere.
+    callback focus-released();
+
+    @testable out property <bool> focused: button.has-focus;
+    @testable out property <string> tooltip-name: root.tip.name;
+    @testable out property <string> tooltip-reason: root.tip.reason;
+
+    preferred-width: button.preferred-width;
+    min-width: button.min-width;
+
+    changed enabled => {
+        if (!root.enabled && button.has-focus) {
+            root.focus-released();
+        }
+    }
+
+    button := Button {
+        width: parent.width;
+        height: parent.height;
+        icon: root.icon;
+        colorize-icon: true;
+        enabled: root.enabled;
+        accessible-label: root.name;
+        accessible-description: root.enabled ? "" : root.description;
+        accessible-checkable: root.checkable;
+        accessible-checked: root.checked;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    @children
+
+    // The last child, so that it sees the pointer before the button.
+    // The content is Text items, so that a test can read the tip that shows.
+    Tooltip {
+        VerticalLayout {
+            padding-left: 9px;
+            padding-right: 9px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+
+            Text {
+                text: root.tip.name;
+                font-weight: 700;
+                color: Palette.foreground;
+            }
+
+            if root.tip.reason != "" : Text {
+                text: root.tip.reason;
+                color: Palette.foreground;
+            }
+        }
+    }
+}
+
+export component Toolbar inherits Rectangle {
+    in property <bool> sidebar-visible;
+    in property <ActionState> refresh-all-action;
+    in property <ActionState> refresh-feed-action;
+    in property <ActionState> next-unread-action;
+    in property <ActionState> mark-all-read-action;
+    in property <ActionState> open-in-browser-action;
+    in property <ToolbarTips> tips;
+
+    callback toggle-sidebar();
+    callback add-feed();
+    callback refresh-all();
+    callback refresh-feed();
+    callback next-unread();
+    callback mark-all-read();
+    callback open-in-browser();
+    // A focused button became disabled.
+    callback focus-released();
+
+    @testable out property <bool> bar-visible: bar.visible;
+    @testable out property <length> bar-height: bar.height;
+    @testable out property <brush> bar-color: bar.background;
+    // The glyph of the sidebar button, by its Lucide name.
+    property <string> glyph: root.sidebar-visible ? "panel-left-close" : "panel-left-open";
+    @testable out property <string> sidebar-glyph: root.glyph;
+
+    height: 44px;
+    background: Palette.alternate-background;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 4px;
+
+        // A normal button, so no accent fill.
+        // The glyph and a bar in the text color under the button show the state.
+        sidebar-button := ToolButton {
+            icon: root.glyph == "panel-left-close" ? @image-url("icons/lucide/panel-left-close.svg") : @image-url("icons/lucide/panel-left-open.svg");
+            name: "Sidebar";
+            tip: { name: root.sidebar-visible ? "Hide Sidebar" : "Show Sidebar" };
+            checkable: true;
+            checked: root.sidebar-visible;
+            clicked => {
+                root.toggle-sidebar();
+            }
+
+            // Under the button, on the toolbar color.
+            bar := Rectangle {
+                visible: root.sidebar-visible;
+                y: parent.height + 1px;
+                x: 6px;
+                width: parent.width - 12px;
+                height: 3px;
+                border-radius: 1.5px;
+                background: Palette.foreground;
+            }
+        }
+
+        ToolSep { }
+
+        ToolButton {
+            icon: @image-url("icons/lucide/plus.svg");
+            name: "Add Feed";
+            clicked => {
+                root.add-feed();
+            }
+        }
+
+        ToolSep { }
+
+        ToolButton {
+            icon: @image-url("icons/lucide/refresh-cw.svg");
+            name: "Refresh All";
+            tip: root.tips.refresh-all;
+            enabled: root.refresh-all-action.enabled;
+            description: root.refresh-all-action.reason;
+            clicked => {
+                root.refresh-all();
+            }
+            focus-released => {
+                root.focus-released();
+            }
+        }
+
+        ToolButton {
+            icon: @image-url("icons/lucide/list-restart.svg");
+            name: "Refresh Feed";
+            tip: root.tips.refresh-feed;
+            enabled: root.refresh-feed-action.enabled;
+            description: root.refresh-feed-action.reason;
+            clicked => {
+                root.refresh-feed();
+            }
+            focus-released => {
+                root.focus-released();
+            }
+        }
+
+        ToolSep { }
+
+        ToolButton {
+            icon: @image-url("icons/lucide/skip-forward.svg");
+            name: "Next Unread";
+            tip: root.tips.next-unread;
+            enabled: root.next-unread-action.enabled;
+            description: root.next-unread-action.reason;
+            clicked => {
+                root.next-unread();
+            }
+            focus-released => {
+                root.focus-released();
+            }
+        }
+
+        ToolButton {
+            icon: @image-url("icons/lucide/check-check.svg");
+            name: "Mark All Read";
+            tip: root.tips.mark-all-read;
+            enabled: root.mark-all-read-action.enabled;
+            description: root.mark-all-read-action.reason;
+            clicked => {
+                root.mark-all-read();
+            }
+            focus-released => {
+                root.focus-released();
+            }
+        }
+
+        ToolSep { }
+
+        ToolButton {
+            icon: @image-url("icons/lucide/external-link.svg");
+            name: "Open in Browser";
+            tip: root.tips.open-in-browser;
+            enabled: root.open-in-browser-action.enabled;
+            description: root.open-in-browser-action.reason;
+            clicked => {
+                root.open-in-browser();
+            }
+            focus-released => {
+                root.focus-released();
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Palette.border;
+    }
+}
