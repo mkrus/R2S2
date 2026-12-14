@@ -417,4 +417,19 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-No rule is planned.
+- **Not built:** The app offers no Feedly login.
+  The local source (id 1) is the only source that the app makes, so the sidebar shows no source header.
+  This replaces the whole Behavior > Actions bullet that starts "No menu and no toolbar offers Connect Feedly.", all three lines.
+  It also removes the Behavior > Sync status line "The Feedly login fetches nothing, so it is not a sync."
+- **Not built:** The database has schema version 3.
+  When the app opens a database with an older version, it updates the database step by step to version 3.
+  Each step sets its own version number.
+  The step to version 3 is one transaction, with its version number.
+  That step deletes each Feedly source, with its folders, feeds, articles and tokens.
+  After it, `sources` has only the columns `id`, `kind`, `name` and `expanded`, and `kind` can only be `local`.
+  `feeds` loses the column `feedly_id`.
+  The local source and its folders, feeds and articles do not change.
+  If the step to version 3 fails, the database stays at version 2, and the app stops with the error.
+- **Not built:** The removal dialog says nothing about Feedly.
+  This replaces the Behavior > Actions line "The removal is local: a Feedly account does not change, and the dialog says so."
+  The new line is "The removal is local, and the dialog says so: "This removes it from R2S2 only.""
