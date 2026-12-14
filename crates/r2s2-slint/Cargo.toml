@@ -9,7 +9,7 @@ r2s2-core  = { workspace = true }
 open       = { workspace = true }
 rfd        = "0.18"
 slint      = "1.19"
-tokio      = { workspace = true, features = ["rt-multi-thread", "sync"] }
+tokio      = { workspace = true, features = ["sync"] }
 anyhow     = { workspace = true }
 log        = { workspace = true }
 env_logger = "0.11"
