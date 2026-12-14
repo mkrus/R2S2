@@ -10,7 +10,7 @@ use tokio::sync::mpsc as tmpsc;
 use r2s2_core::db::SqliteStore;
 use r2s2_core::feed::fetcher::HttpFetcher;
 use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
-use r2s2_core::model::{Article, Feed, Selection, SourceKind, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
+use r2s2_core::model::{Article, Feed, Selection, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
 use crate::actions::ActionInputs;
@@ -466,7 +466,6 @@ impl AppState {
             UiUpdate::SyncError { feed_id, message } => {
                 log::warn!("sync error for feed {feed_id}: {message}");
             }
-            UiUpdate::SourceAdded { .. } => self.reload_sidebar(),
             UiUpdate::SyncStarted => self.sync_running = true,
             UiUpdate::SyncDone => self.sync_running = false,
         }
@@ -731,41 +730,31 @@ enum RemovalKind {
 }
 
 /// The title, the subject and the detail of the dialog that asks before a removal.
-/// The removal is local, so a Feedly item says that the account does not change.
-fn removal_text(
-    kind: RemovalKind,
-    name: &str,
-    source_kind: SourceKind,
-) -> (String, String, String) {
+fn removal_text(kind: RemovalKind, name: &str) -> (String, String, String) {
     let (title, noun, goes) = match kind {
         RemovalKind::Feed => ("Remove Feed", "feed", "Its articles are"),
         RemovalKind::Source => ("Remove Source", "source", "Its feeds, its folders and their articles are"),
     };
     let subject = format!("Remove the {noun} “{name}”?");
-    let local = format!("{goes} removed with it. This removes it from R2S2 only");
-    let detail = if source_kind == SourceKind::Feedly {
-        format!("{local}; your Feedly account does not change.")
-    } else {
-        format!("{local}.")
-    };
+    let detail = format!("{goes} removed with it. This removes it from R2S2 only.");
     (title.to_string(), subject, detail)
 }
 
 impl AppState {
-    /// The name and the source kind that the dialog shows for a feed or a source.
-    fn removal_target(&self, kind: RemovalKind, id: i64) -> Option<(String, SourceKind)> {
+    /// The name that the dialog shows for a feed or a source.
+    fn removal_target(&self, kind: RemovalKind, id: i64) -> Option<String> {
         match kind {
             RemovalKind::Source => self
                 .source_states
                 .iter()
                 .find(|ss| ss.source.id == id)
-                .map(|ss| (ss.source.name.clone(), ss.source.kind.clone())),
+                .map(|ss| ss.source.name.clone()),
             RemovalKind::Feed => self.source_states.iter().find_map(|ss| {
                 ss.folder_states
                     .iter()
                     .flat_map(|fs| &fs.feeds)
                     .find(|f| f.id == id)
-                    .map(|f| (f.title.clone().unwrap_or_else(|| f.url.clone()), ss.source.kind.clone()))
+                    .map(|f| f.title.clone().unwrap_or_else(|| f.url.clone()))
             }),
         }
     }
@@ -782,11 +771,11 @@ fn confirm_removal(
     kind: RemovalKind,
     id: i32,
 ) {
-    let Some((name, source_kind)) = state.borrow().removal_target(kind, i64::from(id)) else {
+    let Some(name) = state.borrow().removal_target(kind, i64::from(id)) else {
         return;
     };
     let Ok(dialog) = ConfirmRemoveDialog::new() else { return };
-    let (title, subject, detail) = removal_text(kind, &name, source_kind);
+    let (title, subject, detail) = removal_text(kind, &name);
     dialog.set_heading(title.into());
     dialog.set_subject(subject.into());
     dialog.set_detail(detail.into());
@@ -1769,7 +1758,7 @@ pub fn run() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use r2s2_core::model::FeedlyCredentials;
+    use r2s2_core::model::SourceKind;
 
     use super::*;
 
@@ -1803,7 +1792,6 @@ mod tests {
             published_at: None,
             is_read: false,
             is_starred: false,
-            feedly_entry_id: None,
         }
     }
 
@@ -1908,13 +1896,7 @@ mod tests {
     #[test]
     fn a_collapsed_source_shows_and_updates_its_unread_count() {
         let mut s = test_state();
-        let creds = FeedlyCredentials {
-            access_token: "access".into(),
-            refresh_token: "refresh".into(),
-            token_expires_at: None,
-            feedly_user_id: "user".into(),
-        };
-        s.store.insert_feedly_source("Feedly", &creds).unwrap();
+        second_source(&s);
         let feed_id = s.store.insert_feed("https://a.example/feed", None).unwrap();
         s.store.upsert_articles(&[article(feed_id, "a"), article(feed_id, "b")]).unwrap();
         s.store.set_source_expanded(LOCAL_SOURCE_ID, false).unwrap();
@@ -1926,29 +1908,23 @@ mod tests {
         assert_eq!(shown_unread(&s, SidebarKind::Source, LOCAL_SOURCE_ID), 5);
     }
 
-    fn feedly_source(s: &AppState) -> i64 {
-        let creds = FeedlyCredentials {
-            access_token: "access".into(),
-            refresh_token: "refresh".into(),
-            token_expires_at: None,
-            feedly_user_id: "user".into(),
-        };
-        s.store.insert_feedly_source("Feedly", &creds).unwrap()
+    fn second_source(s: &AppState) -> i64 {
+        s.store.insert_source(SourceKind::Local, "Second").unwrap()
     }
 
     /// Two sources, each with an unfiled feed that has two articles.
     /// Returns the feed ids, the local one first.
     fn two_unfiled_sources(s: &mut AppState) -> (i64, i64) {
-        let feedly = feedly_source(s);
+        let second = second_source(s);
         let local_feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
-        let feedly_feed = s
+        let second_feed = s
             .store
-            .insert_feed_in_source("https://b.example/feed", None, feedly)
+            .insert_feed_in_source("https://b.example/feed", None, second)
             .unwrap();
         s.store.upsert_articles(&[article(local_feed, "a1"), article(local_feed, "a2")]).unwrap();
-        s.store.upsert_articles(&[article(feedly_feed, "b1")]).unwrap();
+        s.store.upsert_articles(&[article(second_feed, "b1")]).unwrap();
         s.reload_sidebar();
-        (local_feed, feedly_feed)
+        (local_feed, second_feed)
     }
 
     fn unfiled_rows(s: &AppState) -> Vec<FeedListItem> {
@@ -1961,14 +1937,14 @@ mod tests {
     #[test]
     fn two_unfiled_folders_are_two_sidebar_rows() {
         let mut s = test_state();
-        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
-        let feedly = s.feed_source_id(feedly_feed as i32).unwrap();
+        let (local_feed, second_feed) = two_unfiled_sources(&mut s);
+        let second = s.feed_source_id(second_feed as i32).unwrap();
 
         let rows = unfiled_rows(&s);
-        assert_eq!(rows.iter().map(|r| r.source_id).collect::<Vec<_>>(), [1, feedly]);
+        assert_eq!(rows.iter().map(|r| r.source_id).collect::<Vec<_>>(), [1, second]);
         let local_row = s.sidebar_row(SidebarKind::Folder, 1, -1).unwrap();
-        let feedly_row = s.sidebar_row(SidebarKind::Folder, feedly, -1).unwrap();
-        assert_ne!(local_row, feedly_row);
+        let second_row = s.sidebar_row(SidebarKind::Folder, second, -1).unwrap();
+        assert_ne!(local_row, second_row);
         assert_eq!(s.feed_source_id(local_feed as i32), Some(1));
     }
 
@@ -1976,28 +1952,28 @@ mod tests {
     fn each_unfiled_folder_selects_its_own_articles() {
         let mut s = test_state();
         two_unfiled_sources(&mut s);
-        let feedly = unfiled_rows(&s)[1].source_id as i64;
+        let second = unfiled_rows(&s)[1].source_id as i64;
 
         s.load_folder(1, UNFILED_FOLDER_ID);
         assert_eq!(s.article_model.row_count(), 2);
 
-        s.load_folder(feedly, UNFILED_FOLDER_ID);
+        s.load_folder(second, UNFILED_FOLDER_ID);
         assert_eq!(s.article_model.row_count(), 1);
-        assert_eq!(s.selected, Selection::Folder { source_id: feedly, folder_id: UNFILED_FOLDER_ID });
+        assert_eq!(s.selected, Selection::Folder { source_id: second, folder_id: UNFILED_FOLDER_ID });
     }
 
     #[test]
     fn mark_all_read_of_an_unfiled_folder_stays_in_its_source() {
         let mut s = test_state();
-        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
-        let feedly = unfiled_rows(&s)[1].source_id as i64;
+        let (local_feed, second_feed) = two_unfiled_sources(&mut s);
+        let second = unfiled_rows(&s)[1].source_id as i64;
 
-        s.load_folder(feedly, UNFILED_FOLDER_ID);
+        s.load_folder(second, UNFILED_FOLDER_ID);
         s.mark_all_read();
 
-        assert_eq!(s.store.unread_count_for_feed(feedly_feed).unwrap(), 0);
+        assert_eq!(s.store.unread_count_for_feed(second_feed).unwrap(), 0);
         assert_eq!(s.store.unread_count_for_feed(local_feed).unwrap(), 2);
-        assert_eq!(s.selected, Selection::Folder { source_id: feedly, folder_id: UNFILED_FOLDER_ID });
+        assert_eq!(s.selected, Selection::Folder { source_id: second, folder_id: UNFILED_FOLDER_ID });
     }
 
     fn source_ids(s: &AppState) -> Vec<i64> {
@@ -2036,8 +2012,8 @@ mod tests {
         assert_eq!(s.article_model.row_count(), 3);
         let feeds: Vec<i64> = s.current_articles.iter().map(|a| a.feed_id).collect();
         assert!(feeds.contains(&local_feed) && feeds.contains(&foldered));
-        let feedly = source_ids(&s)[1];
-        s.load_source(feedly);
+        let second = source_ids(&s)[1];
+        s.load_source(second);
         assert_eq!(s.article_model.row_count(), 1);
     }
 
@@ -2055,12 +2031,12 @@ mod tests {
     #[test]
     fn articles_added_for_a_feed_of_another_source_keeps_the_source_list() {
         let mut s = test_state();
-        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
+        let (local_feed, second_feed) = two_unfiled_sources(&mut s);
         s.load_source(1);
         // Only a reload of the source would pick this up.
         s.store.upsert_articles(&[article(local_feed, "unannounced")]).unwrap();
 
-        articles_added(&mut s, feedly_feed, "other");
+        articles_added(&mut s, second_feed, "other");
 
         assert_eq!(s.article_model.row_count(), 2);
     }
@@ -2068,13 +2044,13 @@ mod tests {
     #[test]
     fn mark_all_read_of_a_source_stays_in_its_source() {
         let mut s = test_state();
-        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
+        let (local_feed, second_feed) = two_unfiled_sources(&mut s);
         s.load_source(1);
 
         s.mark_all_read();
 
         assert_eq!(s.store.unread_count_for_feed(local_feed).unwrap(), 0);
-        assert_eq!(s.store.unread_count_for_feed(feedly_feed).unwrap(), 1);
+        assert_eq!(s.store.unread_count_for_feed(second_feed).unwrap(), 1);
         assert!(s.article_model.iter().all(|item| item.is_read));
         assert_eq!(shown_unread(&s, SidebarKind::Source, 1), 0);
         assert_eq!(s.selected, Selection::Source(1));
@@ -2105,14 +2081,8 @@ mod tests {
     /// Three sources, in this order.
     /// The local one has an unread feed, the second has only read articles, the third has an unread feed.
     fn three_sources(s: &mut AppState) -> Vec<i64> {
-        let second = feedly_source(s);
-        let creds = FeedlyCredentials {
-            access_token: "access2".into(),
-            refresh_token: "refresh2".into(),
-            token_expires_at: None,
-            feedly_user_id: "user2".into(),
-        };
-        let third = s.store.insert_feedly_source("Other", &creds).unwrap();
+        let second = second_source(s);
+        let third = s.store.insert_source(SourceKind::Local, "Third").unwrap();
         let first_feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
         let second_feed = s.store.insert_feed_in_source("https://b.example/feed", None, second).unwrap();
         let third_feed = s.store.insert_feed_in_source("https://c.example/feed", None, third).unwrap();
@@ -2254,15 +2224,15 @@ mod tests {
     fn removing_a_source_clears_the_selection_in_the_state() {
         for selection in ["source", "folder", "feed"] {
             let mut s = test_state();
-            let (_, feedly_feed) = two_unfiled_sources(&mut s);
-            let feedly = source_ids(&s)[1];
+            let (_, second_feed) = two_unfiled_sources(&mut s);
+            let second = source_ids(&s)[1];
             match selection {
-                "source" => s.select_source(feedly),
-                "folder" => s.select_folder(feedly, UNFILED_FOLDER_ID),
-                _ => s.select_feed(feedly_feed),
+                "source" => s.select_source(second),
+                "folder" => s.select_folder(second, UNFILED_FOLDER_ID),
+                _ => s.select_feed(second_feed),
             }
 
-            assert!(s.remove_source(feedly));
+            assert!(s.remove_source(second));
 
             assert_eq!(s.selected, Selection::None, "{selection}");
             assert!(s.current_articles.is_empty());
@@ -2307,9 +2277,9 @@ mod tests {
     #[test]
     fn the_unread_count_of_an_unfiled_folder_stays_in_its_row() {
         let mut s = test_state();
-        let (_, feedly_feed) = two_unfiled_sources(&mut s);
+        let (_, second_feed) = two_unfiled_sources(&mut s);
 
-        s.apply_update(UiUpdate::UnreadCountChanged { feed_id: feedly_feed, unread: 4 });
+        s.apply_update(UiUpdate::UnreadCountChanged { feed_id: second_feed, unread: 4 });
 
         let counts: Vec<i32> = unfiled_rows(&s).iter().map(|r| r.unread_count).collect();
         assert_eq!(counts, [2, 4]);
@@ -2339,18 +2309,18 @@ mod tests {
     #[test]
     fn removal_clears_a_selection_inside_the_removed_source_only() {
         let mut s = test_state();
-        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
+        let (local_feed, second_feed) = two_unfiled_sources(&mut s);
+        let second = source_ids(&s)[1];
         let after = |selection: Selection, removed| {
             selection_after_source_removal(&selection, removed, &s.source_states)
         };
         let unfiled = |source_id| Selection::Folder { source_id, folder_id: UNFILED_FOLDER_ID };
 
-        for inside in [Selection::Source(feedly), unfiled(feedly), Selection::Feed(feedly_feed)] {
-            assert_eq!(after(inside, feedly), Selection::None);
+        for inside in [Selection::Source(second), unfiled(second), Selection::Feed(second_feed)] {
+            assert_eq!(after(inside, second), Selection::None);
         }
         for outside in [unfiled(1), Selection::Feed(local_feed), Selection::None] {
-            assert_eq!(after(outside.clone(), feedly), outside);
+            assert_eq!(after(outside.clone(), second), outside);
         }
     }
 
@@ -2369,8 +2339,8 @@ mod tests {
     fn removal_that_leaves_one_source_clears_only_a_selected_source() {
         let mut s = test_state();
         let (local_feed, _) = two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
-        let after = |selection: &Selection| selection_after_source_removal(selection, feedly, &s.source_states);
+        let second = source_ids(&s)[1];
+        let after = |selection: &Selection| selection_after_source_removal(selection, second, &s.source_states);
         let folder = Selection::Folder { source_id: 1, folder_id: UNFILED_FOLDER_ID };
 
         assert_eq!(after(&Selection::Source(1)), Selection::None);
@@ -2382,10 +2352,10 @@ mod tests {
     fn removing_a_source_hides_the_last_header_and_clears_a_selected_source() {
         let mut s = test_state();
         two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
+        let second = source_ids(&s)[1];
         s.select_source(1);
 
-        assert!(s.remove_source(feedly));
+        assert!(s.remove_source(second));
 
         assert!(s.feed_model.iter().all(|item| item.kind != SidebarKind::Source));
         assert_eq!(s.selected, Selection::None);
@@ -2396,20 +2366,20 @@ mod tests {
     fn removing_a_source_keeps_a_selected_folder_or_feed_of_the_one_that_remains() {
         let mut s = test_state();
         let (local_feed, _) = two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
+        let second = source_ids(&s)[1];
         s.select_folder(1, UNFILED_FOLDER_ID);
         let keys = saved_keys(&s);
 
-        assert!(s.remove_source(feedly));
+        assert!(s.remove_source(second));
         assert_eq!(s.selected, Selection::Folder { source_id: 1, folder_id: UNFILED_FOLDER_ID });
         assert_eq!(s.article_model.row_count(), 2);
         assert_eq!(saved_keys(&s), keys);
         assert!(s.selected_row().is_some());
 
         s.select_feed(local_feed);
-        let feedly = feedly_source(&s);
+        let second = second_source(&s);
         s.reload_sidebar();
-        assert!(s.remove_source(feedly));
+        assert!(s.remove_source(second));
         assert_eq!(s.selected, Selection::Feed(local_feed));
     }
 
@@ -2417,16 +2387,16 @@ mod tests {
     fn removing_a_source_clears_the_five_saved_keys() {
         for selection in ["source", "folder", "feed"] {
             let mut s = test_state();
-            let (_, feedly_feed) = two_unfiled_sources(&mut s);
-            let feedly = source_ids(&s)[1];
+            let (_, second_feed) = two_unfiled_sources(&mut s);
+            let second = source_ids(&s)[1];
             match selection {
-                "source" => s.select_source(feedly),
-                "folder" => s.select_folder(feedly, UNFILED_FOLDER_ID),
-                _ => s.select_feed(feedly_feed),
+                "source" => s.select_source(second),
+                "folder" => s.select_folder(second, UNFILED_FOLDER_ID),
+                _ => s.select_feed(second_feed),
             }
             s.store.session_save("selected_article_id", "9").unwrap();
 
-            assert!(s.remove_source(feedly));
+            assert!(s.remove_source(second));
 
             assert_eq!(saved_keys(&s), ["-1", "-2", "-1", "-1", "-1"], "{selection}");
         }
@@ -2435,14 +2405,8 @@ mod tests {
     #[test]
     fn removing_a_source_that_holds_no_selection_keeps_the_selection_and_the_keys() {
         let mut s = test_state();
-        let creds = |n: &str| FeedlyCredentials {
-            access_token: n.into(),
-            refresh_token: n.into(),
-            token_expires_at: None,
-            feedly_user_id: n.into(),
-        };
-        let second = s.store.insert_feedly_source("Second", &creds("a")).unwrap();
-        let third = s.store.insert_feedly_source("Third", &creds("b")).unwrap();
+        let second = s.store.insert_source(SourceKind::Local, "Second").unwrap();
+        let third = s.store.insert_source(SourceKind::Local, "Third").unwrap();
         let feed = s.store.insert_feed_in_source("https://b.example/feed", None, second).unwrap();
         s.store.upsert_articles(&[article(feed, "b1")]).unwrap();
         s.reload_sidebar();
@@ -2460,7 +2424,7 @@ mod tests {
     #[test]
     fn removing_a_source_in_the_window_closes_the_article_only_when_the_selection_clears() {
         let state = Rc::new(RefCell::new(test_state()));
-        let (local_feed, feedly) = {
+        let (local_feed, second) = {
             let mut s = state.borrow_mut();
             let (local_feed, _) = two_unfiled_sources(&mut s);
             (local_feed, source_ids(&s)[1])
@@ -2471,21 +2435,21 @@ mod tests {
         window.set_selected_article_id(5);
         window.set_article_has_content(true);
 
-        remove_source_in_window(&state, &window, feedly as i32);
+        remove_source_in_window(&state, &window, second as i32);
         assert_eq!(window.get_selected_feed_id(), local_feed as i32);
         assert_eq!(window.get_selected_article_id(), 5);
         assert!(window.get_article_has_content());
 
-        let feedly = {
+        let second = {
             let mut s = state.borrow_mut();
-            let id = feedly_source(&s);
+            let id = second_source(&s);
             s.reload_sidebar();
             s.select_source(id);
             id
         };
         window.set_selected_article_id(5);
         window.set_article_has_content(true);
-        remove_source_in_window(&state, &window, feedly as i32);
+        remove_source_in_window(&state, &window, second as i32);
         assert_eq!(window.get_selected_source_id(), -1);
         assert_eq!(window.get_selected_article_id(), -1);
         assert!(!window.get_article_has_content());
@@ -2561,11 +2525,11 @@ mod tests {
     #[test]
     fn removing_another_feed_keeps_the_selected_feed_and_the_saved_keys() {
         let mut s = test_state();
-        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
+        let (local_feed, second_feed) = two_unfiled_sources(&mut s);
         s.select_feed(local_feed);
         let keys = saved_keys(&s);
 
-        assert_eq!(s.remove_feed(feedly_feed, None), Some(FeedRemoval::Kept));
+        assert_eq!(s.remove_feed(second_feed, None), Some(FeedRemoval::Kept));
 
         assert_eq!(s.selected, Selection::Feed(local_feed));
         assert_eq!(s.article_model.row_count(), 2);
@@ -2664,31 +2628,31 @@ mod tests {
     #[test]
     fn a_removal_from_the_context_menu_acts_on_its_own_row() {
         let state = Rc::new(RefCell::new(test_state()));
-        let (local_feed, feedly_feed) = two_unfiled_sources(&mut state.borrow_mut());
+        let (local_feed, second_feed) = two_unfiled_sources(&mut state.borrow_mut());
         let window = crate::ui_test::new_window();
         state.borrow_mut().select_feed(local_feed);
         show_selection(&window, &Selection::Feed(local_feed));
         window.set_selected_article_id(7);
         window.set_article_has_content(true);
 
-        remove_feed_in_window(&state, &window, feedly_feed as i32);
+        remove_feed_in_window(&state, &window, second_feed as i32);
 
         assert_eq!(state.borrow().selected, Selection::Feed(local_feed));
         assert_eq!(window.get_selected_feed_id(), local_feed as i32);
         assert_eq!(window.get_selected_article_id(), 7);
         assert!(window.get_article_has_content());
         assert_eq!(state.borrow().article_model.row_count(), 2);
-        assert!(state.borrow().store.get_feeds().unwrap().iter().all(|f| f.id != feedly_feed));
+        assert!(state.borrow().store.get_feeds().unwrap().iter().all(|f| f.id != second_feed));
     }
 
     #[test]
     fn restore_selects_a_saved_source() {
         let mut s = test_state();
         two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
+        let second = source_ids(&s)[1];
 
-        let saved = SavedSelection { source: feedly as i32, ..SavedSelection::NONE };
-        assert_eq!(restore_selection(&saved, &s.source_states), Selection::Source(feedly));
+        let saved = SavedSelection { source: second as i32, ..SavedSelection::NONE };
+        assert_eq!(restore_selection(&saved, &s.source_states), Selection::Source(second));
     }
 
     #[test]
@@ -2698,8 +2662,8 @@ mod tests {
         let gone = SavedSelection { source: 99, ..SavedSelection::NONE };
         assert_eq!(restore_selection(&gone, &s.source_states), Selection::None);
 
-        let feedly = source_ids(&s)[1];
-        s.store.delete_source(feedly).unwrap();
+        let second = source_ids(&s)[1];
+        s.store.delete_source(second).unwrap();
         s.reload_sidebar();
         let hidden = SavedSelection { source: 1, ..SavedSelection::NONE };
         assert_eq!(restore_selection(&hidden, &s.source_states), Selection::None);
@@ -2779,7 +2743,7 @@ mod tests {
     fn restore_checks_the_feed_first_then_the_folder_then_the_source() {
         let mut s = test_state();
         let (local_feed, _) = two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
+        let second = source_ids(&s)[1];
         let folder_id = s.store.insert_folder("News").unwrap();
         s.store.insert_feed("https://c.example/feed", Some(folder_id)).unwrap();
         s.reload_sidebar();
@@ -2787,7 +2751,7 @@ mod tests {
             feed: local_feed as i32,
             folder: folder_id as i32,
             folder_source: 1,
-            source: feedly as i32,
+            source: second as i32,
             article: -1,
         };
 
@@ -2798,30 +2762,30 @@ mod tests {
         assert_eq!(restore_selection(&no_feed, &s.source_states), folder);
 
         let no_folder = SavedSelection { feed: -1, folder: -2, folder_source: -1, ..all };
-        assert_eq!(restore_selection(&no_folder, &s.source_states), Selection::Source(feedly));
+        assert_eq!(restore_selection(&no_folder, &s.source_states), Selection::Source(second));
     }
 
     #[test]
     fn restore_stops_at_the_first_key_even_when_its_target_is_gone() {
         let mut s = test_state();
         two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
+        let second = source_ids(&s)[1];
 
-        let gone_feed = SavedSelection { feed: 99, folder: -1, folder_source: 1, source: feedly as i32, article: -1 };
+        let gone_feed = SavedSelection { feed: 99, folder: -1, folder_source: 1, source: second as i32, article: -1 };
         assert_eq!(restore_selection(&gone_feed, &s.source_states), Selection::None);
-        let gone_folder = SavedSelection { feed: -1, folder: 99, folder_source: 1, source: feedly as i32, article: -1 };
+        let gone_folder = SavedSelection { feed: -1, folder: 99, folder_source: 1, source: second as i32, article: -1 };
         assert_eq!(restore_selection(&gone_folder, &s.source_states), Selection::None);
     }
 
     #[test]
     fn restore_takes_a_real_folder_from_its_id_whatever_the_folder_source_holds() {
         let mut s = test_state();
-        let feedly = feedly_source(&s);
-        let folder_id = s.store.insert_folder_in_source("News", feedly).unwrap();
+        let second = second_source(&s);
+        let folder_id = s.store.insert_folder_in_source("News", second).unwrap();
         s.reload_sidebar();
-        let expected = Selection::Folder { source_id: feedly, folder_id };
+        let expected = Selection::Folder { source_id: second, folder_id };
 
-        for folder_source in [-1, 1, feedly, 99] {
+        for folder_source in [-1, 1, second, 99] {
             let saved = saved_folder(folder_id, folder_source);
             assert_eq!(restore_selection(&saved, &s.source_states), expected, "{folder_source}");
         }
@@ -2853,8 +2817,8 @@ mod tests {
     fn restore_gives_the_unfiled_folder_of_the_saved_source() {
         let mut s = test_state();
         two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
-        assert_eq!(feedly, 2);
+        let second = source_ids(&s)[1];
+        assert_eq!(second, 2);
 
         let restored = restore_selection(&saved_folder(-1, 2), &s.source_states);
 
@@ -2864,8 +2828,8 @@ mod tests {
     #[test]
     fn restore_of_an_unfiled_folder_that_no_source_lists_selects_nothing() {
         let mut s = test_state();
-        let feedly = feedly_source(&s);
-        let feed = s.store.insert_feed_in_source("https://b.example/feed", None, feedly).unwrap();
+        let second = second_source(&s);
+        let feed = s.store.insert_feed_in_source("https://b.example/feed", None, second).unwrap();
         s.reload_sidebar();
 
         // The local source lists no Unfiled folder.
@@ -2874,14 +2838,14 @@ mod tests {
 
         s.store.delete_feed(feed).unwrap();
         s.reload_sidebar();
-        assert_eq!(restore_selection(&saved_folder(-1, feedly), &s.source_states), Selection::None);
+        assert_eq!(restore_selection(&saved_folder(-1, second), &s.source_states), Selection::None);
     }
 
     #[test]
     fn restore_selects_a_saved_folder_of_a_second_source() {
         let mut s = test_state();
-        let feedly = feedly_source(&s);
-        let folder_id = s.store.insert_folder_in_source("News", feedly).unwrap();
+        let second = second_source(&s);
+        let folder_id = s.store.insert_folder_in_source("News", second).unwrap();
         s.reload_sidebar();
         let state = Rc::new(RefCell::new(s));
         let window = crate::ui_test::new_window();
@@ -2897,9 +2861,9 @@ mod tests {
 
         restore_saved_selection(&state, &window, &saved_folder(folder_id, -1));
 
-        assert_eq!(asked.get(), (feedly as i32, folder_id as i32));
+        assert_eq!(asked.get(), (second as i32, folder_id as i32));
         let s = state.borrow();
-        assert_eq!(s.selected, Selection::Folder { source_id: feedly, folder_id });
+        assert_eq!(s.selected, Selection::Folder { source_id: second, folder_id });
         assert!(s.selected_row().is_some());
     }
 
@@ -2907,7 +2871,7 @@ mod tests {
     fn restore_selects_a_saved_source_through_the_window() {
         let mut s = test_state();
         two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
+        let second = source_ids(&s)[1];
         let state = Rc::new(RefCell::new(s));
         let window = crate::ui_test::new_window();
         let asked = Rc::new(std::cell::Cell::new(-1));
@@ -2916,9 +2880,9 @@ mod tests {
             move |id| asked.set(id)
         });
 
-        restore_saved_selection(&state, &window, &SavedSelection { source: feedly as i32, ..SavedSelection::NONE });
+        restore_saved_selection(&state, &window, &SavedSelection { source: second as i32, ..SavedSelection::NONE });
 
-        assert_eq!(asked.get(), feedly as i32);
+        assert_eq!(asked.get(), second as i32);
     }
 
     #[test]
@@ -3000,25 +2964,6 @@ mod tests {
     }
 
     #[test]
-    fn source_added_reloads_the_sidebar() {
-        let mut s = test_state();
-        let creds = r2s2_core::model::FeedlyCredentials {
-            access_token: String::new(),
-            refresh_token: String::new(),
-            token_expires_at: None,
-            feedly_user_id: String::new(),
-        };
-        let source_id = s.store.insert_feedly_source("Feedly", &creds).unwrap();
-
-        s.apply_update(UiUpdate::SourceAdded { source_id });
-
-        assert!(s
-            .feed_model
-            .iter()
-            .any(|item| item.kind == SidebarKind::Source && item.id == source_id as i32));
-    }
-
-    #[test]
     fn import_opml_queues_every_feed() {
         let mut s = test_state();
         let (tx_cmd, mut rx_cmd) = tmpsc::unbounded_channel();
@@ -3060,7 +3005,7 @@ mod tests {
 
     #[test]
     fn removal_text_names_a_feed_and_says_the_removal_is_local() {
-        let (title, subject, detail) = removal_text(RemovalKind::Feed, "Example", SourceKind::Local);
+        let (title, subject, detail) = removal_text(RemovalKind::Feed, "Example");
         assert_eq!(title, "Remove Feed");
         assert_eq!(subject, "Remove the feed “Example”?");
         assert_eq!(detail, "Its articles are removed with it. This removes it from R2S2 only.");
@@ -3068,7 +3013,7 @@ mod tests {
 
     #[test]
     fn removal_text_names_a_local_source_and_what_goes_with_it() {
-        let (title, subject, detail) = removal_text(RemovalKind::Source, "Mine", SourceKind::Local);
+        let (title, subject, detail) = removal_text(RemovalKind::Source, "Mine");
         assert_eq!(title, "Remove Source");
         assert_eq!(subject, "Remove the source “Mine”?");
         assert_eq!(
@@ -3077,31 +3022,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn removal_text_of_a_feedly_source_says_the_account_does_not_change() {
-        let (_, _, detail) = removal_text(RemovalKind::Source, "Feedly", SourceKind::Feedly);
-        assert_eq!(
-            detail,
-            "Its feeds, its folders and their articles are removed with it. This removes it from R2S2 only; your Feedly account does not change."
-        );
-    }
-
-    /// Two sources with a feed each, and a removal dialog open for the Feedly feed.
-    /// Returns the Feedly feed id.
-    fn open_removal_dialog_for_the_feedly_feed(
+    /// Two sources with a feed each, and a removal dialog open for the feed of the second source.
+    /// Returns the id of that feed.
+    fn open_removal_dialog_for_the_second_feed(
     ) -> (Rc<RefCell<AppState>>, AppWindow, RemovalDialogHolder, i64) {
         let state = Rc::new(RefCell::new(test_state()));
-        let (_, feedly_feed) = two_unfiled_sources(&mut state.borrow_mut());
+        let (_, second_feed) = two_unfiled_sources(&mut state.borrow_mut());
         let window = crate::ui_test::new_window();
         let holder = connect_removal(&window, &state);
-        window.invoke_remove_feed(feedly_feed as i32);
+        window.invoke_remove_feed(second_feed as i32);
         holder
             .borrow()
             .as_ref()
             .expect("the dialog opens")
             .window()
             .dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
-        (state, window, holder, feedly_feed)
+        (state, window, holder, second_feed)
     }
 
     fn feed_exists(state: &Rc<RefCell<AppState>>, feed_id: i64) -> bool {
@@ -3118,19 +3054,22 @@ mod tests {
 
     #[test]
     fn the_context_menu_opens_the_dialog_and_removes_nothing() {
-        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_second_feed();
 
         let holder = holder.borrow();
         let dialog = holder.as_ref().expect("the dialog opens");
         assert!(dialog.window().is_visible());
         assert_eq!(dialog.get_heading(), "Remove Feed");
-        assert!(dialog.get_detail().contains("your Feedly account does not change."));
+        assert_eq!(
+            dialog.get_detail(),
+            "Its articles are removed with it. This removes it from R2S2 only."
+        );
         assert!(feed_exists(&state, feed));
     }
 
     #[test]
     fn a_second_removal_hides_the_first_dialog() {
-        let (state, window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+        let (state, window, holder, feed) = open_removal_dialog_for_the_second_feed();
         let first = holder.borrow().as_ref().unwrap().clone_strong();
 
         window.invoke_remove_feed(feed as i32);
@@ -3142,7 +3081,7 @@ mod tests {
 
     #[test]
     fn cancel_has_the_initial_focus() {
-        let (_state, _window, holder, _) = open_removal_dialog_for_the_feedly_feed();
+        let (_state, _window, holder, _) = open_removal_dialog_for_the_second_feed();
 
         let holder = holder.borrow();
         let dialog = holder.as_ref().unwrap();
@@ -3151,7 +3090,7 @@ mod tests {
 
     #[test]
     fn cancel_removes_nothing_and_closes_the_dialog() {
-        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_second_feed();
 
         let holder = holder.borrow();
         let dialog = holder.as_ref().unwrap();
@@ -3163,7 +3102,7 @@ mod tests {
 
     #[test]
     fn escape_removes_nothing_and_closes_the_dialog() {
-        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_second_feed();
 
         let holder = holder.borrow();
         let dialog = holder.as_ref().unwrap();
@@ -3177,7 +3116,7 @@ mod tests {
 
     #[test]
     fn enter_with_the_initial_focus_removes_nothing() {
-        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_second_feed();
 
         let holder = holder.borrow();
         let dialog = holder.as_ref().unwrap();
@@ -3194,7 +3133,7 @@ mod tests {
 
     #[test]
     fn escape_cancels_while_the_remove_button_has_the_focus() {
-        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_second_feed();
 
         let holder = holder.borrow();
         let dialog = holder.as_ref().unwrap();
@@ -3212,7 +3151,7 @@ mod tests {
 
     #[test]
     fn remove_removes_the_feed_and_closes_the_dialog() {
-        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_second_feed();
 
         let holder = holder.borrow();
         let dialog = holder.as_ref().unwrap();
@@ -3226,21 +3165,21 @@ mod tests {
     fn the_dialog_removes_the_source_it_was_opened_for() {
         let state = Rc::new(RefCell::new(test_state()));
         two_unfiled_sources(&mut state.borrow_mut());
-        let feedly = source_ids(&state.borrow())[1];
+        let second = source_ids(&state.borrow())[1];
         let window = crate::ui_test::new_window();
         let holder = connect_removal(&window, &state);
 
-        window.invoke_remove_source(feedly as i32);
+        window.invoke_remove_source(second as i32);
         {
             let holder = holder.borrow();
             let dialog = holder.as_ref().expect("the dialog opens");
             assert_eq!(dialog.get_heading(), "Remove Source");
-            assert_eq!(dialog.get_subject(), "Remove the source “Feedly”?");
+            assert_eq!(dialog.get_subject(), "Remove the source “Second”?");
             click_dialog_button(dialog, "Cancel");
         }
         assert_eq!(source_ids(&state.borrow()).len(), 2);
 
-        window.invoke_remove_source(feedly as i32);
+        window.invoke_remove_source(second as i32);
         click_dialog_button(holder.borrow().as_ref().unwrap(), "Remove");
         assert_eq!(source_ids(&state.borrow()), [LOCAL_SOURCE_ID]);
     }
@@ -3305,7 +3244,7 @@ mod tests {
     fn the_actions_follow_the_selection() {
         let mut s = test_state();
         let (local_feed, _) = two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
+        let second = source_ids(&s)[1];
         let folder_id = s.store.insert_folder("News").unwrap();
         s.store.insert_feed("https://c.example/feed", Some(folder_id)).unwrap();
         s.reload_sidebar();
@@ -3323,7 +3262,7 @@ mod tests {
         assert_eq!(enabled(&s), [true, false, false, false]);
         s.select_source(1);
         assert_eq!(enabled(&s), [true, false, false, false]);
-        s.select_source(feedly);
+        s.select_source(second);
         assert_eq!(enabled(&s), [true, false, false, true]);
     }
 
@@ -3424,12 +3363,12 @@ mod tests {
     #[test]
     fn removing_the_feed_of_the_open_article_closes_it_and_another_feed_keeps_it() {
         let mut s = test_state();
-        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
+        let (local_feed, second_feed) = two_unfiled_sources(&mut s);
         s.select_source(1);
         let open = s.current_articles.iter().find(|a| a.feed_id == local_feed).unwrap().id;
         s.open_article(open, Some("https://a.example/1".into()));
 
-        assert_eq!(s.remove_feed(feedly_feed, Some(open)), Some(FeedRemoval::Kept));
+        assert_eq!(s.remove_feed(second_feed, Some(open)), Some(FeedRemoval::Kept));
         assert_eq!(s.selected_article, Some(open));
         assert!(actions_of(&s).open_in_browser.enabled);
 
@@ -3457,12 +3396,12 @@ mod tests {
     #[test]
     fn removing_a_source_that_holds_the_selection_closes_the_article() {
         let mut s = test_state();
-        let (_, feedly_feed) = two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
-        s.select_feed(feedly_feed);
+        let (_, second_feed) = two_unfiled_sources(&mut s);
+        let second = source_ids(&s)[1];
+        s.select_feed(second_feed);
         s.open_article(7, Some("https://a.example/1".into()));
 
-        assert!(s.remove_source(feedly));
+        assert!(s.remove_source(second));
 
         assert_article_closed(&s);
     }
@@ -3471,11 +3410,11 @@ mod tests {
     fn removing_another_source_keeps_the_open_article() {
         let mut s = test_state();
         let (local_feed, _) = two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
+        let second = source_ids(&s)[1];
         s.select_feed(local_feed);
         s.open_article(7, Some("https://a.example/1".into()));
 
-        assert!(s.remove_source(feedly));
+        assert!(s.remove_source(second));
 
         assert_eq!(s.selected_article, Some(7));
         assert!(actions_of(&s).open_in_browser.enabled);
@@ -3484,21 +3423,21 @@ mod tests {
     #[test]
     fn the_actions_follow_a_removal() {
         let mut s = test_state();
-        let (_, feedly_feed) = two_unfiled_sources(&mut s);
-        s.select_feed(feedly_feed);
+        let (_, second_feed) = two_unfiled_sources(&mut s);
+        s.select_feed(second_feed);
         assert!(actions_of(&s).remove_feed.enabled);
 
-        s.remove_feed(feedly_feed, None).unwrap();
+        s.remove_feed(second_feed, None).unwrap();
 
         let a = actions_of(&s);
         assert!(!a.remove_feed.enabled && !a.mark_all_read.enabled);
         assert_eq!(s.selected, Selection::None);
 
-        let feedly = source_ids(&s)[1];
-        s.select_source(feedly);
+        let second = source_ids(&s)[1];
+        s.select_source(second);
         assert!(actions_of(&s).remove_source.enabled);
 
-        assert!(s.remove_source(feedly));
+        assert!(s.remove_source(second));
 
         let a = actions_of(&s);
         assert!(!a.remove_source.enabled && !a.mark_all_read.enabled);
@@ -3970,15 +3909,15 @@ mod tests {
     #[test]
     fn edit_remove_feed_acts_on_the_selected_feed() {
         let mut s = test_state();
-        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
-        s.select_feed(feedly_feed);
+        let (local_feed, second_feed) = two_unfiled_sources(&mut s);
+        s.select_feed(second_feed);
         let fixture = menu_fixture(s);
 
         fixture.click("Edit", "Remove Feed");
 
         assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the feed “https://b.example/feed”?"));
-        assert_eq!(fixture.state.borrow().selected, Selection::Feed(feedly_feed));
-        assert!(feed_exists(&fixture.state, local_feed) && feed_exists(&fixture.state, feedly_feed));
+        assert_eq!(fixture.state.borrow().selected, Selection::Feed(second_feed));
+        assert!(feed_exists(&fixture.state, local_feed) && feed_exists(&fixture.state, second_feed));
     }
 
     #[test]
@@ -3997,18 +3936,18 @@ mod tests {
     fn edit_remove_source_acts_on_the_selected_source_but_not_the_local_one() {
         let mut s = test_state();
         two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
+        let second = source_ids(&s)[1];
         s.select_source(1);
         let fixture = menu_fixture(s);
 
         fixture.click("Edit", "Remove Source");
         assert_eq!(fixture.removal_subject(), None);
 
-        fixture.state.borrow_mut().select_source(feedly);
+        fixture.state.borrow_mut().select_source(second);
         ui_state::refresh(&fixture.window, &fixture.state.borrow());
         fixture.click("Edit", "Remove Source");
-        assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the source “Feedly”?"));
-        assert_eq!(fixture.state.borrow().selected, Selection::Source(feedly));
+        assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the source “Second”?"));
+        assert_eq!(fixture.state.borrow().selected, Selection::Source(second));
     }
 
     #[test]
@@ -4042,8 +3981,8 @@ mod tests {
     #[test]
     fn the_context_menu_callbacks_act_on_their_own_row() {
         let mut s = test_state();
-        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
-        s.select_feed(feedly_feed);
+        let (local_feed, second_feed) = two_unfiled_sources(&mut s);
+        s.select_feed(second_feed);
         let fixture = menu_fixture(s);
 
         fixture.window.invoke_remove_feed(local_feed as i32);
@@ -4051,21 +3990,21 @@ mod tests {
         fixture.window.invoke_rename_folder(9, "Other".into());
         assert_eq!(fixture.rename_name().as_deref(), Some("Other"));
 
-        assert_eq!(fixture.state.borrow().selected, Selection::Feed(feedly_feed));
+        assert_eq!(fixture.state.borrow().selected, Selection::Feed(second_feed));
     }
 
     #[test]
     fn removing_the_selected_feed_from_the_menu_disables_its_actions() {
         let mut s = test_state();
-        let (_, feedly_feed) = two_unfiled_sources(&mut s);
-        s.select_feed(feedly_feed);
+        let (_, second_feed) = two_unfiled_sources(&mut s);
+        s.select_feed(second_feed);
         let fixture = menu_fixture(s);
         assert!(fixture.window.get_remove_feed_action().enabled);
 
         fixture.click("Edit", "Remove Feed");
         click_dialog_button(fixture.removal.borrow().as_ref().unwrap(), "Remove");
 
-        assert!(!feed_exists(&fixture.state, feedly_feed));
+        assert!(!feed_exists(&fixture.state, second_feed));
         assert!(!fixture.window.get_remove_feed_action().enabled);
         assert!(!fixture.window.get_mark_all_read_action().enabled);
     }
@@ -4074,8 +4013,8 @@ mod tests {
     fn removing_the_selected_source_from_the_menu_disables_its_actions() {
         let mut s = test_state();
         two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
-        s.select_source(feedly);
+        let second = source_ids(&s)[1];
+        s.select_source(second);
         let fixture = menu_fixture(s);
         assert!(fixture.window.get_remove_source_action().enabled);
 
@@ -4182,8 +4121,8 @@ mod tests {
     #[test]
     fn the_edit_items_stay_enabled_while_the_sidebar_is_hidden() {
         let mut s = test_state();
-        let (_, feedly_feed) = two_unfiled_sources(&mut s);
-        s.select_feed(feedly_feed);
+        let (_, second_feed) = two_unfiled_sources(&mut s);
+        s.select_feed(second_feed);
         let fixture = menu_fixture(s);
         fixture.click("View", "Hide Sidebar");
         assert!(!fixture.window.get_sidebar_visible());
@@ -4192,7 +4131,7 @@ mod tests {
         fixture.click("Edit", "Remove Feed");
 
         assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the feed “https://b.example/feed”?"));
-        assert_eq!(fixture.state.borrow().selected, Selection::Feed(feedly_feed));
+        assert_eq!(fixture.state.borrow().selected, Selection::Feed(second_feed));
     }
 
     // ── Headers, feed names and placeholders ───────────────────────────────────
@@ -4244,14 +4183,14 @@ mod tests {
     #[test]
     fn the_list_header_names_a_source_and_counts_its_unread_articles() {
         let mut s = test_state();
-        let (_, feedly_feed) = two_unfiled_sources(&mut s);
-        s.store.mark_read(s.store.get_articles_for_feed(feedly_feed).unwrap()[0].id).unwrap();
-        let feedly = source_ids(&s)[1];
+        let (_, second_feed) = two_unfiled_sources(&mut s);
+        s.store.mark_read(s.store.get_articles_for_feed(second_feed).unwrap()[0].id).unwrap();
+        let second = source_ids(&s)[1];
         s.load_source(1);
 
         assert_eq!(list_header(&s.selected, &s.source_states, &s.current_articles), ("Local".to_string(), Some(2)));
-        s.load_source(feedly);
-        assert_eq!(list_header(&s.selected, &s.source_states, &s.current_articles), ("Feedly".to_string(), Some(0)));
+        s.load_source(second);
+        assert_eq!(list_header(&s.selected, &s.source_states, &s.current_articles), ("Second".to_string(), Some(0)));
     }
 
     #[test]
@@ -4269,14 +4208,14 @@ mod tests {
     #[test]
     fn the_list_header_names_the_unfiled_folder_of_its_source() {
         let mut s = test_state();
-        let (_, feedly_feed) = two_unfiled_sources(&mut s);
-        let feedly = source_ids(&s)[1];
-        s.load_folder(feedly, UNFILED_FOLDER_ID);
+        let (_, second_feed) = two_unfiled_sources(&mut s);
+        let second = source_ids(&s)[1];
+        s.load_folder(second, UNFILED_FOLDER_ID);
 
         let (name, unread) = list_header(&s.selected, &s.source_states, &s.current_articles);
 
         assert_eq!((name.as_str(), unread), ("Unfiled", Some(1)));
-        assert_eq!(s.current_articles[0].feed_id, feedly_feed);
+        assert_eq!(s.current_articles[0].feed_id, second_feed);
     }
 
     #[test]
@@ -4582,7 +4521,7 @@ mod tests {
         window: AppWindow,
         folder: i64,
         feed: i64,
-        feedly: i64,
+        second: i64,
         empty_feed: i64,
     }
 
@@ -4590,11 +4529,11 @@ mod tests {
     /// The local one has the folder "News" with a feed of two unread articles, and an empty feed.
     fn sidebar_fixture() -> SidebarFixture {
         let mut s = test_state();
-        let feedly = feedly_source(&s);
+        let second = second_source(&s);
         let folder = s.store.insert_folder("News").unwrap();
         let feed = s.store.insert_feed("https://a.example/feed", Some(folder)).unwrap();
         let empty_feed = s.store.insert_feed("https://c.example/feed", Some(folder)).unwrap();
-        let other = s.store.insert_feed_in_source("https://b.example/feed", None, feedly).unwrap();
+        let other = s.store.insert_feed_in_source("https://b.example/feed", None, second).unwrap();
         s.store.upsert_articles(&[article(feed, "a1"), article(feed, "a2")]).unwrap();
         s.store.upsert_articles(&[article(other, "b1")]).unwrap();
         s.reload_sidebar();
@@ -4605,7 +4544,7 @@ mod tests {
         connect_selection(&window, &state);
         ui_state::refresh(&window, &state.borrow());
         crate::ui_test::show(&window);
-        SidebarFixture { state, window, folder, feed, feedly, empty_feed }
+        SidebarFixture { state, window, folder, feed, second, empty_feed }
     }
 
     impl SidebarFixture {
@@ -4714,9 +4653,9 @@ mod tests {
         assert!(expanded(&f, SidebarKind::Folder, f.folder));
         f.click_chevron(SidebarKind::Folder, f.folder);
         assert!(!expanded(&f, SidebarKind::Folder, f.folder));
-        assert!(expanded(&f, SidebarKind::Source, f.feedly));
-        f.click_chevron(SidebarKind::Source, f.feedly);
-        assert!(!expanded(&f, SidebarKind::Source, f.feedly));
+        assert!(expanded(&f, SidebarKind::Source, f.second));
+        f.click_chevron(SidebarKind::Source, f.second);
+        assert!(!expanded(&f, SidebarKind::Source, f.second));
 
         assert_eq!(f.window.get_selected_article_id(), -1);
         assert_eq!(f.unread_in(f.feed), 2);
@@ -4770,27 +4709,28 @@ mod tests {
         tech: i64,
         news_feed: i64,
         tech_feed: i64,
-        feedly_feed: i64,
-        feedly: i64,
+        second_feed: i64,
+        second: i64,
     }
 
-    /// Local folders "News", "Empty" and "Tech", each with one feed, then a Feedly feed.
+    /// Local folders "News", "Empty" and "Tech", each with one feed.
+    /// Then a second source with one feed.
     /// Each feed has unread articles, except the one in "Empty".
     fn jump_fixture() -> JumpFixture {
         let mut s = test_state();
-        let feedly = feedly_source(&s);
+        let second = second_source(&s);
         let news = s.store.insert_folder("News").unwrap();
         let empty = s.store.insert_folder("Empty").unwrap();
         let tech = s.store.insert_folder("Tech").unwrap();
         let news_feed = s.store.insert_feed("https://n.example/feed", Some(news)).unwrap();
         let empty_feed = s.store.insert_feed("https://e.example/feed", Some(empty)).unwrap();
         let tech_feed = s.store.insert_feed("https://t.example/feed", Some(tech)).unwrap();
-        let feedly_feed = s.store.insert_feed_in_source("https://f.example/feed", None, feedly).unwrap();
+        let second_feed = s.store.insert_feed_in_source("https://f.example/feed", None, second).unwrap();
         s.store.upsert_articles(&[article(news_feed, "n1"), article(news_feed, "n2")]).unwrap();
         s.store.upsert_articles(&[article(empty_feed, "e1")]).unwrap();
         s.store.mark_all_read_feed(empty_feed).unwrap();
         s.store.upsert_articles(&[article(tech_feed, "t1"), article(tech_feed, "t2")]).unwrap();
-        s.store.upsert_articles(&[article(feedly_feed, "f1")]).unwrap();
+        s.store.upsert_articles(&[article(second_feed, "f1")]).unwrap();
         s.reload_sidebar();
         let window = crate::ui_test::new_window();
         window.set_feed_items(ModelRc::from(s.feed_model.clone()));
@@ -4800,8 +4740,8 @@ mod tests {
         connect_mark_all_read(&window, &state);
         ui_state::refresh(&window, &state.borrow());
         crate::ui_test::show(&window);
-        let f = SidebarFixture { state, window, folder: news, feed: news_feed, feedly, empty_feed };
-        JumpFixture { f, news, tech, news_feed, tech_feed, feedly_feed, feedly }
+        let f = SidebarFixture { state, window, folder: news, feed: news_feed, second, empty_feed };
+        JumpFixture { f, news, tech, news_feed, tech_feed, second_feed, second }
     }
 
     impl JumpFixture {
@@ -4831,13 +4771,13 @@ mod tests {
 
         j.mark_all_read();
 
-        assert_eq!(j.selected(), Selection::Folder { source_id: j.feedly, folder_id: UNFILED_FOLDER_ID });
+        assert_eq!(j.selected(), Selection::Folder { source_id: j.second, folder_id: UNFILED_FOLDER_ID });
     }
 
     #[test]
     fn mark_all_read_in_a_folder_wraps_past_the_end() {
         let j = jump_fixture();
-        j.f.window.invoke_folder_selected(j.feedly as i32, UNFILED_FOLDER_ID as i32);
+        j.f.window.invoke_folder_selected(j.second as i32, UNFILED_FOLDER_ID as i32);
 
         j.mark_all_read();
 
@@ -4851,7 +4791,7 @@ mod tests {
 
         j.mark_all_read();
 
-        assert_eq!(j.selected(), Selection::Source(j.feedly));
+        assert_eq!(j.selected(), Selection::Source(j.second));
     }
 
     #[test]
@@ -4867,7 +4807,7 @@ mod tests {
     #[test]
     fn mark_all_read_in_a_feed_wraps_past_the_end() {
         let j = jump_fixture();
-        j.f.window.invoke_feed_selected(j.feedly_feed as i32);
+        j.f.window.invoke_feed_selected(j.second_feed as i32);
 
         j.mark_all_read();
 
@@ -4881,12 +4821,12 @@ mod tests {
             j.f.state.borrow().store.mark_all_read_feed(feed).unwrap();
         }
         j.f.state.borrow_mut().reload_sidebar();
-        j.f.window.invoke_feed_selected(j.feedly_feed as i32);
+        j.f.window.invoke_feed_selected(j.second_feed as i32);
 
         j.mark_all_read();
 
-        assert_eq!(j.selected(), Selection::Feed(j.feedly_feed));
-        assert_eq!(j.f.unread_in(j.feedly_feed), 0);
+        assert_eq!(j.selected(), Selection::Feed(j.second_feed));
+        assert_eq!(j.f.unread_in(j.second_feed), 0);
         assert!(j.f.state.borrow().current_articles.iter().all(|a| a.is_read));
         assert_eq!(j.f.window.get_selected_article_id(), -1);
     }
@@ -4913,7 +4853,7 @@ mod tests {
 
         j.mark_all_read();
 
-        assert_eq!(j.selected(), Selection::Feed(j.feedly_feed));
+        assert_eq!(j.selected(), Selection::Feed(j.second_feed));
     }
 
     #[test]
@@ -4937,7 +4877,7 @@ mod tests {
 
         j.f.window.set_focused_panel(0);
         crate::ui_test::press_key(&j.f.window, "l");
-        assert_eq!(j.selected(), Selection::Feed(j.feedly_feed));
+        assert_eq!(j.selected(), Selection::Feed(j.second_feed));
     }
 
     #[test]

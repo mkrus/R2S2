@@ -1,4 +1,4 @@
-use crate::model::{Article, Feed, FeedlyCredentials, Folder, Source};
+use crate::model::{Article, Feed, Folder, Source, SourceKind};
 
 // ── Article store ─────────────────────────────────────────────────────────────
 
@@ -48,8 +48,7 @@ pub trait FeedStore {
 
 pub trait SourceStore {
     fn get_sources(&self) -> anyhow::Result<Vec<Source>>;
-    fn insert_feedly_source(&self, name: &str, creds: &FeedlyCredentials) -> anyhow::Result<i64>;
-    fn update_feedly_credentials(&self, source_id: i64, creds: &FeedlyCredentials) -> anyhow::Result<()>;
+    fn insert_source(&self, kind: SourceKind, name: &str) -> anyhow::Result<i64>;
     fn delete_source(&self, source_id: i64) -> anyhow::Result<()>;
     fn set_source_expanded(&self, source_id: i64, expanded: bool) -> anyhow::Result<()>;
 }
@@ -157,11 +156,8 @@ impl SourceStore for SqliteStore {
     fn get_sources(&self) -> anyhow::Result<Vec<Source>> {
         self.get_sources()
     }
-    fn insert_feedly_source(&self, name: &str, creds: &FeedlyCredentials) -> anyhow::Result<i64> {
-        self.insert_feedly_source(name, creds)
-    }
-    fn update_feedly_credentials(&self, source_id: i64, creds: &FeedlyCredentials) -> anyhow::Result<()> {
-        self.update_feedly_credentials(source_id, creds)
+    fn insert_source(&self, kind: SourceKind, name: &str) -> anyhow::Result<i64> {
+        self.insert_source(kind, name)
     }
     fn delete_source(&self, source_id: i64) -> anyhow::Result<()> {
         self.delete_source(source_id)

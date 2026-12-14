@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::Context;
 use rusqlite::Connection;
 
-use crate::model::{Article, Feed, FeedlyCredentials, Folder, Source};
+use crate::model::{Article, Feed, Folder, Source, SourceKind};
 use crate::store::FeedMetaUpdate;
 
 /// Wraps a SQLite connection and exposes all persistence operations.
@@ -34,12 +34,8 @@ impl SqliteStore {
         queries::get_sources(&self.conn)
     }
 
-    pub fn insert_feedly_source(&self, name: &str, creds: &FeedlyCredentials) -> anyhow::Result<i64> {
-        queries::insert_feedly_source(&self.conn, name, creds)
-    }
-
-    pub fn update_feedly_credentials(&self, source_id: i64, creds: &FeedlyCredentials) -> anyhow::Result<()> {
-        queries::update_feedly_credentials(&self.conn, source_id, creds)
+    pub fn insert_source(&self, kind: SourceKind, name: &str) -> anyhow::Result<i64> {
+        queries::insert_source(&self.conn, kind, name)
     }
 
     pub fn delete_source(&self, source_id: i64) -> anyhow::Result<()> {

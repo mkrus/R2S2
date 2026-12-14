@@ -48,8 +48,3 @@ Each gap below is known and open.
 - The owner check that N and L do not fire in a dialog text field ran on macOS only.
   It passes because the Article menu is gone while a dialog has focus.
   If Slint keeps the main menu while a dialog has focus, the check must run again.
-
-## Feedly
-
-- The UI has no caller for the Feedly login.
-  `SyncCommand::ConnectFeedly` and the Feedly code in `r2s2-core` stay.

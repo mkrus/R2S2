@@ -10,14 +10,12 @@ pub const LOCAL_SOURCE_ID: i64 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceKind {
     Local,
-    Feedly,
 }
 
 impl SourceKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             SourceKind::Local => "local",
-            SourceKind::Feedly => "feedly",
         }
     }
 }
@@ -27,32 +25,21 @@ impl std::str::FromStr for SourceKind {
     fn from_str(s: &str) -> anyhow::Result<Self> {
         match s {
             "local" => Ok(SourceKind::Local),
-            "feedly" => Ok(SourceKind::Feedly),
             other => anyhow::bail!("unknown source kind: {other}"),
         }
     }
 }
 
-/// OAuth tokens for a Feedly account.
-#[derive(Debug, Clone)]
-pub struct FeedlyCredentials {
-    pub access_token: String,
-    pub refresh_token: String,
-    pub token_expires_at: Option<DateTime<Utc>>,
-    pub feedly_user_id: String,
-}
-
-/// A subscription source (Local or a Feedly account).
+/// A subscription source.
 #[derive(Debug, Clone)]
 pub struct Source {
     pub id: i64,
     pub kind: SourceKind,
     pub name: String,
-    pub feedly_credentials: Option<FeedlyCredentials>,
     pub expanded: bool,
 }
 
-/// A feed folder (maps to an OPML outline group or Feedly category).
+/// A feed folder (maps to an OPML outline group).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
     pub id: i64,
@@ -72,7 +59,6 @@ pub struct Feed {
     pub site_url: Option<String>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
-    pub feedly_id: Option<String>,
     pub position: i32,
 }
 
@@ -89,7 +75,6 @@ pub struct Article {
     pub published_at: Option<DateTime<Utc>>,
     pub is_read: bool,
     pub is_starred: bool,
-    pub feedly_entry_id: Option<String>,
 }
 
 /// In-memory folder node including its child feeds and expand state.

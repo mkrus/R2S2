@@ -1,83 +1,38 @@
 use anyhow::Context;
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::model::{Article, Feed, FeedlyCredentials, Folder, Source, SourceKind, UNFILED_FOLDER_ID};
+use crate::model::{Article, Feed, Folder, Source, SourceKind, UNFILED_FOLDER_ID};
 use crate::store::FeedMetaUpdate;
 
 // ── Sources ───────────────────────────────────────────────────────────────────
 
 pub fn get_sources(conn: &Connection) -> anyhow::Result<Vec<Source>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, kind, name, access_token, refresh_token, token_expires_at, feedly_user_id, expanded
-         FROM sources ORDER BY id",
-    )?;
+    let mut stmt = conn.prepare("SELECT id, kind, name, expanded FROM sources ORDER BY id")?;
     let sources = stmt
         .query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(3)?,
             ))
         })?
         .map(|r| {
-            let (id, kind_str, name, access_token, refresh_token, token_expires_at, feedly_user_id, expanded) = r?;
+            let (id, kind_str, name, expanded) = r?;
             let kind = kind_str.parse::<SourceKind>()?;
-            let feedly_credentials = match (access_token, refresh_token, feedly_user_id) {
-                (Some(at), Some(rt), Some(uid)) => Some(FeedlyCredentials {
-                    access_token: at,
-                    refresh_token: rt,
-                    token_expires_at: token_expires_at.and_then(|s| s.parse().ok()),
-                    feedly_user_id: uid,
-                }),
-                _ => None,
-            };
-            Ok(Source { id, kind, name, feedly_credentials, expanded: expanded != 0 })
+            Ok(Source { id, kind, name, expanded: expanded != 0 })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(sources)
 }
 
-pub fn insert_feedly_source(
-    conn: &Connection,
-    name: &str,
-    creds: &FeedlyCredentials,
-) -> anyhow::Result<i64> {
+pub fn insert_source(conn: &Connection, kind: SourceKind, name: &str) -> anyhow::Result<i64> {
     conn.execute(
-        "INSERT INTO sources (kind, name, access_token, refresh_token, token_expires_at, feedly_user_id)
-         VALUES ('feedly', ?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![
-            name,
-            creds.access_token,
-            creds.refresh_token,
-            creds.token_expires_at.map(|dt| dt.to_rfc3339()),
-            creds.feedly_user_id,
-        ],
-    )?;
+        "INSERT INTO sources (kind, name) VALUES (?1, ?2)",
+        rusqlite::params![kind.as_str(), name],
+    )
+    .context("insert_source")?;
     Ok(conn.last_insert_rowid())
-}
-
-pub fn update_feedly_credentials(
-    conn: &Connection,
-    source_id: i64,
-    creds: &FeedlyCredentials,
-) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE sources SET access_token=?1, refresh_token=?2, token_expires_at=?3, feedly_user_id=?4
-         WHERE id=?5",
-        rusqlite::params![
-            creds.access_token,
-            creds.refresh_token,
-            creds.token_expires_at.map(|dt| dt.to_rfc3339()),
-            creds.feedly_user_id,
-            source_id,
-        ],
-    )?;
-    Ok(())
 }
 
 pub fn delete_source(conn: &Connection, source_id: i64) -> anyhow::Result<()> {
@@ -162,7 +117,7 @@ pub fn rename_folder(conn: &Connection, folder_id: i64, name: &str) -> anyhow::R
 pub fn get_feeds(conn: &Connection) -> anyhow::Result<Vec<Feed>> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, source_id, folder_id, url, title, site_url, etag, last_modified, feedly_id, position
+            "SELECT id, source_id, folder_id, url, title, site_url, etag, last_modified, position
              FROM feeds ORDER BY position, id",
         )
         .context("prepare get_feeds")?;
@@ -177,8 +132,7 @@ pub fn get_feeds(conn: &Connection) -> anyhow::Result<Vec<Feed>> {
                 site_url: r.get(5)?,
                 etag: r.get(6)?,
                 last_modified: r.get(7)?,
-                feedly_id: r.get(8)?,
-                position: r.get(9)?,
+                position: r.get(8)?,
             })
         })
         .context("query get_feeds")?;
@@ -254,7 +208,6 @@ fn row_to_article(r: &rusqlite::Row<'_>) -> rusqlite::Result<Article> {
         published_at,
         is_read: r.get::<_, i32>(7)? != 0,
         is_starred: r.get::<_, i32>(8)? != 0,
-        feedly_entry_id: None,
     })
 }
 
@@ -486,7 +439,6 @@ mod tests {
             published_at: None,
             is_read,
             is_starred: false,
-            feedly_entry_id: None,
         }
     }
 
@@ -599,36 +551,30 @@ mod tests {
             .all(|a| a.is_read));
     }
 
-    /// Two sources: the local one with a foldered and an unfiled feed, and a Feedly one.
-    /// Returns the Feedly source id and the two feed ids in the local source.
+    /// The local source with a foldered and an unfiled feed, and a second source with one feed.
+    /// Returns the second source id and the two feed ids in the local source.
     fn two_sources(db: &Connection) -> (i64, i64, i64) {
-        let creds = FeedlyCredentials {
-            access_token: "access".into(),
-            refresh_token: "refresh".into(),
-            token_expires_at: None,
-            feedly_user_id: "user".into(),
-        };
-        let feedly = insert_feedly_source(db, "Feedly", &creds).unwrap();
+        let second = insert_source(db, SourceKind::Local, "Second").unwrap();
         let folder_id = insert_folder(db, "Tech").unwrap();
         let foldered = insert_feed(db, "https://a.com/rss", Some(folder_id)).unwrap();
         let unfiled = insert_feed(db, "https://b.com/rss", None).unwrap();
-        let other = insert_feed_in_source(db, "https://c.com/rss", None, feedly).unwrap();
+        let other = insert_feed_in_source(db, "https://c.com/rss", None, second).unwrap();
         upsert_articles(db, &[make_article(foldered, "a1", false)]).unwrap();
         upsert_articles(db, &[make_article(unfiled, "b1", false)]).unwrap();
         upsert_articles(db, &[make_article(other, "c1", false)]).unwrap();
-        (feedly, foldered, unfiled)
+        (second, foldered, unfiled)
     }
 
     #[test]
     fn articles_for_source_lists_every_feed_of_the_source() {
         let db = test_db();
-        let (feedly, foldered, unfiled) = two_sources(&db);
+        let (second, foldered, unfiled) = two_sources(&db);
 
         let local = get_articles_for_source(&db, 1).unwrap();
         let mut feeds: Vec<i64> = local.iter().map(|a| a.feed_id).collect();
         feeds.sort();
         assert_eq!(feeds, [foldered, unfiled]);
-        assert_eq!(get_articles_for_source(&db, feedly).unwrap().len(), 1);
+        assert_eq!(get_articles_for_source(&db, second).unwrap().len(), 1);
     }
 
     #[test]
@@ -648,12 +594,12 @@ mod tests {
     #[test]
     fn mark_all_read_source_stays_in_its_source() {
         let db = test_db();
-        let (feedly, _, _) = two_sources(&db);
+        let (second, _, _) = two_sources(&db);
 
         super::mark_all_read_source(&db, 1).unwrap();
 
         assert!(get_articles_for_source(&db, 1).unwrap().iter().all(|a| a.is_read));
-        assert!(get_articles_for_source(&db, feedly).unwrap().iter().all(|a| !a.is_read));
+        assert!(get_articles_for_source(&db, second).unwrap().iter().all(|a| !a.is_read));
     }
 
     #[test]

@@ -179,15 +179,14 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The Behavior > Menu bar line "A menu item is disabled while its action cannot run" covers the menus only.
   No menu item and no status line shows the reason, because only a toolbar button has a tooltip.
   The toolbar button of a disabled action has a tooltip with the reason, as the Toolbar section says.
-- No menu and no toolbar offers Connect Feedly.
-  The Feedly code stays.
-  A Feedly source that already exists still shows in the sidebar, and Remove Source works on it.
+- The app offers no Feedly login.
+  The local source (id 1) is the only source that the app makes, so the sidebar shows no source header.
 - Remove Feed and Remove Source ask for confirmation first, from the menus and the context menu.
   A small dialog names the feed or the source that the action acts on, and says what goes with it.
   It has Remove and Cancel buttons.
   Cancel has the initial focus, so Enter does not remove.
   Escape cancels.
-  The removal is local: a Feedly account does not change, and the dialog says so.
+  The removal is local, and the dialog says so: "This removes it from R2S2 only."
 - Remove Feed, Rename Folder and Remove Source in the menus act on the selected sidebar row.
   In the context menu they act on the row that the menu opened on, and do not change the selection.
   Each is disabled unless the selected row is of its kind: a feed, a folder or a source.
@@ -376,7 +375,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   `SyncStarted` goes out when a sync starts, and `SyncDone` when it is done.
   A sync is each fetch run of the sync loop.
   The runs are the first refresh at start, the timed refresh, Refresh All, Refresh Feed, and the fetch of a newly added feed (`SyncCommand::AddFeed`).
-  The Feedly login fetches nothing, so it is not a sync.
   The sync state is "running" from the started event to the done event.
   One loop run sends one started event and one done event, and the pairs never nest.
   Each started event is followed by exactly one done event, on every path, errors included.
@@ -390,6 +388,18 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The indicator takes no fixed width, so it clips no button at the minimum window width.
 - A sync error stays in the log.
   The window shows no error.
+
+### Database
+
+- The database has schema version 3.
+  When the app opens a database with an older version, it updates the database step by step to version 3.
+  Each step sets its own version number.
+  The step to version 3 is one transaction, with its version number.
+  That step deletes each Feedly source, with its folders, feeds, articles and tokens.
+  After it, `sources` has only the columns `id`, `kind`, `name` and `expanded`, and `kind` can only be `local`.
+  `feeds` loses the column `feedly_id`.
+  The local source and its folders, feeds and articles do not change.
+  If the step to version 3 fails, the database stays at version 2, and the app stops with the error.
 
 ### Appearance
 
@@ -417,19 +427,4 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-- **Not built:** The app offers no Feedly login.
-  The local source (id 1) is the only source that the app makes, so the sidebar shows no source header.
-  This replaces the whole Behavior > Actions bullet that starts "No menu and no toolbar offers Connect Feedly.", all three lines.
-  It also removes the Behavior > Sync status line "The Feedly login fetches nothing, so it is not a sync."
-- **Not built:** The database has schema version 3.
-  When the app opens a database with an older version, it updates the database step by step to version 3.
-  Each step sets its own version number.
-  The step to version 3 is one transaction, with its version number.
-  That step deletes each Feedly source, with its folders, feeds, articles and tokens.
-  After it, `sources` has only the columns `id`, `kind`, `name` and `expanded`, and `kind` can only be `local`.
-  `feeds` loses the column `feedly_id`.
-  The local source and its folders, feeds and articles do not change.
-  If the step to version 3 fails, the database stays at version 2, and the app stops with the error.
-- **Not built:** The removal dialog says nothing about Feedly.
-  This replaces the Behavior > Actions line "The removal is local: a Feedly account does not change, and the dialog says so."
-  The new line is "The removal is local, and the dialog says so: "This removes it from R2S2 only.""
+No rule is planned.

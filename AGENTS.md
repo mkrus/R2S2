@@ -1,7 +1,7 @@
 # R2S2
 
 R2S2 is a desktop feed reader, written in Rust with the Slint UI toolkit.
-`crates/r2s2-core` holds the store, the feed fetch and parse code, the sync loop and the Feedly login.
+`crates/r2s2-core` holds the store, the feed fetch and parse code, and the sync loop.
 `crates/r2s2-slint` holds the app and its `.slint` files.
 Mike Krus owns the project and makes the decisions.
 The agent facts, such as paths, commands and known traps, are in `.claude/agent-profile.md`.
@@ -50,7 +50,7 @@ The agent facts, such as paths, commands and known traps, are in `.claude/agent-
 - Before a push, `cargo build --release -p r2s2` passes too.
 - Each new behavior has a test that was seen to fail without it.
 - The review has ended.
-- The report names each check that could not run, such as a step that needs the Feedly login or the owner's screen.
+- The report names each check that could not run, such as a step that needs the owner's screen.
 
 ## Decisions
 

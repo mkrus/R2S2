@@ -97,15 +97,14 @@ The facts for the UI design stage.
 
 ## Never
 
-- Never read the app's database: it holds the owner's Feedly tokens.
+- Never read the app's database: it holds the owner's data.
   It is `~/Library/Application Support/R2S2/r2s2.db` on macOS, and `$XDG_DATA_HOME/R2S2/r2s2.db` or `~/.local/share/R2S2/r2s2.db` on Linux.
-- Never run the Feedly login: it opens the owner's browser and reaches `cloud.feedly.com`.
 - Never push, and never change the remote: the owner pushes.
 
 ## Git
 
 - Commit author: `mike@hupahup.com`
-- Commit prefixes: `feat:`, `fix:`, `refactor:`, `build:`, `chore:`, `perf:`, `docs:`, with a scope such as `(slint)`, `(core)`, `(sync)`, `(feedly)` or `(deps)`
+- Commit prefixes: `feat:`, `fix:`, `refactor:`, `build:`, `chore:`, `perf:`, `docs:`, with a scope such as `(slint)`, `(core)`, `(sync)` or `(deps)`
 - Subagents work in the worktree the brief names, with plain `git`.
 - The coordinator's history tool: plain `git`
 - Branches start from: `master`
@@ -127,7 +126,6 @@ none: no rules file names one.
 
 Questions this product always raises, on top of the generic list.
 
-- **Feedly:** an effect on Feedly sources, their tokens or the login.
 - **Sources:** with one source, the sidebar hides the source headers.
   With two or more, it shows them.
   A sidebar change must work in both.

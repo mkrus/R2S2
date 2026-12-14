@@ -179,7 +179,6 @@ mod tests {
             published_at: None,
             is_read,
             is_starred: false,
-            feedly_entry_id: None,
         }
     }
 
@@ -197,7 +196,6 @@ mod tests {
                     site_url: None,
                     etag: None,
                     last_modified: None,
-                    feedly_id: None,
                     position: 0,
                 })
                 .collect(),

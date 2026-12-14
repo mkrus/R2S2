@@ -202,10 +202,10 @@ mod tests {
         let feeds = vec![
             Feed { id: 10, source_id: 1, folder_id: Some(1), url: "https://a.com/rss".into(),
                    title: None, site_url: None, etag: None, last_modified: None,
-                   feedly_id: None, position: 0 },
+                   position: 0 },
             Feed { id: 20, source_id: 1, folder_id: None, url: "https://b.com/rss".into(),
                    title: None, site_url: None, etag: None, last_modified: None,
-                   feedly_id: None, position: 0 },
+                   position: 0 },
         ];
         let states = build_folder_states(1, folders, feeds, &store).unwrap();
         assert_eq!(states.len(), 2); // Tech + Unfiled
@@ -222,7 +222,7 @@ mod tests {
         let feeds = vec![
             Feed { id: 10, source_id: 1, folder_id: Some(1), url: "https://a.com/rss".into(),
                    title: None, site_url: None, etag: None, last_modified: None,
-                   feedly_id: None, position: 0 },
+                   position: 0 },
         ];
         let states = build_folder_states(1, folders, feeds, &store).unwrap();
         assert_eq!(states.len(), 1);
@@ -232,7 +232,7 @@ mod tests {
     fn unfiled_feed(id: i64, source_id: i64) -> Feed {
         Feed { id, source_id, folder_id: None, url: format!("https://{id}.example/rss"),
                title: None, site_url: None, etag: None, last_modified: None,
-               feedly_id: None, position: 0 }
+               position: 0 }
     }
 
     #[test]
@@ -250,7 +250,6 @@ mod tests {
             id,
             kind: crate::model::SourceKind::Local,
             name: format!("Source {id}"),
-            feedly_credentials: None,
             expanded: true,
         };
         let feeds = vec![unfiled_feed(10, 1), unfiled_feed(20, 2)];

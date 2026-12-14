@@ -65,7 +65,6 @@ fn entry_to_article(entry: feed_rs::model::Entry, feed_id: i64) -> Article {
         published_at,
         is_read: false,
         is_starred: false,
-        feedly_entry_id: None,
     }
 }
 

@@ -46,7 +46,6 @@ mod tests {
             published_at: None,
             is_read: false,
             is_starred: false,
-            feedly_entry_id: None,
         }
     }
 

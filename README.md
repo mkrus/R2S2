@@ -49,11 +49,11 @@ The menus show the other shortcuts.
 
 ## Project layout
 
-- `crates/r2s2-core`: the store, the feed fetch and parse code, the sync loop and the Feedly login.
+- `crates/r2s2-core`: the store, the feed fetch and parse code, and the sync loop.
 - `crates/r2s2-slint`: the app and its `.slint` files.
 - `docs/spec/`: what the app does.
 - `docs/known-gaps.md`: the known open problems.
-  For example, the app has no menu item for the Feedly login yet.
+  For example, the accessible names reach no assistive technology.
 
 ## Development
 
