@@ -1,4 +1,4 @@
-import { Button, Palette } from "std-widgets.slint";
+import { Button, Palette, Spinner } from "std-widgets.slint";
 import { ActionState, TipText, ToolbarTips } from "types.slint";
 
 component ToolSep inherits Rectangle {
@@ -87,6 +87,7 @@ export component Toolbar inherits Rectangle {
     in property <ActionState> mark-all-read-action;
     in property <ActionState> open-in-browser-action;
     in property <ToolbarTips> tips;
+    in property <bool> busy;
 
     callback toggle-sidebar();
     callback add-feed();
@@ -227,6 +228,23 @@ export component Toolbar inherits Rectangle {
 
         Rectangle {
             horizontal-stretch: 1;
+        }
+
+        // At the right end, while a sync runs.
+        if root.busy : busy-box := HorizontalLayout {
+            spacing: 6px;
+
+            spinner := Spinner {
+                indeterminate: true;
+                accessible-label: "Sync running";
+            }
+
+            busy-text := Text {
+                text: "Syncing…";
+                font-size: 13px;
+                vertical-alignment: center;
+                color: Palette.foreground.with-alpha(85%);
+            }
         }
     }
 

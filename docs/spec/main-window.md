@@ -282,7 +282,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A run that fetches nothing sends the pair with no other update between.
   Examples are a run with no feeds, a failed `get_feeds`, and a feed id that is not found.
 - The app keeps the sync state as `sync_running`, and copies it to the window property `sync-running`.
-  No part of the window reads that property yet.
+  The toolbar reads it to show the busy indicator.
+- While the sync state is running, the right end of the toolbar shows a busy indicator.
+  It is a spinner with the accessible label "Sync running", and the text "Syncing…".
+  Both go when the sync state is no longer running.
+  The indicator takes no fixed width, so it clips no button at the minimum window width.
 - A sync error stays in the log.
   The window shows no error.
 
@@ -293,12 +297,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: The Article menu shows N on Next Unread and L on Mark All Read.
   Each menu item has the same key as its key binding.
   Neither key fires while a text field has focus.
-
-### Sync status
-
-- **Not built**: While the sync state is running, the right end of the toolbar shows a busy indicator.
-  It is a spinner with the accessible label "Sync running", and the text "Syncing…".
-  Both go when the sync state is no longer running.
 
 ### Layout
 

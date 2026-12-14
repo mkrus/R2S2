@@ -1338,6 +1338,80 @@ mod tests {
         assert_eq!(shown_tooltip(&window), None);
     }
 
+    fn busy_parts(window: &AppWindow) -> (Vec<ElementHandle>, Vec<ElementHandle>) {
+        let query = |id: &str| {
+            i_slint_backend_testing::ElementQuery::from_root(window).match_id(id).find_all()
+        };
+        (query("Toolbar::spinner"), query("Toolbar::busy-text"))
+    }
+
+    #[test]
+    fn the_busy_indicator_shows_with_its_label_and_text_while_a_sync_runs_and_goes_after() {
+        let window = new_window();
+        show(&window);
+        apply_inputs(&window, idle_inputs());
+        let (spinners, texts) = busy_parts(&window);
+        assert_eq!((spinners.len(), texts.len()), (0, 0));
+
+        apply_inputs(&window, ActionInputs { sync_running: true, ..idle_inputs() });
+
+        let (spinners, texts) = busy_parts(&window);
+        assert_eq!(spinners.len(), 1);
+        assert_eq!(spinners[0].accessible_label().as_deref(), Some("Sync running"));
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].accessible_label().as_deref(), Some("Syncing…"));
+        let toolbar = find_by_type(&window, "Toolbar");
+        // The toolbar's right padding is 14 px, so the text ends within 20 px of the edge.
+        const RIGHT_SLACK: f32 = 20.0;
+        // Centering may differ by this much, for rounding.
+        const CENTER_TOLERANCE: f32 = 1.0;
+        let right = |e: &ElementHandle| e.absolute_position().x + e.size().width;
+        let end = toolbar.absolute_position().x + toolbar.size().width;
+        assert!(right(&texts[0]) <= end && right(&texts[0]) > end - RIGHT_SLACK, "at the right end");
+        assert!(spinners[0].absolute_position().x < texts[0].absolute_position().x);
+        let middle = toolbar.absolute_position().y + toolbar.size().height / 2.0;
+        for e in [&spinners[0], &texts[0]] {
+            let center = e.absolute_position().y + e.size().height / 2.0;
+            assert!((center - middle).abs() <= CENTER_TOLERANCE, "centered on the toolbar: {center} vs {middle}");
+        }
+
+        apply_inputs(&window, idle_inputs());
+
+        let (spinners, texts) = busy_parts(&window);
+        assert_eq!((spinners.len(), texts.len()), (0, 0));
+    }
+
+    #[test]
+    fn at_the_minimum_window_width_a_running_sync_clips_and_moves_no_toolbar_button() {
+        let window = new_window();
+        show(&window);
+        resize(&window, 600);
+        apply_inputs(&window, idle_inputs());
+        let boxes = |w: &AppWindow| -> Vec<(f32, f32)> {
+            tool_buttons(w)
+                .iter()
+                .map(|b| (b.button.absolute_position().x, b.button.size().width))
+                .collect()
+        };
+        let before = boxes(&window);
+
+        apply_inputs(&window, ActionInputs { sync_running: true, ..idle_inputs() });
+
+        assert_eq!(boxes(&window), before, "no button moves or shrinks");
+        let (spinners, texts) = busy_parts(&window);
+        let last = before.last().unwrap();
+        let text = &texts[0];
+        let end = find_by_type(&window, "Toolbar").size().width;
+        assert!(spinners[0].absolute_position().x >= last.0 + last.1, "right of the last button");
+        assert!(text.absolute_position().x + text.size().width <= end, "inside the toolbar");
+        let narrow_width = text.size().width;
+        resize(&window, 1200);
+        let (_, wide) = busy_parts(&window);
+        assert_eq!(narrow_width, wide[0].size().width, "the text is not elided");
+        // "Syncing…" at 13 px measures 52 px in the test font.
+        assert!(narrow_width >= 50.0, "the full text shows: {narrow_width}");
+    }
+
     #[test]
     fn a_disabled_button_describes_its_reason_and_an_enabled_one_does_not() {
         let window = new_window();
