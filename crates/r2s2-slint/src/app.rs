@@ -940,6 +940,61 @@ impl WindowState {
     }
 }
 
+/// Save the window state and the pane widths.
+fn save_session(window: &AppWindow, store: &SqliteStore) {
+    let window_state = WindowState::of(window.window());
+    let sw = window.get_sidebar_width();
+    let alw = window.get_article_list_width();
+    if let Err(e) = window_state.save(store) {
+        log::warn!("session_save: {e}");
+    }
+    if let Err(e) = store.session_save("sidebar_width", &sw.to_string()) {
+        log::warn!("session_save: {e}");
+    }
+    if let Err(e) = store.session_save("article_list_width", &alw.to_string()) {
+        log::warn!("session_save: {e}");
+    }
+    log::info!("session save: {window_state:?} sidebar={sw} list={alw}");
+}
+
+/// Save the session, then end the event loop.
+fn quit(window: &AppWindow, store: &SqliteStore) {
+    save_session(window, store);
+    if let Err(e) = slint::quit_event_loop() {
+        log::warn!("quit_event_loop: {e}");
+    }
+}
+
+/// Connect the Quit item of the File menu.
+fn connect_quit(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_quit({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(win) = window_weak.upgrade() {
+                quit(&win, &state.borrow().store);
+            }
+        }
+    });
+}
+
+/// Send the refresh commands of the View menu to the sync loop.
+fn connect_refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_refresh_all({
+        let state = state.clone();
+        move || state.borrow().send_command(SyncCommand::RefreshAll)
+    });
+    window.on_refresh_feed({
+        let state = state.clone();
+        move || {
+            let s = state.borrow();
+            if let Selection::Feed(id) = s.selected {
+                s.send_command(SyncCommand::RefreshFeed(id));
+            }
+        }
+    });
+}
+
 /// The row `delta` rows away from `current`, kept inside `0..len`.
 /// Without a current row, a step down goes to the first row, and a step up to the last.
 /// `len` must not be 0.
@@ -1436,24 +1491,15 @@ pub fn run() -> anyhow::Result<()> {
         let window_weak = window.as_weak();
         move || {
             if let Some(win) = window_weak.upgrade() {
-                let window_state = WindowState::of(win.window());
-                let sw = win.get_sidebar_width();
-                let alw = win.get_article_list_width();
-                let s = state.borrow();
-                if let Err(e) = window_state.save(&s.store) {
-                    log::warn!("session_save: {e}");
-                }
-                if let Err(e) = s.store.session_save("sidebar_width", &sw.to_string()) {
-                    log::warn!("session_save: {e}");
-                }
-                if let Err(e) = s.store.session_save("article_list_width", &alw.to_string()) {
-                    log::warn!("session_save: {e}");
-                }
-                log::info!("session save: {window_state:?} sidebar={sw} list={alw}");
+                save_session(&win, &state.borrow().store);
             }
             slint::CloseRequestResponse::HideWindow
         }
     });
+
+    connect_quit(&window, &state);
+
+    connect_refresh(&window, &state);
 
     // Before show(), so that the window opens at this size and state.
     // Without a saved size, the window opens at its preferred size.
@@ -3226,6 +3272,167 @@ mod tests {
         assert_eq!(refresh(&window), ((true, String::new()), (true, String::new())));
     }
 
+    // ── Session and refresh ───────────────────────────────────────────────────
+
+    #[test]
+    fn save_session_saves_the_pane_widths_and_the_window_size() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let window = crate::ui_test::new_window();
+        window.set_sidebar_width(251.0);
+        window.set_article_list_width(333.0);
+        window.window().set_size(slint::LogicalSize::new(900.0, 640.0));
+
+        save_session(&window, &store);
+
+        let load = |key| store.session_load(key).unwrap();
+        assert_eq!(load("sidebar_width").as_deref(), Some("251"));
+        assert_eq!(load("article_list_width").as_deref(), Some("333"));
+        assert_eq!(load("window_width").as_deref(), Some("900"));
+        assert_eq!(load("window_height").as_deref(), Some("640"));
+        assert_eq!(load("window_maximized").as_deref(), Some("false"));
+    }
+
+    /// A window with a sidebar width of 262, wired to Quit.
+    fn quit_fixture() -> (AppWindow, Rc<RefCell<AppState>>) {
+        let state = Rc::new(RefCell::new(test_state()));
+        let window = crate::ui_test::new_window();
+        window.set_sidebar_width(262.0);
+        connect_quit(&window, &state);
+        crate::ui_test::show(&window);
+        (window, state)
+    }
+
+    fn saved_sidebar_width(state: &Rc<RefCell<AppState>>) -> Option<String> {
+        state.borrow().store.session_load("sidebar_width").unwrap()
+    }
+
+    #[test]
+    fn quit_saves_the_session() {
+        let (window, state) = quit_fixture();
+
+        window.invoke_quit();
+
+        assert_eq!(saved_sidebar_width(&state).as_deref(), Some("262"));
+    }
+
+    #[test]
+    fn control_q_saves_the_session() {
+        let (window, state) = quit_fixture();
+        assert_eq!(saved_sidebar_width(&state), None);
+
+        crate::ui_test::press_chord(&window, "q", false);
+
+        assert_eq!(saved_sidebar_width(&state).as_deref(), Some("262"));
+    }
+
+    /// A shown window wired to a refresh channel, for this state.
+    fn refresh_fixture(
+        mut s: AppState,
+    ) -> (AppWindow, tmpsc::UnboundedReceiver<SyncCommand>) {
+        let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel();
+        s.tx_cmd = tx_cmd;
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        connect_refresh(&window, &state);
+        ui_state::refresh(&window, &state.borrow());
+        crate::ui_test::show(&window);
+        (window, rx_cmd)
+    }
+
+    fn commands(rx: &mut tmpsc::UnboundedReceiver<SyncCommand>) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(command) = rx.try_recv() {
+            out.push(match command {
+                SyncCommand::RefreshAll => "all".to_string(),
+                SyncCommand::RefreshFeed(id) => format!("feed {id}"),
+                _ => "other".to_string(),
+            });
+        }
+        out
+    }
+
+    fn feed_selected() -> (AppState, i64) {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+        s.select_feed(feed);
+        (s, feed)
+    }
+
+    #[test]
+    fn the_refresh_callbacks_send_their_commands() {
+        let (s, feed) = feed_selected();
+        let (window, mut rx) = refresh_fixture(s);
+
+        window.invoke_refresh_all();
+        window.invoke_refresh_feed();
+
+        assert_eq!(commands(&mut rx), ["all".to_string(), format!("feed {feed}")]);
+    }
+
+    #[test]
+    fn refresh_feed_sends_nothing_without_a_selected_feed() {
+        let (window, mut rx) = refresh_fixture(test_state());
+
+        window.invoke_refresh_feed();
+
+        assert_eq!(commands(&mut rx), Vec::<String>::new());
+    }
+
+    /// Types Control+R and Control+Shift+R.
+    fn refresh_keys(window: &AppWindow) {
+        crate::ui_test::press_chord(window, "r", false);
+        crate::ui_test::press_chord(window, "R", true);
+    }
+
+    /// Clicks Refresh All and Refresh Feed in the View menu.
+    fn refresh_items(window: &AppWindow) {
+        crate::ui_test::click_menu_item(window, "View", "Refresh All");
+        crate::ui_test::click_menu_item(window, "View", "Refresh Feed");
+    }
+
+    #[test]
+    fn the_refresh_keys_send_commands_while_enabled() {
+        let (s, feed) = feed_selected();
+        let (window, mut rx) = refresh_fixture(s);
+
+        refresh_keys(&window);
+
+        assert_eq!(commands(&mut rx), ["all".to_string(), format!("feed {feed}")]);
+    }
+
+    #[test]
+    fn the_refresh_items_send_commands_while_enabled() {
+        let (s, feed) = feed_selected();
+        let (window, mut rx) = refresh_fixture(s);
+
+        refresh_items(&window);
+
+        assert_eq!(commands(&mut rx), ["all".to_string(), format!("feed {feed}")]);
+    }
+
+    #[test]
+    fn the_refresh_keys_and_items_do_nothing_while_a_sync_runs() {
+        let (mut s, _) = feed_selected();
+        s.sync_running = true;
+        let (window, mut rx) = refresh_fixture(s);
+
+        refresh_keys(&window);
+        refresh_items(&window);
+
+        assert_eq!(commands(&mut rx), Vec::<String>::new());
+    }
+
+    #[test]
+    fn refresh_feed_key_and_item_do_nothing_without_a_feed() {
+        let (window, mut rx) = refresh_fixture(test_state());
+
+        refresh_keys(&window);
+        assert_eq!(commands(&mut rx), ["all".to_string()]);
+        refresh_items(&window);
+        assert_eq!(commands(&mut rx), ["all".to_string()]);
+    }
+
     // ── Menus ─────────────────────────────────────────────────────────────────
 
     /// The state of a window test: the app state, the window with its dialogs, and the window shown.
@@ -3261,7 +3468,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_bar_has_the_file_edit_and_article_menus() {
+    fn the_menu_bar_has_the_file_edit_view_and_article_menus() {
         let fixture = menu_fixture(test_state());
         let labels = |window: &AppWindow, id: &str| -> Vec<String> {
             i_slint_backend_testing::ElementQuery::from_root(window)
@@ -3272,14 +3479,19 @@ mod tests {
                 .map(|l| l.to_string())
                 .collect()
         };
-        assert_eq!(labels(&fixture.window, "MenuBarItemBase::label"), ["File", "Edit", "Article"]);
+        assert_eq!(labels(&fixture.window, "MenuBarItemBase::label"), ["File", "Edit", "View", "Article"]);
 
         let items = |menu: &str| {
             crate::ui_test::open_menu(&fixture.window, menu);
             labels(&fixture.window, "MenuItemBase::label")
         };
-        assert_eq!(items("File"), ["Add Feed…", "Import OPML…"]);
+        assert_eq!(items("File"), ["Add Feed…", "Import OPML…", "Quit"]);
+        assert!(labels(&fixture.window, "MenuItemBase::shortcut")[2].ends_with('Q'));
         assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Remove Source"]);
+        assert_eq!(items("View"), ["Refresh All", "Refresh Feed"]);
+        let view_keys = labels(&fixture.window, "MenuItemBase::shortcut");
+        assert!(view_keys[0].ends_with('R') && view_keys[1].ends_with('R'), "{view_keys:?}");
+        assert_ne!(view_keys[0], view_keys[1]);
         assert_eq!(items("Article"), ["Next Unread", "Mark All Read", "Open in Browser"]);
         assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut"), ["N", "L", ""]);
     }

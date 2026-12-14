@@ -20,12 +20,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Menu bar
 
-- The window uses Slint's `MenuBar`.
+- The window uses Slint's `MenuBar`, with four menus: File, Edit, View and Article.
   On macOS it is the native menu bar.
-- The menu bar has three menus: File, Edit and Article.
-- File holds Add Feed… (Control+N) and Import OPML… (Control+Shift+O).
+- File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O) and Quit (Control+Q).
+  Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed and Remove Source.
-  Article holds Next Unread, Mark All Read and Open in Browser.
+- View holds Refresh All (Control+R) and Refresh Feed (Control+Shift+R).
+- Article holds Next Unread, Mark All Read and Open in Browser.
 - A menu item is disabled while its action cannot run.
 - A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML… and Rename Folder….
   Remove Feed and Remove Source have none, because a confirmation asks for no input.
@@ -49,6 +50,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Mark All Read is disabled only when nothing is selected.
 - Open in Browser is disabled when no article with a link is selected.
   Closing the article, by any path, disables it.
+- Refresh All sends `SyncCommand::RefreshAll`.
+  Refresh Feed sends `SyncCommand::RefreshFeed` for the selected feed.
+- Refresh Feed is disabled when no feed is selected.
+- Refresh All and Refresh Feed are disabled while the sync state is running.
+  Their shortcut keys do nothing then.
 
 ### Sidebar
 
@@ -138,7 +144,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - The sync loop refreshes every feed at start and every 15 minutes.
 - The core accepts `SyncCommand::RefreshAll` and `SyncCommand::RefreshFeed(id)`.
-  No part of the UI sends them.
+  The View menu sends them.
 
 ### Sync status
 
@@ -164,9 +170,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: The menus and the toolbar offer only these actions.
   Add Feed, Import OPML, Quit, Open in Browser, Next Unread, Mark All Read, Remove Feed, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle and Reset Pane Widths.
   Star, mark as unread and search are not part of this area.
-- **Not built**: Refresh All sends `SyncCommand::RefreshAll`.
-  Refresh Feed sends `SyncCommand::RefreshFeed` for the selected feed.
-  The Refresh line "No part of the UI sends them" changes.
 - **Not built**: Each action that already has a keyboard key or a context menu entry keeps it.
   The menu and the toolbar call the same code as the key and the context menu.
 - **Not built**: A key that runs an action follows the enabled state of the action.
@@ -176,19 +179,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Menus
 
-- **Not built**: The menu bar keeps Slint's `MenuBar`, and has four menus: File, Edit, View and Article.
-  The Behavior > Menu bar line "The menu bar has three menus: File, Edit and Article" changes.
 - **Not built**: Each action appears in one menu.
   File holds Add Feed, Import OPML and Quit.
   Edit holds Rename Folder, Remove Feed and Remove Source.
   View holds the sidebar item, Refresh All, Refresh Feed and Reset Pane Widths.
   Article holds Next Unread, Mark All Read and Open in Browser.
-  The Behavior > Menu bar lines about the contents of File, Edit and Article change.
-- **Not built**: File holds Quit, with the shortcut Control+Q.
-  Quit saves everything that closing the window saves, then closes the app.
-  The Layout section says what that is.
-- **Not built**: Refresh All has the shortcut Control+R.
-  Refresh Feed has the shortcut Control+Shift+R.
+  The Behavior > Menu bar lines about the contents of the menus change.
 - **Not built**: Reset Pane Widths has the shortcut Control+0.
   The sidebar item has the shortcut Control+Alt+S.
 - **Not built**: The sidebar item is one item with no check mark.
@@ -209,15 +205,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   With a source selected, it looks in that source's article list first, as it does for a folder today.
   When none of them is unread, it moves on to the next feed or folder with unread articles, counted from the selected source.
   It can select a feed or folder that a hidden sidebar holds.
-- **Not built**: Refresh Feed is disabled when no feed is selected.
 
 ### Sync status
 
 - **Not built**: While the sync state is running, the right end of the toolbar shows a busy indicator.
   It is a spinner with the accessible label "Sync running", and the text "Syncing…".
   Both go when the sync state is no longer running.
-- **Not built**: Refresh All and Refresh Feed are disabled while the sync state is running.
-  The Toolbar section gives their tooltip reason.
 
 ### Toolbar
 

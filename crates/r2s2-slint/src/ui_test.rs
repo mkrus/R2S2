@@ -48,6 +48,27 @@ pub fn press_key(window: &AppWindow, key: impl Into<slint::SharedString>) {
     }
 }
 
+/// Types a key while Control is down, and Shift too when `shift` is true.
+pub fn press_chord(window: &AppWindow, key: &str, shift: bool) {
+    use slint::platform::{Key, WindowEvent};
+    let event = |pressed: bool, text: slint::SharedString| {
+        window.window().dispatch_event(if pressed {
+            WindowEvent::KeyPressed { text }
+        } else {
+            WindowEvent::KeyReleased { text }
+        });
+    };
+    event(true, Key::Control.into());
+    if shift {
+        event(true, Key::Shift.into());
+    }
+    press_key(window, key);
+    if shift {
+        event(false, Key::Shift.into());
+    }
+    event(false, Key::Control.into());
+}
+
 /// Closes the menu that is open, if there is one.
 pub fn close_menu(window: &AppWindow) {
     press_key(window, slint::platform::Key::Escape);

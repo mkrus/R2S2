@@ -64,6 +64,9 @@ export component AppWindow inherits Window {
     // ── Menu actions ──────────────────────────────────────────────────────────
     callback add-feed-menu();
     callback import-opml();
+    callback quit();
+    callback refresh-all();
+    callback refresh-feed();
     // The Edit menu acts on the selected row.
     callback rename-selected-folder();
     callback remove-selected-feed();
@@ -107,6 +110,14 @@ export component AppWindow inherits Window {
                     root.import-opml();
                 }
             }
+
+            MenuItem {
+                title: "Quit";
+                shortcut: @keys(Control + Q);
+                activated => {
+                    root.quit();
+                }
+            }
         }
 
         Menu {
@@ -132,6 +143,27 @@ export component AppWindow inherits Window {
                 enabled: root.remove-source-action.enabled;
                 activated => {
                     root.remove-selected-source();
+                }
+            }
+        }
+
+        Menu {
+            title: "View";
+            MenuItem {
+                title: "Refresh All";
+                shortcut: @keys(Control + R);
+                enabled: root.refresh-all-action.enabled;
+                activated => {
+                    root.refresh-all();
+                }
+            }
+
+            MenuItem {
+                title: "Refresh Feed";
+                shortcut: @keys(Control + Shift + R);
+                enabled: root.refresh-feed-action.enabled;
+                activated => {
+                    root.refresh-feed();
                 }
             }
         }
