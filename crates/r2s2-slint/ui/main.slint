@@ -23,9 +23,10 @@ export component AppWindow inherits Window {
     in property <[FeedListItem]> feed-items;
     in property <int> selected-feed-id: -1;
     in property <int> selected-folder-id: -2;
+    in property <int> selected-folder-source-id: -1;
 
     callback feed-selected(int);
-    callback folder-selected(int);
+    callback folder-selected(int, int);
     callback folder-toggled(int);
     callback source-toggled(int);
     callback remove-source(int);
@@ -180,12 +181,13 @@ export component AppWindow inherits Window {
                 items: feed-items;
                 selected-feed-id: selected-feed-id;
                 selected-folder-id: selected-folder-id;
+                selected-folder-source-id: selected-folder-source-id;
                 has-focus: root.focused-panel == 0;
                 feed-selected(id) => {
                     root.feed-selected(id);
                 }
-                folder-selected(id) => {
-                    root.folder-selected(id);
+                folder-selected(source, id) => {
+                    root.folder-selected(source, id);
                 }
                 folder-toggled(id) => {
                     root.folder-toggled(id);

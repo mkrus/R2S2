@@ -37,6 +37,7 @@ mod tests {
         window.set_feed_items(ModelRc::new(VecModel::from(vec![FeedListItem {
             kind: SidebarKind::Feed,
             id: 7,
+            source_id: 1,
             title: "Example".into(),
             unread_count: 0,
             is_expanded: false,
@@ -53,5 +54,32 @@ mod tests {
         click(&find_by_id(&window, "FeedList::main-area"));
 
         assert_eq!(selected.get(), 7);
+    }
+
+    #[test]
+    fn only_the_selected_unfiled_row_looks_selected() {
+        let window = new_window();
+        let unfiled = |source_id| FeedListItem {
+            kind: SidebarKind::Folder,
+            id: -1,
+            source_id,
+            title: "Unfiled".into(),
+            unread_count: 0,
+            is_expanded: true,
+            indent: 1,
+        };
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![unfiled(1), unfiled(2)])));
+        window.set_selected_folder_id(-1);
+        window.set_selected_folder_source_id(2);
+        window.window().set_size(slint::PhysicalSize::new(1100, 700));
+        window.show().unwrap();
+
+        let selected: Vec<_> = i_slint_backend_testing::ElementQuery::from_root(&window)
+            .match_accessible_role(i_slint_backend_testing::AccessibleRole::ListItem)
+            .find_all()
+            .iter()
+            .map(|row| row.accessible_item_selected())
+            .collect();
+        assert_eq!(selected, [Some(false), Some(true)]);
     }
 }

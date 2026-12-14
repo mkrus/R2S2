@@ -25,8 +25,11 @@ pub fn add_feed(
 /// Build the in-memory sidebar representation from raw DB rows.
 ///
 /// Feeds without a folder_id are collected into a synthetic "Unfiled" folder
-/// at the end if any exist. Folder expand state is loaded from the store.
+/// at the end if any exist.
+/// It belongs to `source_id`.
+/// Folder expand state is loaded from the store.
 pub fn build_folder_states(
+    source_id: i64,
     folders: Vec<Folder>,
     feeds: Vec<Feed>,
     store: &dyn FeedStore,
@@ -57,7 +60,7 @@ pub fn build_folder_states(
         states.push(FolderState {
             folder: Folder {
                 id: UNFILED_FOLDER_ID,
-                source_id: 1,
+                source_id,
                 name: "Unfiled".to_string(),
                 position: i32::MAX,
             },
@@ -92,7 +95,7 @@ pub fn build_source_states(
     for source in sources {
         let src_folders = folders_by_source.remove(&source.id).unwrap_or_default();
         let src_feeds = feeds_by_source.remove(&source.id).unwrap_or_default();
-        let folder_states = build_folder_states(src_folders, src_feeds, store)?;
+        let folder_states = build_folder_states(source.id, src_folders, src_feeds, store)?;
         result.push(SourceState { source, folder_states });
     }
     Ok(result)
@@ -204,7 +207,7 @@ mod tests {
                    title: None, site_url: None, etag: None, last_modified: None,
                    feedly_id: None, position: 0 },
         ];
-        let states = build_folder_states(folders, feeds, &store).unwrap();
+        let states = build_folder_states(1, folders, feeds, &store).unwrap();
         assert_eq!(states.len(), 2); // Tech + Unfiled
         assert_eq!(states[0].feeds.len(), 1);
         assert_eq!(states[0].feeds[0].id, 10);
@@ -221,8 +224,41 @@ mod tests {
                    title: None, site_url: None, etag: None, last_modified: None,
                    feedly_id: None, position: 0 },
         ];
-        let states = build_folder_states(folders, feeds, &store).unwrap();
+        let states = build_folder_states(1, folders, feeds, &store).unwrap();
         assert_eq!(states.len(), 1);
         assert_ne!(states[0].folder.name, "Unfiled");
+    }
+
+    fn unfiled_feed(id: i64, source_id: i64) -> Feed {
+        Feed { id, source_id, folder_id: None, url: format!("https://{id}.example/rss"),
+               title: None, site_url: None, etag: None, last_modified: None,
+               feedly_id: None, position: 0 }
+    }
+
+    #[test]
+    fn the_unfiled_folder_belongs_to_the_source_that_lists_it() {
+        let store = FakeStore::default();
+        let states = build_folder_states(2, Vec::new(), vec![unfiled_feed(10, 2)], &store).unwrap();
+        assert_eq!(states[0].folder.id, UNFILED_FOLDER_ID);
+        assert_eq!(states[0].folder.source_id, 2);
+    }
+
+    #[test]
+    fn each_source_gets_its_own_unfiled_folder() {
+        let store = FakeStore::default();
+        let source = |id| Source {
+            id,
+            kind: crate::model::SourceKind::Local,
+            name: format!("Source {id}"),
+            feedly_credentials: None,
+            expanded: true,
+        };
+        let feeds = vec![unfiled_feed(10, 1), unfiled_feed(20, 2)];
+        let states = build_source_states(vec![source(1), source(2)], Vec::new(), feeds, &store).unwrap();
+        let unfiled: Vec<_> = states
+            .iter()
+            .map(|ss| (ss.folder_states[0].folder.source_id, ss.folder_states[0].feeds[0].id))
+            .collect();
+        assert_eq!(unfiled, [(1, 10), (2, 20)]);
     }
 }

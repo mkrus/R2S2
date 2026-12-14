@@ -5,10 +5,11 @@ export component FeedList {
     in property <[FeedListItem]> items;
     in property <int> selected-feed-id: -1;
     in property <int> selected-folder-id: -2;
+    in property <int> selected-folder-source-id: -1;
     in property <bool> has-focus: false;
 
     callback feed-selected(int);
-    callback folder-selected(int);
+    callback folder-selected(int, int);
     callback folder-toggled(int);
     callback source-toggled(int);
     callback remove-source(int);
@@ -33,7 +34,8 @@ export component FeedList {
         accessible-item-count: root.items.length;
 
         for item[index] in root.items : Rectangle {
-            property <bool> is-selected: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id) ||
+            property <bool> is-selected: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id &&
+                                          item.source-id == root.selected-folder-source-id) ||
                                          (item.kind == SidebarKind.feed && item.id == root.selected-feed-id);
 
             height: item.kind == SidebarKind.source ? 38px : item.kind == SidebarKind.folder ? 34px : 28px;
@@ -102,7 +104,7 @@ export component FeedList {
                         horizontal-stretch: 1;
                         clicked => {
                             if (item.kind == SidebarKind.source) { root.source-toggled(item.id); }
-                            else if (item.kind == SidebarKind.folder) { root.folder-selected(item.id); }
+                            else if (item.kind == SidebarKind.folder) { root.folder-selected(item.source-id, item.id); }
                             else { root.feed-selected(item.id); }
                         }
                         HorizontalLayout {

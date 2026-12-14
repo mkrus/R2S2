@@ -45,9 +45,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Removing a source clears the feed, folder and article selection on screen, for any source.
   Neither changes the saved selection keys.
 - Each source that has unfiled feeds lists its own "Unfiled" folder.
-- Every "Unfiled" folder counts as part of the local source (id 1), whatever source lists it.
-  Selecting the "Unfiled" folder of another source shows the articles as for the local source.
-  Mark All Read on it marks the unfiled articles of the local source.
+- A selected "Unfiled" folder belongs to the source it is listed under.
+  Selecting it shows the unfiled articles of that source.
+  Mark All Read on it marks the unfiled articles of that source.
 - A sidebar row whose title is cut off shows a tooltip with the full title.
 - The app saves the selected feed, folder and article, and selects them again at the next start.
   The saved keys are `selected_feed_id`, `selected_folder_id` and `selected_article_id`.
@@ -154,9 +154,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It then also clears the saved keys: `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
   Removing a source that holds no part of the selection leaves the selection as it is.
   The Sidebar line about what removing a feed or a source clears changes.
-- **Not built**: A selected "Unfiled" folder belongs to the source it is listed under.
-  The Sidebar line "Every "Unfiled" folder counts as part of the local source" changes.
-  The Remove Source selection rule above needs this.
 - **Not built**: When a removal leaves one source, its header hides.
   If that source itself is selected, the selection clears.
   A selected folder or feed of that source stays selected.

@@ -83,6 +83,7 @@ impl AppState {
         for (row, item) in items.into_iter().enumerate() {
             if let Some(mut shown) = self.feed_model.row_data(row)
                 && shown.kind == item.kind
+                && shown.source_id == item.source_id
                 && shown.id == item.id
                 && shown.unread_count != item.unread_count
             {
@@ -97,13 +98,7 @@ impl AppState {
         self.reload_articles();
     }
 
-    fn load_folder(&mut self, folder_id: i64) {
-        let source_id = self.source_states
-            .iter()
-            .flat_map(|ss| &ss.folder_states)
-            .find(|fs| fs.folder.id == folder_id)
-            .map(|fs| fs.folder.source_id)
-            .unwrap_or(LOCAL_SOURCE_ID);
+    fn load_folder(&mut self, source_id: i64, folder_id: i64) {
         self.selected = Selection::Folder { source_id, folder_id };
         self.reload_articles();
     }
@@ -125,14 +120,73 @@ impl AppState {
     }
 
     /// The sidebar row of a feed or folder, if the sidebar shows it.
-    fn sidebar_row(&self, kind: SidebarKind, id: i32) -> Option<usize> {
-        self.feed_model.iter().position(|item| item.kind == kind && item.id == id)
+    /// A row is named by its kind, the source that lists it, and its id.
+    fn sidebar_row(&self, kind: SidebarKind, source_id: i32, id: i32) -> Option<usize> {
+        self.feed_model
+            .iter()
+            .position(|item| item.kind == kind && item.source_id == source_id && item.id == id)
+    }
+
+    /// The source of a folder id that the sidebar lists.
+    /// The "Unfiled" folder, and an id that no source lists, give the local source.
+    fn folder_source_id(&self, folder_id: i32) -> i32 {
+        if folder_id as i64 == UNFILED_FOLDER_ID {
+            return LOCAL_SOURCE_ID as i32;
+        }
+        self.source_states
+            .iter()
+            .flat_map(|ss| &ss.folder_states)
+            .find(|fs| fs.folder.id == folder_id as i64)
+            .map_or(LOCAL_SOURCE_ID as i32, |fs| fs.folder.source_id as i32)
+    }
+
+    /// The source that lists a feed.
+    fn feed_source_id(&self, feed_id: i32) -> Option<i32> {
+        self.feed_model
+            .iter()
+            .find(|item| item.kind == SidebarKind::Feed && item.id == feed_id)
+            .map(|item| item.source_id)
     }
 
     /// The sidebar row of the selected feed or folder.
-    fn selected_sidebar_row(&self, feed_id: i32, folder_id: i32) -> Option<usize> {
-        self.sidebar_row(SidebarKind::Feed, feed_id)
-            .or_else(|| self.sidebar_row(SidebarKind::Folder, folder_id))
+    fn selected_sidebar_row(
+        &self,
+        feed_id: i32,
+        folder_source_id: i32,
+        folder_id: i32,
+    ) -> Option<usize> {
+        self.feed_source_id(feed_id)
+            .and_then(|source_id| self.sidebar_row(SidebarKind::Feed, source_id, feed_id))
+            .or_else(|| self.sidebar_row(SidebarKind::Folder, folder_source_id, folder_id))
+    }
+
+    /// Mark every article of the selected feed or folder as read.
+    /// The "Unfiled" folder marks the unfiled articles of its own source.
+    fn mark_all_read(&mut self) {
+        let result = match self.selected {
+            Selection::Feed(id) => self.store.mark_all_read_feed(id),
+            Selection::Folder { folder_id, source_id } if folder_id == UNFILED_FOLDER_ID => {
+                self.store.mark_all_read_unfiled_for_source(source_id)
+            }
+            Selection::Folder { folder_id, .. } => self.store.mark_all_read_folder(folder_id),
+            Selection::None | Selection::Source(_) => return,
+        };
+        if let Err(e) = result {
+            log::warn!("mark_all_read: {e}");
+            return;
+        }
+        // Update in-memory article list and model.
+        for a in self.current_articles.iter_mut() { a.is_read = true; }
+        for i in 0..self.article_model.row_count() {
+            if let Some(mut item) = self.article_model.row_data(i)
+                && !item.is_read
+            {
+                item.is_read = true;
+                self.article_model.set_row_data(i, item);
+            }
+        }
+        // Zero out unread counts in the sidebar.
+        self.reload_sidebar();
     }
 
     fn selection_shows_feed(&self, feed_id: i64) -> bool {
@@ -260,6 +314,26 @@ fn current_folder_id(s: &AppState) -> Option<i64> {
     }
 }
 
+/// Select the saved feed, folder and article, through the window callbacks.
+/// A saved folder takes the source that lists it; the "Unfiled" folder takes the local source.
+fn restore_selection(
+    state: &RefCell<AppState>,
+    window: &AppWindow,
+    feed_id: i32,
+    folder_id: i32,
+    article_id: i32,
+) {
+    if feed_id >= 0 {
+        window.invoke_feed_selected(feed_id);
+    } else if folder_id >= -1 {
+        let source_id = state.borrow().folder_source_id(folder_id);
+        window.invoke_folder_selected(source_id, folder_id);
+    }
+    if article_id >= 0 {
+        window.invoke_article_selected(article_id);
+    }
+}
+
 /// The size and the maximized state of the main window, kept between runs.
 #[derive(Debug, PartialEq)]
 struct WindowState {
@@ -330,6 +404,7 @@ fn build_feed_items(
             items.push(FeedListItem {
                 kind: SidebarKind::Source,
                 id: ss.source.id as i32,
+                source_id: ss.source.id as i32,
                 title: ss.source.name.clone().into(),
                 unread_count: ss
                     .folder_states
@@ -347,6 +422,7 @@ fn build_feed_items(
                 items.push(FeedListItem {
                     kind: SidebarKind::Folder,
                     id: state.folder.id as i32,
+                    source_id: state.folder.source_id as i32,
                     title: state.folder.name.clone().into(),
                     unread_count: state.feeds.iter().map(feed_unread).sum(),
                     is_expanded: state.expanded,
@@ -356,6 +432,7 @@ fn build_feed_items(
                     items.extend(state.feeds.iter().map(|feed| FeedListItem {
                         kind: SidebarKind::Feed,
                         id: feed.id as i32,
+                        source_id: feed.source_id as i32,
                         title: feed.title.clone().unwrap_or_else(|| feed.url.clone()).into(),
                         unread_count: feed_unread(feed),
                         is_expanded: false,
@@ -496,9 +573,13 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(win) = window_weak.upgrade() {
                 win.set_selected_feed_id(id);
                 win.set_selected_folder_id(-2);
+                win.set_selected_folder_source_id(-1);
                 win.set_selected_article_id(-1);
                 win.set_article_has_content(false);
-                if let Some(row) = s.sidebar_row(SidebarKind::Feed, id) {
+                if let Some(row) = s
+                    .feed_source_id(id)
+                    .and_then(|source_id| s.sidebar_row(SidebarKind::Feed, source_id, id))
+                {
                     win.invoke_show_sidebar_row(row as i32);
                 }
             }
@@ -508,9 +589,9 @@ pub fn run() -> anyhow::Result<()> {
     window.on_folder_selected({
         let state = state.clone();
         let window_weak = window.as_weak();
-        move |id| {
+        move |source_id, id| {
             let mut s = state.borrow_mut();
-            s.load_folder(id as i64);
+            s.load_folder(source_id as i64, id as i64);
             if let Err(e) = s.store.session_save("selected_folder_id", &id.to_string()) {
                 log::warn!("session_save: {e}");
             }
@@ -522,10 +603,11 @@ pub fn run() -> anyhow::Result<()> {
             }
             if let Some(win) = window_weak.upgrade() {
                 win.set_selected_folder_id(id);
+                win.set_selected_folder_source_id(source_id);
                 win.set_selected_feed_id(-1);
                 win.set_selected_article_id(-1);
                 win.set_article_has_content(false);
-                if let Some(row) = s.sidebar_row(SidebarKind::Folder, id) {
+                if let Some(row) = s.sidebar_row(SidebarKind::Folder, source_id, id) {
                     win.invoke_show_sidebar_row(row as i32);
                 }
             }
@@ -604,6 +686,7 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(win) = window_weak.upgrade() {
                 win.set_selected_feed_id(-1);
                 win.set_selected_folder_id(-2);
+                win.set_selected_folder_source_id(-1);
                 win.set_selected_article_id(-1);
                 win.set_article_has_content(false);
                 s.current_articles.clear();
@@ -767,6 +850,7 @@ pub fn run() -> anyhow::Result<()> {
 
             let current_idx = s.selected_sidebar_row(
                 win.get_selected_feed_id(),
+                win.get_selected_folder_source_id(),
                 win.get_selected_folder_id(),
             );
             let mut next_idx = step(current_idx, delta, count);
@@ -785,7 +869,7 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(item) = s.feed_model.row_data(next_idx) {
                 drop(s);
                 if item.kind == SidebarKind::Folder {
-                    win.invoke_folder_selected(item.id);
+                    win.invoke_folder_selected(item.source_id, item.id);
                 } else if item.kind == SidebarKind::Feed {
                     win.invoke_feed_selected(item.id);
                 }
@@ -795,33 +879,7 @@ pub fn run() -> anyhow::Result<()> {
 
     window.on_mark_all_read({
         let state = state.clone();
-        move || {
-            let mut s = state.borrow_mut();
-            let result = match s.selected {
-                Selection::Feed(id) => s.store.mark_all_read_feed(id),
-                Selection::Folder { folder_id, source_id } if folder_id == UNFILED_FOLDER_ID => {
-                    s.store.mark_all_read_unfiled_for_source(source_id)
-                }
-                Selection::Folder { folder_id, .. } => s.store.mark_all_read_folder(folder_id),
-                Selection::None | Selection::Source(_) => return,
-            };
-            if let Err(e) = result {
-                log::warn!("mark_all_read: {e}");
-                return;
-            }
-            // Update in-memory article list and model.
-            for a in s.current_articles.iter_mut() { a.is_read = true; }
-            for i in 0..s.article_model.row_count() {
-                if let Some(mut item) = s.article_model.row_data(i)
-                    && !item.is_read
-                {
-                    item.is_read = true;
-                    s.article_model.set_row_data(i, item);
-                }
-            }
-            // Zero out unread counts in the sidebar.
-            s.reload_sidebar();
-        }
+        move || state.borrow_mut().mark_all_read()
     });
 
     window.on_next_unread({
@@ -853,12 +911,13 @@ pub fn run() -> anyhow::Result<()> {
 
             // 2. No unread in current source — find the next sidebar item with
             //    unread_count > 0, starting after the currently selected entry.
-            let next_source: Option<(SidebarKind, i32)> = {
+            let next_source: Option<(SidebarKind, i32, i32)> = {
                 let s = state.borrow();
                 let count = s.feed_model.row_count();
                 if count == 0 { return; }
                 let current_sidebar_idx = s.selected_sidebar_row(
                     win.get_selected_feed_id(),
+                    win.get_selected_folder_source_id(),
                     win.get_selected_folder_id(),
                 );
                 let start = current_sidebar_idx.map(|i| i + 1).unwrap_or(0);
@@ -869,13 +928,15 @@ pub fn run() -> anyhow::Result<()> {
                             item.unread_count > 0 && item.kind != SidebarKind::Source
                         })
                     })
-                    .and_then(|i| s.feed_model.row_data(i).map(|item| (item.kind, item.id)))
+                    .and_then(|i| {
+                        s.feed_model.row_data(i).map(|item| (item.kind, item.source_id, item.id))
+                    })
             };
 
-            if let Some((kind, id)) = next_source {
+            if let Some((kind, source_id, id)) = next_source {
                 // Navigate to that source (mutably borrows state internally).
                 if kind == SidebarKind::Folder {
-                    win.invoke_folder_selected(id);
+                    win.invoke_folder_selected(source_id, id);
                 } else {
                     win.invoke_feed_selected(id);
                 }
@@ -951,15 +1012,8 @@ pub fn run() -> anyhow::Result<()> {
 
     // ── Run window ────────────────────────────────────────────────────────────
 
-    // Restore previously selected feed or folder (callbacks are now registered).
-    if saved_feed_id >= 0 {
-        window.invoke_feed_selected(saved_feed_id);
-    } else if saved_folder_id >= -1 {
-        window.invoke_folder_selected(saved_folder_id);
-    }
-    if saved_article_id >= 0 {
-        window.invoke_article_selected(saved_article_id);
-    }
+    // Restore the saved selection (callbacks are now registered).
+    restore_selection(&state, &window, saved_feed_id, saved_folder_id, saved_article_id);
 
     // Save window size and panel widths when the window is about to close.
     // This fires for both the title-bar X button and Cmd-Q on macOS.
@@ -1087,7 +1141,7 @@ mod tests {
         let folder_id = s.store.insert_folder("News").unwrap();
         let feed_id = s.store.insert_feed("https://a.example/feed", Some(folder_id)).unwrap();
         s.reload_sidebar();
-        s.load_folder(folder_id);
+        s.load_folder(LOCAL_SOURCE_ID, folder_id);
 
         articles_added(&mut s, feed_id, "new");
 
@@ -1113,7 +1167,7 @@ mod tests {
         let feed_id = s.store.insert_feed("https://a.example/feed", Some(folder_id)).unwrap();
         s.store.set_folder_expanded(folder_id, false).unwrap();
         s.reload_sidebar();
-        assert_eq!(s.sidebar_row(SidebarKind::Feed, feed_id as i32), None);
+        assert_eq!(s.sidebar_row(SidebarKind::Feed, 1, feed_id as i32), None);
 
         s.apply_update(UiUpdate::UnreadCountChanged { feed_id, unread: 3 });
 
@@ -1128,7 +1182,7 @@ mod tests {
         s.store.upsert_articles(&[article(feed_id, "a"), article(feed_id, "b")]).unwrap();
         s.store.set_folder_expanded(folder_id, false).unwrap();
         s.reload_sidebar();
-        s.load_folder(folder_id);
+        s.load_folder(LOCAL_SOURCE_ID, folder_id);
         assert_eq!(shown_unread(&s, SidebarKind::Folder, folder_id), 2);
 
         s.mark_read_and_update(s.current_articles[0].id);
@@ -1157,6 +1211,164 @@ mod tests {
         assert_eq!(shown_unread(&s, SidebarKind::Source, LOCAL_SOURCE_ID), 5);
     }
 
+    fn feedly_source(s: &AppState) -> i64 {
+        let creds = FeedlyCredentials {
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            token_expires_at: None,
+            feedly_user_id: "user".into(),
+        };
+        s.store.insert_feedly_source("Feedly", &creds).unwrap()
+    }
+
+    /// Two sources, each with an unfiled feed that has two articles.
+    /// Returns the feed ids, the local one first.
+    fn two_unfiled_sources(s: &mut AppState) -> (i64, i64) {
+        let feedly = feedly_source(s);
+        let local_feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let feedly_feed = s
+            .store
+            .insert_feed_in_source("https://b.example/feed", None, feedly)
+            .unwrap();
+        s.store.upsert_articles(&[article(local_feed, "a1"), article(local_feed, "a2")]).unwrap();
+        s.store.upsert_articles(&[article(feedly_feed, "b1")]).unwrap();
+        s.reload_sidebar();
+        (local_feed, feedly_feed)
+    }
+
+    fn unfiled_rows(s: &AppState) -> Vec<FeedListItem> {
+        s.feed_model
+            .iter()
+            .filter(|item| item.kind == SidebarKind::Folder && item.id == UNFILED_FOLDER_ID as i32)
+            .collect()
+    }
+
+    #[test]
+    fn two_unfiled_folders_are_two_sidebar_rows() {
+        let mut s = test_state();
+        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
+        let feedly = s.feed_source_id(feedly_feed as i32).unwrap();
+
+        let rows = unfiled_rows(&s);
+        assert_eq!(rows.iter().map(|r| r.source_id).collect::<Vec<_>>(), [1, feedly]);
+        let local_row = s.sidebar_row(SidebarKind::Folder, 1, -1).unwrap();
+        let feedly_row = s.sidebar_row(SidebarKind::Folder, feedly, -1).unwrap();
+        assert_ne!(local_row, feedly_row);
+        assert_eq!(s.feed_source_id(local_feed as i32), Some(1));
+    }
+
+    #[test]
+    fn each_unfiled_folder_selects_its_own_articles() {
+        let mut s = test_state();
+        two_unfiled_sources(&mut s);
+        let feedly = unfiled_rows(&s)[1].source_id as i64;
+
+        s.load_folder(1, UNFILED_FOLDER_ID);
+        assert_eq!(s.article_model.row_count(), 2);
+
+        s.load_folder(feedly, UNFILED_FOLDER_ID);
+        assert_eq!(s.article_model.row_count(), 1);
+        assert_eq!(s.selected, Selection::Folder { source_id: feedly, folder_id: UNFILED_FOLDER_ID });
+    }
+
+    #[test]
+    fn mark_all_read_of_an_unfiled_folder_stays_in_its_source() {
+        let mut s = test_state();
+        let (local_feed, feedly_feed) = two_unfiled_sources(&mut s);
+        let feedly = unfiled_rows(&s)[1].source_id as i64;
+
+        s.load_folder(feedly, UNFILED_FOLDER_ID);
+        s.mark_all_read();
+
+        assert_eq!(s.store.unread_count_for_feed(feedly_feed).unwrap(), 0);
+        assert_eq!(s.store.unread_count_for_feed(local_feed).unwrap(), 2);
+        assert_eq!(s.selected, Selection::Folder { source_id: feedly, folder_id: UNFILED_FOLDER_ID });
+    }
+
+    #[test]
+    fn one_source_has_one_unfiled_row_of_the_local_source() {
+        let mut s = test_state();
+        s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+
+        let rows = unfiled_rows(&s);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].source_id, 1);
+        assert!(s.sidebar_row(SidebarKind::Folder, 1, -1).is_some());
+    }
+
+    #[test]
+    fn the_unread_count_of_an_unfiled_folder_stays_in_its_row() {
+        let mut s = test_state();
+        let (_, feedly_feed) = two_unfiled_sources(&mut s);
+
+        s.apply_update(UiUpdate::UnreadCountChanged { feed_id: feedly_feed, unread: 4 });
+
+        let counts: Vec<i32> = unfiled_rows(&s).iter().map(|r| r.unread_count).collect();
+        assert_eq!(counts, [2, 4]);
+    }
+
+    #[test]
+    fn a_folder_id_equal_to_a_feed_id_names_two_rows() {
+        let mut s = test_state();
+        let folder_id = s.store.insert_folder("News").unwrap();
+        let feed_id = s.store.insert_feed("https://a.example/feed", Some(folder_id)).unwrap();
+        assert_eq!(folder_id, feed_id);
+        s.reload_sidebar();
+
+        let folder_row = s.sidebar_row(SidebarKind::Folder, 1, folder_id as i32).unwrap();
+        let feed_row = s.sidebar_row(SidebarKind::Feed, 1, feed_id as i32).unwrap();
+        assert_ne!(folder_row, feed_row);
+        assert_eq!(s.selected_sidebar_row(feed_id as i32, 1, folder_id as i32), Some(feed_row));
+        assert_eq!(s.selected_sidebar_row(-1, 1, folder_id as i32), Some(folder_row));
+    }
+
+    #[test]
+    fn restore_selects_a_saved_folder_of_a_second_source() {
+        let mut s = test_state();
+        let feedly = feedly_source(&s);
+        let folder_id = s.store.insert_folder_in_source("News", feedly).unwrap();
+        s.reload_sidebar();
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        let asked = Rc::new(std::cell::Cell::new((0, 0)));
+        window.on_folder_selected({
+            let asked = asked.clone();
+            let state = state.clone();
+            move |source_id, id| {
+                asked.set((source_id, id));
+                state.borrow_mut().load_folder(source_id as i64, id as i64);
+            }
+        });
+
+        restore_selection(&state, &window, -1, folder_id as i32, -1);
+
+        assert_eq!(asked.get(), (feedly as i32, folder_id as i32));
+        let s = state.borrow();
+        assert_eq!(s.selected, Selection::Folder { source_id: feedly, folder_id });
+        let row = s.selected_sidebar_row(-1, feedly as i32, folder_id as i32);
+        assert!(row.is_some());
+    }
+
+    #[test]
+    fn restore_selects_the_unfiled_folder_of_the_local_source() {
+        let mut s = test_state();
+        feedly_source(&s);
+        s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        let asked = Rc::new(std::cell::Cell::new((0, 0)));
+        window.on_folder_selected({
+            let asked = asked.clone();
+            move |source_id, id| asked.set((source_id, id))
+        });
+
+        restore_selection(&state, &window, -1, -1, -1);
+
+        assert_eq!(asked.get(), (1, -1));
+    }
+
     #[test]
     fn sidebar_row_matches_the_kind_and_the_id() {
         let mut s = test_state();
@@ -1170,11 +1382,11 @@ mod tests {
             let item = s.feed_model.row_data(row).unwrap();
             (item.kind, item.id as i64)
         };
-        let folder_row = s.sidebar_row(SidebarKind::Folder, folder_id as i32).unwrap();
+        let folder_row = s.sidebar_row(SidebarKind::Folder, 1, folder_id as i32).unwrap();
         assert_eq!(item(folder_row), (SidebarKind::Folder, folder_id));
-        let feed_row = s.sidebar_row(SidebarKind::Feed, feed_id as i32).unwrap();
+        let feed_row = s.sidebar_row(SidebarKind::Feed, 1, feed_id as i32).unwrap();
         assert_eq!(item(feed_row), (SidebarKind::Feed, feed_id));
-        assert_eq!(s.sidebar_row(SidebarKind::Feed, feed_id as i32 + 1), None);
+        assert_eq!(s.sidebar_row(SidebarKind::Feed, 1, feed_id as i32 + 1), None);
     }
 
     #[test]
