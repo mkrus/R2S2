@@ -109,6 +109,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Escape cancels.
   The removal is local: a Feedly account does not change, and the dialog says so.
   The Sidebar line "Remove Source and Remove Feed in the context menu act at once, with no confirmation" changes.
+- **Not built**: After Remove Feed, when a folder or a source is selected, the article list reloads.
+  It then no longer shows the articles of the removed feed.
+  If the open article belongs to the removed feed, it closes, as when the selected feed is removed.
+  An open article of another feed stays open.
+  Remove Feed does not change the saved selection keys.
+  The Behavior > Sidebar line "Removing a feed clears the feed, the article and the article view on screen when that feed is selected" gains this case.
 - **Not built**: A key that runs an action follows the enabled state of the action.
   When the action is disabled, the key does nothing.
   This covers N, L and the new shortcuts.
