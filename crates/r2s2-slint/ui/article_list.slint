@@ -45,8 +45,11 @@ export component ArticleList {
                     property <bool> is-selected: item.id == root.selected-article-id;
                     // The feed name drops below a list width of 240 pixels.
                     property <bool> show-feed-name: root.width >= 240px && item.feed-name != "";
-                    property <color> meta-color: is-selected
-                        ? Palette.accent-foreground.with-alpha(67%) : Palette.foreground.with-alpha(40%);
+                    @testable out property <color> fill-color: is-selected ? Palette.accent-background : transparent;
+                    @testable out property <color> title-color: is-selected ? Sel.text
+                        : item.is-read ? Sel.secondary : Palette.foreground;
+                    @testable out property <color> meta-color: is-selected ? Sel.text : Sel.secondary;
+                    @testable out property <color> dot-color: is-selected ? Sel.text : Palette.accent-background;
                     @testable out property <string> name-text: show-feed-name ? item.feed-name : "";
                     @testable out property <string> tail-text: show-feed-name
                         ? (item.published-at != "" ? " · \{item.published-at}" : "")
@@ -57,7 +60,7 @@ export component ArticleList {
                         : item.published-at == "" ? item.feed-name : "\{item.feed-name}, \{item.published-at}";
 
                     height: 48px;
-                    background: is-selected ? Palette.accent-background : transparent;
+                    background: row.fill-color;
 
                     accessible-role: list-item;
                     accessible-label: item.title;
@@ -86,7 +89,7 @@ export component ArticleList {
                                     width: 8px;
                                     height: 8px;
                                     border-radius: 4px;
-                                    background: is-selected ? Palette.accent-foreground : Palette.accent-background;
+                                    background: row.dot-color;
                                 }
                             }
 
@@ -100,10 +103,7 @@ export component ArticleList {
                                     font-size: 13px;
                                     font-weight: row.title-weight;
                                     overflow: elide;
-                                    color: is-selected
-                                        ? Palette.accent-foreground
-                                        : (item.is-read ? Palette.foreground.with-alpha(50%)
-                                                        : Palette.foreground);
+                                    color: row.title-color;
                                 }
 
                                 // Only the feed name is cut, so the date stays whole.
@@ -111,7 +111,7 @@ export component ArticleList {
                                     meta-text := Text {
                                         accessible-role: none;
                                         text: row.name-text;
-                                        font-size: 11px;
+                                        font-size: 12px;
                                         overflow: elide;
                                         color: row.meta-color;
                                     }
@@ -119,7 +119,7 @@ export component ArticleList {
                                     meta-tail := Text {
                                         accessible-role: none;
                                         text: row.tail-text;
-                                        font-size: 11px;
+                                        font-size: 12px;
                                         horizontal-stretch: 0;
                                         min-width: self.preferred-width;
                                         color: row.meta-color;

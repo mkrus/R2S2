@@ -1,4 +1,5 @@
 import { Palette } from "std-widgets.slint";
+import { Sel } from "common.slint";
 
 // The 32 pixel header over the sidebar and over the article list.
 export component PaneHeader inherits Rectangle {
@@ -29,7 +30,7 @@ export component PaneHeader inherits Rectangle {
             min-width: self.preferred-width;
             vertical-alignment: center;
             overflow: elide;
-            color: Palette.foreground.with-alpha(70%);
+            color: Sel.secondary;
         }
     }
 

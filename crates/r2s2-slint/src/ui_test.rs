@@ -11,7 +11,7 @@ thread_local! {
 }
 
 /// Builds the real window under the testing backend, with no event loop.
-/// The pane width model is connected, as in the app.
+/// The pane width model and the colors are connected, as in the app.
 /// A test can build more than one window.
 pub fn new_window() -> AppWindow {
     if !BACKEND_READY.replace(true) {
@@ -19,7 +19,14 @@ pub fn new_window() -> AppWindow {
     }
     let window = AppWindow::new().expect("the window builds");
     crate::app::connect_layout(&window);
+    crate::app::connect_colors(&window);
     window
+}
+
+/// The WCAG contrast ratio of two colors.
+pub fn contrast(a: slint::Color, b: slint::Color) -> f32 {
+    let (a, b) = (crate::app::relative_luminance(a), crate::app::relative_luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Finds the first element with this id, such as `FeedList::main-area`.
@@ -1979,5 +1986,176 @@ mod tests {
         show(&window);
 
         assert_eq!(by_id(&window, "FeedList::chevron").len(), 0);
+    }
+
+    // ── Contrast targets and text sizes ─────────────────────────────────────────
+
+    #[test]
+    fn the_contrast_helper_gives_the_known_wcag_ratios() {
+        let rgb = slint::Color::from_rgb_u8;
+        let white = rgb(255, 255, 255);
+        assert!((contrast(rgb(0, 0, 0), white) - 21.0).abs() < 0.01);
+        assert!((contrast(rgb(0x76, 0x76, 0x76), white) - 4.54).abs() < 0.01);
+        assert_eq!(contrast(white, white), 1.0);
+    }
+
+    fn color_of(element: &ElementHandle, name: &str) -> slint::Color {
+        let text = property(element, name);
+        let byte = |i: usize| u8::from_str_radix(&text[i..i + 2], 16).unwrap_or_else(|_| panic!("{name} is {text}"));
+        slint::Color::from_argb_u8(byte(7), byte(1), byte(3), byte(5))
+    }
+
+    fn sel_text(window: &AppWindow) -> slint::Color {
+        window.global::<crate::Sel>().get_text()
+    }
+
+    fn secondary(window: &AppWindow) -> slint::Color {
+        window.global::<crate::Sel>().get_secondary()
+    }
+
+    #[test]
+    fn the_selected_row_text_is_wired_and_meets_4_5_to_1_on_the_accent() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(5, "Title", false)]);
+        window.set_selected_article_id(5);
+        show(&window);
+
+        let row = &list_items(&window)[0];
+        let fill = color_of(row, "fill-color");
+        assert_eq!(fill.alpha(), 255, "the selected row has the accent");
+        let text = sel_text(&window);
+        assert_eq!(text.alpha(), 255, "the callback is wired before the first layout");
+        assert_eq!(hex(text), hex(crate::app::text_on_accent(fill)));
+        assert!(contrast(text, fill) >= 4.5, "{}:1", contrast(text, fill));
+    }
+
+    #[test]
+    fn the_selected_row_text_follows_a_system_accent_change() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(5, "Title", false)]);
+        window.set_selected_article_id(5);
+        show(&window);
+
+        for accent in [(255, 220, 0), (0, 0, 120), (200, 30, 30), (20, 160, 60)] {
+            i_slint_backend_testing::set_system_accent_color(slint::Color::from_rgb_u8(accent.0, accent.1, accent.2));
+            let row = &list_items(&window)[0];
+            let fill = color_of(row, "fill-color");
+            assert_eq!(hex(sel_text(&window)), hex(crate::app::text_on_accent(fill)), "accent {accent:?}");
+            assert!(contrast(sel_text(&window), fill) >= 4.5, "accent {accent:?}");
+        }
+        i_slint_backend_testing::set_system_accent_color(slint::Color::from_argb_u8(0, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_selected_article_row_draws_every_part_in_the_selected_row_text() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(5, "Chosen", false), article_row(6, "Other", false), article_row(7, "Old", true)]);
+        window.set_selected_article_id(5);
+        show(&window);
+
+        let rows = list_items(&window);
+        for name in ["title-color", "meta-color", "dot-color"] {
+            assert_eq!(hex(color_of(&rows[0], name)), hex(sel_text(&window)), "selected {name}");
+            assert_ne!(hex(color_of(&rows[1], name)), hex(sel_text(&window)), "unselected {name}");
+        }
+    }
+
+    #[test]
+    fn secondary_text_is_the_text_color_at_70_percent_alpha() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(5, "Chosen", false), article_row(7, "Old", true)]);
+        show(&window);
+
+        let alpha = secondary(&window).alpha();
+        assert!((178..=179).contains(&alpha), "alpha {alpha}");
+        let articles = list_items(&window);
+        assert_eq!(hex(color_of(&articles[0], "meta-color")), hex(secondary(&window)));
+        assert_eq!(hex(color_of(&articles[1], "title-color")), hex(secondary(&window)));
+        assert_ne!(hex(color_of(&articles[0], "title-color")), hex(secondary(&window)), "an unread title is in full color");
+    }
+
+    #[test]
+    fn a_selected_sidebar_row_draws_every_part_in_the_selected_row_text() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            row_of(SidebarKind::Folder, 2, "Folder", 4),
+            row_of(SidebarKind::Feed, 3, "Feed", 4),
+        ])));
+        window.set_selected_folder_id(2);
+        window.set_selected_folder_source_id(1);
+        show(&window);
+
+        let rows = list_items(&window);
+        for name in ["title-color", "count-color", "chevron-color"] {
+            assert_eq!(hex(color_of(&rows[0], name)), hex(sel_text(&window)), "selected {name}");
+        }
+        assert_eq!(hex(color_of(&rows[1], "count-color")), hex(secondary(&window)));
+        assert_eq!(hex(color_of(&rows[1], "chevron-color")), hex(secondary(&window)));
+    }
+
+    #[test]
+    fn no_literal_font_size_in_the_ui_files_is_under_12_pixels() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+        let mut sizes = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "slint") {
+                continue;
+            }
+            for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                // Each `font-size:` on the line, `default-font-size:` too, up to its `;`.
+                for value in line.split("font-size:").skip(1).map(|rest| rest.split(';').next().unwrap()) {
+                    for px in value.split(|c: char| !c.is_ascii_alphanumeric() && c != '.').filter_map(|t| t.strip_suffix("px")) {
+                        let px: f32 = px.parse().unwrap();
+                        assert!(px >= 12.0, "{}:{}: {px}px", path.display(), number + 1);
+                        sizes += 1;
+                    }
+                }
+            }
+        }
+        assert!(sizes >= 8, "the scan found only {sizes} sizes");
+    }
+
+    #[test]
+    fn the_article_title_is_20_pixels() {
+        let window = new_window();
+        show(&window);
+
+        assert_eq!(property(&find_by_type(&window, "ArticleView"), "title-size"), "20");
+    }
+
+    /// The column of the article view, at a window width, with the sidebar hidden or not.
+    /// Returns the view width, the column width and the space left of the column.
+    fn body_column(width: u32, sidebar_visible: bool) -> (f32, f32, f32) {
+        let window = new_window();
+        window.set_article_has_content(true);
+        window.set_article_title("A title".into());
+        window.set_sidebar_visible(sidebar_visible);
+        window.window().set_size(slint::PhysicalSize::new(width, 700));
+        window.show().unwrap();
+        let view = find_by_type(&window, "ArticleView");
+        let column = find_by_id(&window, "ArticleView::column");
+        (view.size().width, column.size().width, column.absolute_position().x - view.absolute_position().x)
+    }
+
+    #[test]
+    fn the_body_column_is_680_pixels_at_most_and_centered() {
+        let (view, column, left) = body_column(2400, false);
+        assert_eq!(column, 680.0);
+        assert_eq!(left, (view - 680.0) / 2.0);
+    }
+
+    #[test]
+    fn the_body_column_fills_a_view_that_is_narrower_than_it() {
+        let (view, column, left) = body_column(600, true);
+        assert_eq!(view, 290.0);
+        assert_eq!((column, left), (view - 32.0, 16.0));
+    }
+
+    #[test]
+    fn the_body_column_fills_a_view_of_a_usual_window() {
+        let (view, column, left) = body_column(1100, true);
+        assert!(view - 32.0 < 680.0, "view {view}");
+        assert_eq!((column, left), (view - 32.0, 16.0));
     }
 }

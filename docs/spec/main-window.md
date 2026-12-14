@@ -77,6 +77,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."
   With no feeds, the list shows "No articles yet."
   When the selected feed, folder or source has no articles, the list shows "No articles yet." too.
+- No text in the window is smaller than 12 pixels.
 
 ### Menu bar
 
@@ -193,6 +194,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - A click on a folder row or a feed row selects it.
   A click on a source row selects the source, and expands or collapses it.
   A click on the chevron of a source or a folder only expands or collapses it.
+  The chevron is a 24 pixel click target.
 - The context menu of a row holds Remove Source, Rename Folder… or Remove Feed, by row kind.
   The local source (id 1) has no context menu.
   For the "Unfiled" folder, Rename Folder… is shown disabled.
@@ -239,7 +241,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A saved source that no longer exists restores nothing.
   A saved source whose header is hidden, because it is the only source, restores nothing either.
   When the restore selects nothing, the saved article is not restored either.
-- The selected row, a source row too, shows in the accent color.
+- The selected row, a source row too, shows on the accent color.
+  Its title, its unread count and its chevron are in the selected-row text color.
 
 ### Article list
 
@@ -251,7 +254,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A long feed name is cut, and the date stays whole.
   When the list is narrower than 240 pixels, the line shows the date only.
 - An unread title is bold.
-  A read title is regular, in a dimmed color.
+  A read title is regular, in the secondary text color.
+  The second line is in the secondary text color too.
+- The selected row shows on the accent color.
+  Its title, its dot and its second line are in the selected-row text color.
 - A click on a row selects the article and marks it read.
 - A row whose title is cut off shows a tooltip with the full title.
 - The accessible label of a row is its title.
@@ -263,6 +269,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - With an article selected, the view shows the title, the date and the body.
 - The body text can be selected.
   A click on a link in the body opens it in the browser.
+- The article title is 20 pixels.
+- The body column is 680 pixels at most, and is centered.
+  The view keeps a 16 pixel padding on each side at any width.
+  A view narrower than 712 pixels shows a column as wide as the view less the padding.
 - Selecting another article scrolls the view to the top.
 
 ### Keyboard
@@ -309,6 +319,22 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - A sync error stays in the log.
   The window shows no error.
 
+### Appearance
+
+- The window uses Slint's std-widgets in the style of the platform, with no outside design guide.
+- The window meets WCAG 2.2 level AA, in the light theme and in the dark theme.
+  The gaps that the design page records are the exception.
+  They are the spinner arc in cupertino dark, and the drag target of a splitter.
+  A third gap is that accessible names, roles and descriptions reach no assistive technology in the current Slint build.
+  The theme follows the system setting.
+- The text of a selected row is black or white, by the lightness of the accent.
+  It meets 4.5:1 in every style.
+  It applies to the title, the second line, the unread dot, the unread count and the chevron of a selected row, in every pane.
+- Secondary text is the text color at 70% alpha.
+  That covers dates, feed names, read titles, unread counts, header details and the empty-list texts.
+- The colors, the alpha values, the row and icon sizes and the contrast figures are in `docs/design/main-window-cleanup/README.md`.
+  The code follows that page and its design B source.
+
 ## Planned
 
 ### Menus
@@ -316,24 +342,3 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: The Article menu shows N on Next Unread and L on Mark All Read.
   Each menu item has the same key as its key binding.
   Neither key fires while a text field has focus.
-
-### Layout
-
-- **Not built**: The article body column has a maximum width, and is centered.
-  The smallest text size, the article title size and the chevron click target are larger than today.
-  The design page gives each value.
-  These add rules, and change no Behavior line.
-
-### Appearance
-
-- **Not built**: The window uses Slint's std-widgets in the style of the platform, with no outside design guide.
-- **Not built**: The window meets WCAG 2.2 level AA, in the light theme and in the dark theme.
-  The gaps that the design page records are the exception.
-  They are the spinner arc in cupertino dark, and the drag target of a splitter.
-  A third gap is that accessible names, roles and descriptions reach no assistive technology in the current Slint build.
-  The theme follows the system setting.
-- **Not built**: The text of a selected row is black or white, by the lightness of the accent.
-  It meets 4.5:1 in every style.
-  The Behavior > Sidebar line "The selected row shows in the accent color" changes.
-- **Not built**: The colors, the alpha values, the row and icon sizes and the contrast figures are in `docs/design/main-window-cleanup/README.md`.
-  The code follows that page and its design B source.

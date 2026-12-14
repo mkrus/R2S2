@@ -1118,6 +1118,32 @@ fn restore_sidebar_visible(window: &AppWindow, store: &SqliteStore) -> anyhow::R
     Ok(())
 }
 
+/// The WCAG relative luminance of a color. Alpha is ignored.
+pub(crate) fn relative_luminance(color: slint::Color) -> f32 {
+    let linear = |channel: u8| {
+        let c = f32::from(channel) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(color.red()) + 0.7152 * linear(color.green()) + 0.0722 * linear(color.blue())
+}
+
+/// The text color on the accent: black or white, whichever contrasts more.
+/// It meets 4.5:1 for every opaque accent.
+pub fn text_on_accent(accent: slint::Color) -> slint::Color {
+    // White wins below the luminance where its contrast equals the contrast of black.
+    if relative_luminance(accent) < (1.05_f32 * 0.05).sqrt() - 0.05 {
+        slint::Color::from_rgb_u8(255, 255, 255)
+    } else {
+        slint::Color::from_rgb_u8(0, 0, 0)
+    }
+}
+
+/// Connect the selected-row text color to the window.
+/// Call it before the first layout, which reads `Sel.text`.
+pub fn connect_colors(window: &AppWindow) {
+    window.global::<crate::Sel>().on_text_on_accent(text_on_accent);
+}
+
 /// Connect the pane width model to the window, and the Reset Pane Widths item.
 pub fn connect_layout(window: &AppWindow) {
     window.on_shown_widths(|sidebar, list, window_width, sidebar_visible| {
@@ -1359,8 +1385,9 @@ pub fn run() -> anyhow::Result<()> {
     let article_model: Rc<VecModel<ArticleItem>> = Rc::new(VecModel::default());
 
     let window = AppWindow::new()?;
-    // Before the first layout, which reads the shown widths.
+    // Before the first layout, which reads the shown widths and the colors.
     connect_layout(&window);
+    connect_colors(&window);
     restore_pane_widths(&window, &store)?;
     restore_sidebar_visible(&window, &store)?;
     window.set_feed_items(ModelRc::from(feed_model.clone()));
@@ -4439,5 +4466,29 @@ mod tests {
         }
         refresh();
         assert_eq!(placeholders(window), shown(Some(NO_FEEDS), Some(EMPTY)), "no feeds: the first-run text wins");
+    }
+
+    // The accents of the four styles: Fluent light #005FB8, Fluent dark #60CDFF, Cupertino #326CCF.
+    #[test]
+    fn text_on_accent_is_white_or_black_by_the_lightness_of_the_accent() {
+        let white = slint::Color::from_rgb_u8(255, 255, 255);
+        let black = slint::Color::from_rgb_u8(0, 0, 0);
+        let rgb = slint::Color::from_rgb_u8;
+        assert_eq!(text_on_accent(rgb(0x00, 0x5F, 0xB8)), white, "fluent light");
+        assert_eq!(text_on_accent(rgb(0x60, 0xCD, 0xFF)), black, "fluent dark");
+        assert_eq!(text_on_accent(rgb(0x32, 0x6C, 0xCF)), white, "cupertino light and dark");
+    }
+
+    #[test]
+    fn text_on_accent_meets_4_5_to_1_on_any_accent() {
+        for r in (0..=255).step_by(15) {
+            for g in (0..=255).step_by(15) {
+                for b in (0..=255).step_by(15) {
+                    let accent = slint::Color::from_rgb_u8(r, g, b);
+                    let ratio = crate::ui_test::contrast(accent, text_on_accent(accent));
+                    assert!(ratio >= 4.5, "{r},{g},{b}: {ratio}:1");
+                }
+            }
+        }
     }
 }

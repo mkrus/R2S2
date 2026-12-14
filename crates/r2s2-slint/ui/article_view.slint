@@ -1,4 +1,5 @@
 import { Palette, ScrollView } from "std-widgets.slint";
+import { Sel } from "common.slint";
 
 export component ArticleView {
     in property <string> title: "";
@@ -6,6 +7,8 @@ export component ArticleView {
     in property <string> published-at: "";
     in property <bool> has-article: false;
     in property <int> article-id: -1;
+
+    @testable out property <length> title-size: 20px;
 
     callback open-link(string);
 
@@ -25,7 +28,7 @@ export component ArticleView {
             Text {
                 visible: !root.has-article;
                 text: "Select an article";
-                color: Palette.foreground.with-alpha(40%);
+                color: Sel.secondary;
                 font-size: 14px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -37,43 +40,49 @@ export component ArticleView {
                 // A mouse drag selects the body text; the wheel and touch still scroll.
                 mouse-drag-pan-enabled: false;
 
-                VerticalLayout {
-                    alignment: start;
+                // The padding stays at any width, and the column inside it is 680 pixels at most.
+                pad := HorizontalLayout {
+                    alignment: center;
                     padding: 16px;
-                    spacing: 8px;
 
-                    // Title
-                    Text {
-                        text: root.title;
-                        font-size: 16px;
-                        font-weight: 700;
-                        wrap: word-wrap;
-                        color: Palette.foreground;
-                    }
+                    column := VerticalLayout {
+                        width: min(680px, scroll.visible-width - pad.padding-left - pad.padding-right);
+                        alignment: start;
+                        spacing: 8px;
 
-                    // Date
-                    Text {
-                        text: root.published-at;
-                        font-size: 11px;
-                        color: Palette.foreground.with-alpha(40%);
-                    }
+                        // Title
+                        title-text := Text {
+                            text: root.title;
+                            font-size: root.title-size;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                            color: Palette.foreground;
+                        }
 
-                    // Divider
-                    Rectangle {
-                        height: 1px;
-                        background: Palette.border;
-                    }
+                        // Date
+                        Text {
+                            text: root.published-at;
+                            font-size: 12px;
+                            color: Sel.secondary;
+                        }
 
-                    // Body
-                    StyledText {
-                        text: root.body;
-                        default-font-size: 15px;
-                        default-color: Palette.foreground;
-                        // 70% accent and 30% text color, so links stay readable on the background.
-                        link-color: Palette.accent-background.mix(Palette.foreground, 0.7);
-                        selectable: true;
-                        link-clicked(url) => {
-                            root.open-link(url);
+                        // Divider
+                        Rectangle {
+                            height: 1px;
+                            background: Palette.border;
+                        }
+
+                        // Body
+                        StyledText {
+                            text: root.body;
+                            default-font-size: 15px;
+                            default-color: Palette.foreground;
+                            // 70% accent and 30% text color, so links stay readable on the background.
+                            link-color: Palette.accent-background.mix(Palette.foreground, 0.7);
+                            selectable: true;
+                            link-clicked(url) => {
+                                root.open-link(url);
+                            }
                         }
                     }
                 }
