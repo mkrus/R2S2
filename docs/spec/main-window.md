@@ -128,7 +128,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: With a source selected, Mark All Read marks all articles of that source as read.
 - **Not built**: A source header shows only with two or more sources, so with one source no source can be selected.
 - **Not built**: Removing a source clears the selection only when the selection is that source, or one of its folders or feeds.
-  It then also clears the saved selection keys.
+  It then also clears the saved keys: `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
   Removing a source that holds no part of the selection leaves the selection as it is.
   The Sidebar line about what removing a feed or a source clears changes.
 - **Not built**: A selected "Unfiled" folder belongs to the source it is listed under.
@@ -138,12 +138,30 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   If that source itself is selected, the selection clears.
   A selected folder or feed of that source stays selected.
 - **Not built**: The app saves a selected source and restores it at the next start, as it does for a feed or a folder.
-  It uses one new session key.
-  Selecting a source clears the saved feed, folder and article selection.
-  Selecting a feed or a folder clears the saved source.
+  It uses one new session key, `selected_source_id`.
+  Selecting a source clears `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id` and `selected_article_id`.
+  Selecting a feed or a folder clears `selected_source_id`.
+  A missing key or -1 means no saved source selection.
+- **Not built**: A second new session key, `selected_folder_source_id`, holds the source of a selected folder.
+  Selecting a folder saves it, with `selected_folder_id`.
+  It is the id of the source that lists the folder.
+  For the "Unfiled" folder of the local source, that is 1.
+  Selecting a feed, and clearing the selection, clear it.
+  A missing key or -1 means no saved source.
+  Only "Unfiled" (id -1) is ambiguous, because every other folder id belongs to one source.
+  A saved folder with a real id restores from its id, whatever the folder-source key holds.
+  A saved folder with a real id that no longer exists restores no selection.
+  A saved "Unfiled" with no saved source restores the "Unfiled" of the local source, as today.
+  If the local source no longer lists it, nothing is restored.
+  A saved "Unfiled" whose saved source no longer lists it restores no selection.
+  When the restore selects nothing, the saved article is not restored either.
+  If more than one saved key is set, the restore checks the feed first, then the folder, then the source.
+  The first key that is set decides.
+  If its target is gone, nothing is restored.
+  The Behavior > Sidebar line "The app saves the selected feed, folder and article, and selects them again at the next start" changes.
+  The new line names all five keys: `selected_feed_id`, `selected_folder_id`, `selected_article_id`, `selected_source_id` and `selected_folder_source_id`.
 - **Not built**: At the next start, a saved source that no longer exists restores no selection.
   A saved source whose header is hidden, because it is the only source, restores no selection either.
-  The Sidebar line about the saved selection changes to include the source.
 
 ### Menus
 
@@ -333,6 +351,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: With nothing selected, the list shows "Select a feed, folder or source to see its articles."
   With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."
   With no feeds, the list shows "No articles yet."
+  When the selected feed, folder or source has no articles, the list shows "No articles yet." too.
   These texts add rules, and change no Behavior line.
 - **Not built**: The article body column has a maximum width, and is centered.
   The smallest text size, the article title size and the chevron click target are larger than today.
