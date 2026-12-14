@@ -1,5 +1,3 @@
-use async_trait::async_trait;
-
 use crate::model::{Article, Feed, FeedlyCredentials, Folder, Source};
 
 // ── Article store ─────────────────────────────────────────────────────────────
@@ -68,14 +66,13 @@ pub enum FetchResult {
     },
 }
 
-#[async_trait]
 pub trait FeedFetcher: Send + Sync {
-    async fn fetch(
+    fn fetch(
         &self,
         url: &str,
         etag: Option<&str>,
         last_modified: Option<&str>,
-    ) -> anyhow::Result<FetchResult>;
+    ) -> impl Future<Output = anyhow::Result<FetchResult>> + Send;
 }
 
 // ── SqliteStore impls ─────────────────────────────────────────────────────────

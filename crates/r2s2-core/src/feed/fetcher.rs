@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use async_trait::async_trait;
 use reqwest::{Client, StatusCode};
 
 use crate::feed::parser::parse_feed;
@@ -26,7 +25,6 @@ impl HttpFetcher {
 }
 
 
-#[async_trait]
 impl FeedFetcher for HttpFetcher {
     async fn fetch(
         &self,

@@ -44,9 +44,9 @@ const SYNC_INTERVAL: Duration = Duration::from_mins(15);
 /// Its `recv()` needs no tokio runtime, so a GUI event loop can await it.
 ///
 /// The loop shuts down cleanly when `rx_cmd` is dropped (channel closed).
-pub fn spawn_sync_loop(
+pub fn spawn_sync_loop<F: FeedFetcher + 'static>(
     db_path: PathBuf,
-    fetcher: Arc<dyn FeedFetcher>,
+    fetcher: Arc<F>,
     rx_cmd: tmpsc::UnboundedReceiver<SyncCommand>,
 ) -> tmpsc::UnboundedReceiver<UiUpdate> {
     let (tx_ui, rx_ui) = tmpsc::unbounded_channel::<UiUpdate>();
@@ -76,9 +76,9 @@ pub fn spawn_sync_loop(
 
 // ── Async core ────────────────────────────────────────────────────────────────
 
-async fn run_sync(
+async fn run_sync<F: FeedFetcher>(
     store: SqliteStore,
-    fetcher: Arc<dyn FeedFetcher>,
+    fetcher: Arc<F>,
     mut rx_cmd: tmpsc::UnboundedReceiver<SyncCommand>,
     tx_ui: tmpsc::UnboundedSender<UiUpdate>,
 ) {
@@ -137,7 +137,7 @@ async fn run_sync(
 
 async fn refresh_all(
     store: &SqliteStore,
-    fetcher: &dyn FeedFetcher,
+    fetcher: &impl FeedFetcher,
     tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
     let feeds = match store.get_feeds() {
@@ -155,7 +155,7 @@ async fn refresh_all(
 async fn refresh_feed(
     feed: &Feed,
     store: &SqliteStore,
-    fetcher: &dyn FeedFetcher,
+    fetcher: &impl FeedFetcher,
     tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
     let feed_id = feed.id;
@@ -274,7 +274,6 @@ mod tests {
         fetches: AtomicUsize,
     }
 
-    #[async_trait::async_trait]
     impl FeedFetcher for CountingFetcher {
         async fn fetch(
             &self,

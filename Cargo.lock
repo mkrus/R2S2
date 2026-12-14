@@ -3747,7 +3747,6 @@ name = "r2s2-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "chrono",
  "feed-rs",
  "htmd",
