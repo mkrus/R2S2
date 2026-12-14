@@ -72,7 +72,7 @@ The reviewer checks each diff against this table.
 | UI design | `docs/design/` |
 | UI design review | its reply only |
 | Planning | `docs/plan/` and `docs/history/milestones/` |
-| Coding | `crates/`, `Cargo.toml`, `Cargo.lock` |
+| Coding | `crates/`, `Cargo.toml`, `Cargo.lock`, and `docs/spec/` only to move the rules its step makes true from Planned to Behavior, to replace the Behavior lines those rules name, and to rewrite a Behavior line that its step makes false, in the step's own commit |
 | Review | its reply only |
 | Documentation | `README.md`, and `docs/` outside `docs/spec/`, `docs/design/`, `docs/plan/` and `docs/history/` |
 | Test maintenance | the `#[cfg(test)]` modules in `crates/*/src/` |
