@@ -60,11 +60,13 @@ export component AppWindow inherits Window {
         root.article-list-width = wanted.list;
     }
 
-    // Hiding moves the pane focus to the article list.
+    // Hiding moves the pane focus to the article list, only when the sidebar had it.
     // The first splitter hands over the keyboard focus before it hides.
     function toggle-sidebar() {
         if (root.sidebar-visible) {
-            root.focused-panel = 1;
+            if (root.focused-panel == 0) {
+                root.set-pane(1);
+            }
             if (sidebar-splitter.has-focus) {
                 pane-scope.focus();
             }
@@ -147,8 +149,25 @@ export component AppWindow inherits Window {
     callback next-unread();
     callback mark-all-read();
 
-    // 0 = feed list, 1 = article list
+    // 0 = feed list, 1 = article list, 2 = article view
     in-out property <int> focused-panel: 1;
+
+    function set-pane(pane: int) {
+        root.focused-panel = pane;
+    }
+
+    // A click in a pane makes it the focused pane and gives the pane scope the keyboard focus.
+    function click-pane(pane: int) {
+        root.set-pane(pane);
+        pane-scope.focus();
+    }
+
+    // No open article leaves nothing to focus in the view.
+    changed article-has-content => {
+        if (!root.article-has-content && root.focused-panel == 2) {
+            root.set-pane(1);
+        }
+    }
 
     // ── Menu bar ──────────────────────────────────────────────────────────────
     MenuBar {
@@ -286,6 +305,15 @@ export component AppWindow inherits Window {
         }
     }
 
+    // In the view, the arrows scroll the article by 40 pixels.
+    function arrow-step(delta: int) {
+        if (root.focused-panel == 2) {
+            article-view.scroll-by(delta * 40px);
+        } else {
+            root.step(delta);
+        }
+    }
+
     // Not a Tab stop: the pane scope and the splitters are.
     scope := FocusScope {
         focus-on-tab-navigation: false;
@@ -311,8 +339,10 @@ export component AppWindow inherits Window {
         KeyBinding {
             keys: @keys(LeftArrow);
             activated => {
-                if (root.sidebar-visible) {
-                    root.focused-panel = 0;
+                if (root.focused-panel == 2) {
+                    root.set-pane(1);
+                } else if (root.sidebar-visible) {
+                    root.set-pane(0);
                 }
             }
         }
@@ -320,14 +350,18 @@ export component AppWindow inherits Window {
         KeyBinding {
             keys: @keys(RightArrow);
             activated => {
-                root.focused-panel = 1;
+                if (root.focused-panel == 0) {
+                    root.set-pane(1);
+                } else if (root.focused-panel == 1 && root.article-has-content) {
+                    root.set-pane(2);
+                }
             }
         }
 
         KeyBinding {
             keys: @keys(UpArrow);
             activated => {
-                root.step(-1);
+                root.arrow-step(-1);
             }
         }
 
@@ -341,7 +375,7 @@ export component AppWindow inherits Window {
         KeyBinding {
             keys: @keys(DownArrow);
             activated => {
-                root.step(1);
+                root.arrow-step(1);
             }
         }
 
@@ -403,6 +437,28 @@ export component AppWindow inherits Window {
                 y: 0px;
                 width: root.list-splitter-x;
 
+                // These catch the clicks that no row takes: the headers and the empty space.
+                TouchArea {
+                    x: 0px;
+                    width: root.shown-pane-widths.sidebar;
+                    visible: root.sidebar-visible;
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                            root.click-pane(0);
+                        }
+                    }
+                }
+
+                TouchArea {
+                    x: root.list-x;
+                    width: root.shown-pane-widths.list;
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                            root.click-pane(1);
+                        }
+                    }
+                }
+
                 feed-list := FeedList {
                     x: 0px;
                     height: parent.height;
@@ -417,18 +473,23 @@ export component AppWindow inherits Window {
                     header-detail: root.sidebar-header-detail;
                     placeholder: root.sidebar-placeholder;
                     feed-selected(id) => {
+                        root.click-pane(0);
                         root.feed-selected(id);
                     }
                     folder-selected(source, id) => {
+                        root.click-pane(0);
                         root.folder-selected(source, id);
                     }
                     source-selected(id) => {
+                        root.click-pane(0);
                         root.source-selected(id);
                     }
                     folder-toggled(id) => {
+                        root.click-pane(0);
                         root.folder-toggled(id);
                     }
                     source-toggled(id) => {
+                        root.click-pane(0);
                         root.source-toggled(id);
                     }
                     remove-source(id) => {
@@ -453,6 +514,7 @@ export component AppWindow inherits Window {
                     header-detail: root.list-header-detail;
                     placeholder: root.list-placeholder;
                     article-selected(id) => {
+                        root.click-pane(1);
                         root.article-selected(id);
                     }
                 }
@@ -495,18 +557,46 @@ export component AppWindow inherits Window {
                 }
             }
 
-            ArticleView {
+            // The body text takes the keyboard focus itself, and no pointer event reaches this scope.
+            // A key event does, so a key makes the view the focused pane, and Left Arrow leaves it.
+            view-scope := FocusScope {
                 x: root.view-x;
                 y: 0px;
                 height: parent.height;
                 width: root.width - self.x;
-                title: article-title;
-                body: article-body;
-                published-at: article-published-at;
-                has-article: article-has-content;
-                article-id: selected-article-id;
-                open-link(url) => {
-                    root.open-link(url);
+                focus-on-tab-navigation: false;
+                focus-on-click: false;
+                capture-key-pressed(event) => {
+                    root.set-pane(2);
+                    if (event.text == Key.LeftArrow && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta) {
+                        root.click-pane(1);
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                // A click outside the body text makes the view the focused pane.
+                TouchArea {
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down && root.article-has-content) {
+                            root.click-pane(2);
+                        }
+                    }
+
+                    article-view := ArticleView {
+                        x: 0px;
+                        y: 0px;
+                        height: parent.height;
+                        width: parent.width;
+                        title: article-title;
+                        body: article-body;
+                        published-at: article-published-at;
+                        has-article: article-has-content;
+                        article-id: selected-article-id;
+                        open-link(url) => {
+                            root.open-link(url);
+                        }
+                    }
                 }
             }
         }

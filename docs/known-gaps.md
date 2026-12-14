@@ -28,8 +28,15 @@ Each gap below is known and open.
 - In cupertino dark, the unread dot is 2.1:1 on that gray, under the 3:1 for a non-text mark.
   The bold title also marks an unread article.
 - A focused pane with no selected row shows no focus, because the selected row is the only focus mark of a pane.
-  This is so with an empty list, and with no article selected after the app starts.
+  This is so with an empty list, with no article selected after the app starts, and in the article view, which has no rows.
   WCAG 2.4.7 asks for a visible focus.
+- A click in the article body text makes the view the focused pane only at the next key press.
+  Until then, the pane that had the focus keeps its selected row on the accent.
+  Slint's `StyledText` takes the keyboard focus, and it gives no focus property or callback to read.
+- After a click in the article body text, the window can lose the keyboard focus.
+  This happens when the article closes, for example after Remove Feed.
+  Slint drops the focus of the hidden body text at the next key, and that key does nothing.
+  The keys work again after a click in a pane.
 
 ## Feedly
 

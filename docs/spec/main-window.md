@@ -30,7 +30,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The sidebar takes no width while it is hidden, and its wanted width stays.
   A splitter move leaves that wanted width as it is.
   The list and the view share the room.
-- Hiding the sidebar sets the focused pane to the article list, whatever holds the keyboard focus.
+- Hiding the sidebar sets the focused pane to the article list, only when the sidebar was the focused pane.
+  When the article list or the article view was the focused pane, it stays so.
   That covers the menu item, Control+Alt+S and the toolbar button.
   If the keyboard focus is in the sidebar or in the first splitter, it moves to the article list.
   Showing the sidebar leaves the focused pane and the keyboard focus as they are.
@@ -57,6 +58,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   No pane shows a border.
   The focused pane shows its focus by the selected row, as the Sidebar and Article list sections say.
   A focused pane with no selected row shows no focus.
+  While the article view is the focused pane, neither list is, so both selected rows show on gray.
+  The article view shows no focus mark of its own.
+  A click anywhere in the sidebar or the article list makes that pane the focused pane.
+  That covers a row, a chevron, a header and empty space.
+  It takes the keyboard focus from a toolbar button or a splitter, too.
   The focus mark is the accent mixed half and half with the text color.
   It meets 3:1 on the pane colors.
 - A splitter has the slider role.
@@ -244,7 +250,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   When the restore selects nothing, the saved article is not restored either.
 - The selected row, a source row too, shows on the accent color while the sidebar is the focused pane.
   Its title, its unread count and its chevron are then in the selected-row text color.
-- While the article list is the focused pane, the selected row shows on gray.
+- While another pane is the focused pane, the selected row shows on gray.
   Its title is in the text color, and its unread count and chevron are in the secondary text color.
 
 ### Article list
@@ -261,7 +267,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The second line is in the secondary text color too.
 - The selected row shows on the accent color while the article list is the focused pane.
   Its title, its dot and its second line are then in the selected-row text color.
-- While the sidebar is the focused pane, the selected row shows on gray.
+- While another pane is the focused pane, the selected row shows on gray.
   Its title and its second line keep their normal colors, and its dot is on the accent.
 - A click on a row selects the article and marks it read.
 - A row whose title is cut off shows a tooltip with the full title.
@@ -279,6 +285,17 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The view keeps a 16 pixel padding on each side at any width.
   A view narrower than 712 pixels shows a column as wide as the view less the padding.
 - Selecting another article scrolls the view to the top.
+- The article view is the third pane that can be the focused pane.
+  A click in the view outside the body text makes it the focused pane at once.
+  A click in the body text gives the text the keyboard focus.
+  The view then becomes the focused pane at the next key press, and that key acts on the view.
+  Left Arrow in the body text moves the focused pane to the article list, and the keyboard focus with it.
+- While the view is the focused pane, Up Arrow and Down Arrow scroll the article by 40 pixels.
+  The scroll stops at the top and at the bottom of the article.
+  They do not change the selected article.
+- When no article is open, the view cannot be the focused pane.
+  A click in the empty view does not change the focused pane.
+  If the view is the focused pane when the article closes, the article list becomes the focused pane.
 
 ### Keyboard
 
@@ -288,12 +305,21 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - L runs Mark All Read: it marks all articles of the selected feed, folder or source as read.
   With a source selected, that is every article of the feeds of that source.
   It does nothing while Mark All Read is disabled.
-- Left Arrow moves the focus to the sidebar, and Right Arrow to the article list, while no splitter has focus.
-  On a focused splitter they move the splitter.
-- Left Arrow does nothing while the sidebar is hidden.
-- Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the pane that last had focus.
+- Right Arrow moves the focused pane one step to the right, while no splitter has focus.
+  From the sidebar it goes to the article list.
+  From the article list it goes to the article view, only while an article is open.
+  In the article view it does nothing.
+- Left Arrow moves the focused pane one step to the left, while no splitter has focus.
+  From the article view it goes to the article list.
+  From the article list it goes to the sidebar.
+  In the sidebar it does nothing.
+- On a focused splitter, Left Arrow and Right Arrow move the splitter.
+- Left Arrow does nothing in the article list while the sidebar is hidden.
+- Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the sidebar and in the article list.
+  In the article view, J and K step to the next and the previous article, as in the list.
+  In the article view, Up Arrow and Down Arrow scroll instead, as the Article view section says.
 - The app tracks the focused pane in its own property, not only in the keyboard focus.
-  While a toolbar button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus.
+  While a toolbar button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus, the article view included.
   While a toolbar button has focus, Left Arrow and Right Arrow move the pane focus.
   On a focused splitter they move the splitter.
 
@@ -335,7 +361,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The text of a selected row is black or white, by the lightness of the accent.
   It meets 4.5:1 in every style.
   It applies to the title, the second line, the unread dot, the unread count and the chevron of the selected row of the focused pane.
-- The selected row of the other pane shows on gray.
+- The selected row of a pane that is not the focused pane shows on gray.
   The gray is the text color at 12% over the pane background, as an opaque color.
   It differs from the pane background by at least 1.2:1.
   Its title and its secondary text meet 4.5:1 on it, in fluent and cupertino, light and dark.

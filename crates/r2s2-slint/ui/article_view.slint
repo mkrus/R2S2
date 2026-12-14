@@ -10,7 +10,17 @@ export component ArticleView {
 
     @testable out property <length> title-size: 20px;
 
+    // The scroll offset, and the farthest it goes down, as positive lengths.
+    // The scroll area keeps the offset within them.
+    @testable out property <length> scroll-top: -scroll.content-y;
+    @testable out property <length> scroll-max: max(0px, scroll.content-height - scroll.visible-height);
+
     callback open-link(string);
+
+    // A positive delta scrolls down.
+    public function scroll-by(delta: length) {
+        scroll.content-y = -(root.scroll-top + delta);
+    }
 
     // A new article starts at the top.
     changed article-id => {

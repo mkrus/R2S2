@@ -2301,4 +2301,358 @@ mod tests {
         assert!(view - 32.0 < 680.0, "view {view}");
         assert_eq!((column, left), (view - 32.0, 16.0));
     }
+
+    /// A window with an open article whose body is long enough to scroll.
+    fn window_with_a_long_article() -> AppWindow {
+        let window = new_window();
+        window.set_article_has_content(true);
+        window.set_article_title("A title".into());
+        window.set_article_body(crate::rich_text::article_body(&"A paragraph of the body text.\n\n".repeat(150)));
+        window.set_selected_article_id(5);
+        show(&window);
+        window
+    }
+
+    /// Records the article steps of the window as "up" and "down".
+    fn record_steps(window: &AppWindow) -> Rc<RefCell<Vec<&'static str>>> {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        window.on_navigate_article({
+            let calls = calls.clone();
+            move |delta| calls.borrow_mut().push(if delta > 0 { "down" } else { "up" })
+        });
+        calls
+    }
+
+    /// Clicks the first line of the body text, which is in view at any scroll offset of zero.
+    fn click_body_text(window: &AppWindow) {
+        let body = find_by_type(window, "StyledText");
+        let at = body.absolute_position();
+        let position = slint::LogicalPosition::new(at.x + 20.0, at.y + 8.0);
+        for event in [
+            slint::platform::WindowEvent::PointerMoved { position },
+            slint::platform::WindowEvent::PointerPressed { position, button: PointerEventButton::Left },
+            slint::platform::WindowEvent::PointerReleased { position, button: PointerEventButton::Left },
+        ] {
+            window.window().dispatch_event(event);
+        }
+    }
+
+    fn scroll_top(window: &AppWindow) -> f32 {
+        property(&find_by_type(window, "ArticleView"), "scroll-top").trim_end_matches("px").parse().unwrap()
+    }
+
+    fn scroll_max(window: &AppWindow) -> f32 {
+        property(&find_by_type(window, "ArticleView"), "scroll-max").trim_end_matches("px").parse().unwrap()
+    }
+
+    #[test]
+    fn right_arrow_in_the_list_moves_the_pane_focus_to_the_view_only_while_an_article_is_open() {
+        use slint::platform::Key;
+        let window = new_window();
+        show(&window);
+
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 1, "no article is open");
+
+        window.set_article_has_content(true);
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 2);
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 2, "Right Arrow does nothing in the view");
+    }
+
+    #[test]
+    fn right_arrow_in_the_sidebar_moves_to_the_list_and_not_to_the_view() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 0);
+
+        press_key(&window, Key::RightArrow);
+
+        assert_eq!(window.get_focused_panel(), 1);
+    }
+
+    #[test]
+    fn left_arrow_in_the_view_returns_to_the_list_and_in_the_list_goes_to_the_sidebar() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 2);
+
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 1);
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 0);
+    }
+
+    #[test]
+    fn left_arrow_in_the_view_returns_to_the_list_while_the_sidebar_is_hidden() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        hide_sidebar(&window);
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 2);
+
+        press_key(&window, Key::LeftArrow);
+
+        assert_eq!(window.get_focused_panel(), 1);
+    }
+
+    #[test]
+    fn up_and_down_arrow_in_the_view_scroll_by_40_pixels_and_keep_the_article() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        let steps = record_steps(&window);
+        press_key(&window, Key::RightArrow);
+        assert!(scroll_max(&window) > 200.0, "the article scrolls");
+        assert_eq!(scroll_top(&window), 0.0);
+
+        press_key(&window, Key::DownArrow);
+        assert_eq!(scroll_top(&window), 40.0);
+        press_key(&window, Key::DownArrow);
+        assert_eq!(scroll_top(&window), 80.0);
+        press_key(&window, Key::UpArrow);
+        assert_eq!(scroll_top(&window), 40.0);
+
+        assert!(steps.borrow().is_empty(), "the selected article does not change");
+        assert_eq!(window.get_selected_article_id(), 5);
+    }
+
+    #[test]
+    fn the_scroll_stops_at_the_top_and_at_the_bottom() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        press_key(&window, Key::RightArrow);
+
+        press_key(&window, Key::UpArrow);
+        assert_eq!(scroll_top(&window), 0.0);
+
+        let max = scroll_max(&window);
+        for _ in 0..(max / 40.0) as usize + 3 {
+            press_key(&window, Key::DownArrow);
+        }
+        assert_eq!(scroll_top(&window), max);
+        press_key(&window, Key::DownArrow);
+        assert_eq!(scroll_top(&window), max);
+
+        press_key(&window, Key::UpArrow);
+        assert_eq!(scroll_top(&window), max - 40.0);
+    }
+
+    #[test]
+    fn j_and_k_in_the_view_go_to_the_next_and_previous_article() {
+        let window = window_with_a_long_article();
+        let steps = record_steps(&window);
+        press_key(&window, slint::platform::Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 2);
+
+        press_key(&window, "j");
+        press_key(&window, "k");
+
+        assert_eq!(*steps.borrow(), ["down", "up"]);
+        assert_eq!(scroll_top(&window), 0.0);
+    }
+
+    #[test]
+    fn n_and_l_work_in_the_view() {
+        let window = window_with_a_long_article();
+        let enabled = crate::ActionState { enabled: true, reason: "".into() };
+        window.set_next_unread_action(enabled.clone());
+        window.set_mark_all_read_action(enabled);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        window.on_next_unread({
+            let calls = calls.clone();
+            move || calls.borrow_mut().push("next unread")
+        });
+        window.on_mark_all_read({
+            let calls = calls.clone();
+            move || calls.borrow_mut().push("mark all read")
+        });
+        press_key(&window, slint::platform::Key::RightArrow);
+
+        press_key(&window, "n");
+        press_key(&window, "l");
+
+        assert_eq!(*calls.borrow(), ["next unread", "mark all read"]);
+        assert_eq!(window.get_focused_panel(), 2);
+    }
+
+    #[test]
+    fn a_click_outside_the_body_text_gives_the_view_the_pane_focus_and_the_keys_follow() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        let steps = record_steps(&window);
+        assert_eq!(window.get_focused_panel(), 1);
+
+        click(&find_by_id(&window, "ArticleView::title-text"));
+        assert_eq!(window.get_focused_panel(), 2);
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 1);
+        click(&find_by_id(&window, "ArticleView::title-text"));
+        assert_eq!(window.get_focused_panel(), 2, "a second click works after Left Arrow");
+
+        press_key(&window, Key::DownArrow);
+        assert_eq!(scroll_top(&window), 40.0);
+        assert!(steps.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_click_in_the_body_text_lets_the_keys_scroll_and_left_arrow_return_to_the_list() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        let steps = record_steps(&window);
+        assert_eq!(window.get_focused_panel(), 1);
+
+        click_body_text(&window);
+        press_key(&window, Key::DownArrow);
+        assert_eq!(window.get_focused_panel(), 2);
+        assert_eq!(scroll_top(&window), 40.0);
+        assert!(steps.borrow().is_empty());
+
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(focus_holder(&window), "panes");
+        press_key(&window, Key::DownArrow);
+        assert_eq!(*steps.borrow(), ["down"]);
+        assert_eq!(scroll_top(&window), 40.0);
+    }
+
+    #[test]
+    fn a_click_outside_the_body_text_takes_the_keyboard_focus_from_a_splitter() {
+        let window = window_with_a_long_article();
+        focus_splitter(&window, 0);
+        assert_eq!(focus_holder(&window), "sidebar splitter");
+
+        click(&find_by_id(&window, "ArticleView::title-text"));
+
+        assert_eq!(window.get_focused_panel(), 2);
+        assert_eq!(property(&splitters(&window)[0], "line-width"), "1");
+        let before = wanted(&window);
+        press_key(&window, slint::platform::Key::RightArrow);
+        assert_eq!(wanted(&window), before, "the splitter does not move");
+    }
+
+    #[test]
+    fn a_click_on_a_list_row_takes_the_pane_focus_back_from_the_view() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        set_articles(&window, vec![article_row(5, "Chosen", false), article_row(6, "Other", false)]);
+        click(&find_by_id(&window, "ArticleView::title-text"));
+        assert_eq!(window.get_focused_panel(), 2);
+
+        click(&list_items(&window)[1]);
+        assert_eq!(window.get_focused_panel(), 1);
+        let steps = record_steps(&window);
+        press_key(&window, Key::DownArrow);
+
+        assert_eq!(*steps.borrow(), ["down"]);
+        click(&find_by_id(&window, "ArticleView::title-text"));
+        assert_eq!(window.get_focused_panel(), 2);
+    }
+
+    #[test]
+    fn a_click_on_empty_space_or_a_header_of_a_list_makes_it_the_focused_pane() {
+        let window = window_with_a_long_article();
+        let headers = by_type(&window, "PaneHeader");
+        let lists = by_type(&window, "ListView");
+        assert_eq!((headers.len(), lists.len()), (2, 2));
+        for (target, pane) in [(&headers[0], 0), (&headers[1], 1), (&lists[0], 0), (&lists[1], 1)] {
+            click(&find_by_id(&window, "ArticleView::title-text"));
+            assert_eq!(window.get_focused_panel(), 2);
+
+            click(target);
+
+            assert_eq!(window.get_focused_panel(), pane);
+            assert_eq!(focus_holder(&window), "panes");
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_chevron_makes_the_sidebar_the_focused_pane() {
+        let (window, _calls) = window_with_a_source_row();
+        show(&window);
+        window.set_article_has_content(true);
+        click(&find_by_id(&window, "ArticleView::title-text"));
+        assert_eq!(window.get_focused_panel(), 2);
+
+        click(&find_by_id(&window, "FeedList::chevron"));
+
+        assert_eq!(window.get_focused_panel(), 0);
+    }
+
+    #[test]
+    fn closing_the_article_gives_the_pane_focus_back_to_the_list() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 2);
+
+        window.set_article_has_content(false);
+        slint::platform::update_timers_and_animations();
+
+        assert_eq!(window.get_focused_panel(), 1);
+        let steps = record_steps(&window);
+        press_key(&window, Key::DownArrow);
+        assert_eq!(*steps.borrow(), ["down"]);
+    }
+
+    #[test]
+    fn a_click_in_the_empty_view_leaves_the_pane_focus_on_the_list() {
+        use slint::platform::Key;
+        let window = new_window();
+        show(&window);
+        let steps = record_steps(&window);
+        assert_eq!(window.get_focused_panel(), 1);
+
+        click(&find_by_type(&window, "ArticleView"));
+
+        assert_eq!(window.get_focused_panel(), 1);
+        press_key(&window, Key::DownArrow);
+        assert_eq!(*steps.borrow(), ["down"]);
+    }
+
+    #[test]
+    fn closing_the_article_leaves_the_pane_focus_of_another_pane() {
+        let window = window_with_a_long_article();
+        press_key(&window, slint::platform::Key::LeftArrow);
+
+        window.set_article_has_content(false);
+        slint::platform::update_timers_and_animations();
+
+        assert_eq!(window.get_focused_panel(), 0);
+    }
+
+    #[test]
+    fn hiding_the_sidebar_leaves_the_pane_focus_in_the_view() {
+        let window = window_with_a_long_article();
+        press_key(&window, slint::platform::Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 2);
+
+        hide_sidebar(&window);
+
+        assert_eq!(window.get_focused_panel(), 2);
+        press_control_alt(&window, "s");
+        assert_eq!(window.get_focused_panel(), 2);
+        press_key(&window, slint::platform::Key::DownArrow);
+        assert_eq!(scroll_top(&window), 40.0);
+    }
+
+    #[test]
+    fn both_selected_rows_are_gray_while_the_view_has_the_pane_focus() {
+        use slint::platform::Key;
+        let window = new_window();
+        show(&window);
+        let accent = select_one_row_in_each_pane(&window);
+        let gray = hex(unfocused(&window));
+        window.set_article_has_content(true);
+        assert_eq!(selected_fills(&window), (gray.clone(), accent.clone()));
+
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 2);
+        assert_eq!(selected_fills(&window), (gray.clone(), gray.clone()));
+
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(selected_fills(&window), (gray, accent));
+    }
 }
