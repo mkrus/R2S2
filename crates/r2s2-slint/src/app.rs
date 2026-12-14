@@ -14,10 +14,11 @@ use r2s2_core::model::{Article, Feed, Selection, SourceKind, SourceState, LOCAL_
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
 use crate::actions::ActionInputs;
+use crate::layout::{self, PaneLayout};
 use crate::rich_text;
 use crate::ui_state;
 use crate::{
-    AddFeedDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, FeedListItem, RenameFolderDialog,
+    AddFeedDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, FeedListItem, PaneWidths, RenameFolderDialog,
     SidebarKind,
 };
 
@@ -995,6 +996,46 @@ fn connect_refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+/// Set the wanted pane widths from the saved ones.
+/// The window shows them within its limits, and never writes them back.
+fn restore_pane_widths(window: &AppWindow, store: &SqliteStore) -> anyhow::Result<()> {
+    let width = |key, default| -> anyhow::Result<f32> {
+        Ok(store.session_load(key)?.and_then(|s| s.parse().ok()).unwrap_or(default))
+    };
+    window.set_sidebar_width(width("sidebar_width", PaneLayout::DEFAULT_SIDEBAR)?);
+    window.set_article_list_width(width("article_list_width", PaneLayout::DEFAULT_LIST)?);
+    Ok(())
+}
+
+/// Connect the pane width model to the window, and the Reset Pane Widths item.
+pub fn connect_layout(window: &AppWindow) {
+    window.on_shown_widths(|sidebar, list, window_width, sidebar_visible| {
+        let (sidebar, list) = layout::shown(sidebar, list, window_width, sidebar_visible);
+        PaneWidths { sidebar, list }
+    });
+    window.on_moved_widths(|side, wanted_sidebar, shown, delta, window_width, sidebar_visible| {
+        let (sidebar, list) = layout::moved(
+            layout::Side::from_index(side),
+            wanted_sidebar,
+            (shown.sidebar, shown.list),
+            delta,
+            window_width,
+            sidebar_visible,
+        );
+        PaneWidths { sidebar, list }
+    });
+    window.on_reset_pane_widths({
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(win) = window_weak.upgrade() {
+                let (sidebar, list) = layout::reset();
+                win.set_sidebar_width(sidebar);
+                win.set_article_list_width(list);
+            }
+        }
+    });
+}
+
 /// The row `delta` rows away from `current`, kept inside `0..len`.
 /// Without a current row, a step down goes to the first row, and a step up to the last.
 /// `len` must not be 0.
@@ -1125,14 +1166,6 @@ pub fn run() -> anyhow::Result<()> {
 
     let store = SqliteStore::open(&path)?;
 
-    let sidebar_w: f32 = store
-        .session_load("sidebar_width")?
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(220.0);
-    let article_list_w: f32 = store
-        .session_load("article_list_width")?
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(320.0);
     let window_state = WindowState::load(&store)?;
     let saved = SavedSelection::load(&store)?;
 
@@ -1142,8 +1175,9 @@ pub fn run() -> anyhow::Result<()> {
     let article_model: Rc<VecModel<ArticleItem>> = Rc::new(VecModel::default());
 
     let window = AppWindow::new()?;
-    window.set_sidebar_width(sidebar_w);
-    window.set_article_list_width(article_list_w);
+    // Before the first layout, which reads the shown widths.
+    connect_layout(&window);
+    restore_pane_widths(&window, &store)?;
     window.set_feed_items(ModelRc::from(feed_model.clone()));
     window.set_article_items(ModelRc::from(article_model.clone()));
 
@@ -3292,6 +3326,22 @@ mod tests {
         assert_eq!(load("window_maximized").as_deref(), Some("false"));
     }
 
+    #[test]
+    fn save_session_saves_the_wanted_widths_not_the_shown_ones() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let window = crate::ui_test::new_window();
+        window.set_sidebar_width(251.0);
+        window.set_article_list_width(333.0);
+        window.window().set_size(slint::LogicalSize::new(600.0, 640.0));
+        let shown = window.get_shown_pane_widths();
+        assert_eq!((shown.sidebar, shown.list), (140.0, 160.0));
+
+        save_session(&window, &store);
+
+        assert_eq!(store.session_load("sidebar_width").unwrap().as_deref(), Some("251"));
+        assert_eq!(store.session_load("article_list_width").unwrap().as_deref(), Some("333"));
+    }
+
     /// A window with a sidebar width of 262, wired to Quit.
     fn quit_fixture() -> (AppWindow, Rc<RefCell<AppState>>) {
         let state = Rc::new(RefCell::new(test_state()));
@@ -3323,6 +3373,77 @@ mod tests {
         crate::ui_test::press_chord(&window, "q", false);
 
         assert_eq!(saved_sidebar_width(&state).as_deref(), Some("262"));
+    }
+
+    fn saved_value(state: &Rc<RefCell<AppState>>, key: &str) -> Option<String> {
+        state.borrow().store.session_load(key).unwrap()
+    }
+
+    #[test]
+    fn restore_sets_the_wanted_widths_and_never_changes_the_saved_ones() {
+        let state = Rc::new(RefCell::new(test_state()));
+        {
+            let s = state.borrow();
+            s.store.session_save("sidebar_width", "300").unwrap();
+            s.store.session_save("article_list_width", "400").unwrap();
+        }
+        let window = crate::ui_test::new_window();
+        window.window().set_size(slint::LogicalSize::new(600.0, 700.0));
+
+        restore_pane_widths(&window, &state.borrow().store).unwrap();
+        window.show().unwrap();
+
+        let shown = window.get_shown_pane_widths();
+        assert_eq!((shown.sidebar, shown.list), (140.0, 160.0));
+        assert_eq!((window.get_sidebar_width(), window.get_article_list_width()), (300.0, 400.0));
+        window.window().set_size(slint::LogicalSize::new(800.0, 700.0));
+        save_session(&window, &state.borrow().store);
+        assert_eq!(saved_value(&state, "sidebar_width").as_deref(), Some("300"));
+        assert_eq!(saved_value(&state, "article_list_width").as_deref(), Some("400"));
+    }
+
+    #[test]
+    fn restore_uses_the_defaults_for_missing_or_invalid_widths() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let window = crate::ui_test::new_window();
+        restore_pane_widths(&window, &store).unwrap();
+        assert_eq!((window.get_sidebar_width(), window.get_article_list_width()), (220.0, 320.0));
+
+        store.session_save("sidebar_width", "wide").unwrap();
+        window.set_sidebar_width(10.0);
+        restore_pane_widths(&window, &store).unwrap();
+        assert_eq!(window.get_sidebar_width(), 220.0);
+    }
+
+    fn reset_from_the_view_menu(window: &AppWindow) {
+        crate::ui_test::click_menu_item(window, "View", "Reset Pane Widths");
+    }
+
+    #[test]
+    fn reset_pane_widths_sets_the_defaults_and_saves_nothing_at_once() {
+        let (window, state) = quit_fixture();
+        window.set_sidebar_width(262.0);
+        window.set_article_list_width(410.0);
+
+        reset_from_the_view_menu(&window);
+
+        assert_eq!((window.get_sidebar_width(), window.get_article_list_width()), (220.0, 320.0));
+        assert_eq!(saved_value(&state, "sidebar_width"), None);
+        assert_eq!(saved_value(&state, "article_list_width"), None);
+        window.invoke_quit();
+        assert_eq!(saved_value(&state, "sidebar_width").as_deref(), Some("220"));
+        assert_eq!(saved_value(&state, "article_list_width").as_deref(), Some("320"));
+    }
+
+    #[test]
+    fn control_zero_resets_the_pane_widths() {
+        let (window, _state) = quit_fixture();
+        window.set_sidebar_width(262.0);
+        window.set_article_list_width(410.0);
+
+        crate::ui_test::press_chord(&window, "0", false);
+
+        assert_eq!((window.get_sidebar_width(), window.get_article_list_width()), (220.0, 320.0));
     }
 
     /// A shown window wired to a refresh channel, for this state.
@@ -3488,10 +3609,11 @@ mod tests {
         assert_eq!(items("File"), ["Add Feed…", "Import OPML…", "Quit"]);
         assert!(labels(&fixture.window, "MenuItemBase::shortcut")[2].ends_with('Q'));
         assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Remove Source"]);
-        assert_eq!(items("View"), ["Refresh All", "Refresh Feed"]);
+        assert_eq!(items("View"), ["Refresh All", "Refresh Feed", "Reset Pane Widths"]);
         let view_keys = labels(&fixture.window, "MenuItemBase::shortcut");
         assert!(view_keys[0].ends_with('R') && view_keys[1].ends_with('R'), "{view_keys:?}");
         assert_ne!(view_keys[0], view_keys[1]);
+        assert!(view_keys[2].ends_with('0'), "{view_keys:?}");
         assert_eq!(items("Article"), ["Next Unread", "Mark All Read", "Open in Browser"]);
         assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut"), ["N", "L", ""]);
     }

@@ -11,12 +11,15 @@ thread_local! {
 }
 
 /// Builds the real window under the testing backend, with no event loop.
+/// The pane width model is connected, as in the app.
 /// A test can build more than one window.
 pub fn new_window() -> AppWindow {
     if !BACKEND_READY.replace(true) {
         i_slint_backend_testing::init_no_event_loop();
     }
-    AppWindow::new().expect("the window builds")
+    let window = AppWindow::new().expect("the window builds");
+    crate::app::connect_layout(&window);
+    window
 }
 
 /// Finds the first element with this id, such as `FeedList::main-area`.
@@ -261,5 +264,142 @@ mod tests {
     #[test]
     fn the_rename_item_of_the_unfiled_folder_is_disabled() {
         assert_eq!(rename_from_the_context_menu(-1), Vec::<i32>::new());
+    }
+
+    fn resize(window: &AppWindow, width: u32) {
+        window.window().set_size(slint::PhysicalSize::new(width, 700));
+    }
+
+    fn shown(window: &AppWindow) -> (f32, f32) {
+        let widths = window.get_shown_pane_widths();
+        (widths.sidebar, widths.list)
+    }
+
+    fn wanted(window: &AppWindow) -> (f32, f32) {
+        (window.get_sidebar_width(), window.get_article_list_width())
+    }
+
+    #[test]
+    fn the_shown_widths_follow_the_window_width() {
+        let window = new_window();
+        show(&window);
+        assert_eq!(shown(&window), (220.0, 320.0));
+
+        resize(&window, 600);
+        assert_eq!(shown(&window), (140.0, 160.0));
+
+        resize(&window, 700);
+        assert_eq!(shown(&window), (220.0, 180.0));
+
+        resize(&window, 1100);
+        assert_eq!(shown(&window), (220.0, 320.0));
+        assert_eq!(wanted(&window), (220.0, 320.0));
+    }
+
+    #[test]
+    fn the_panes_take_the_shown_widths() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![source_row(4)])));
+        show(&window);
+        let row_width = || find_by_id(&window, "FeedList::main-area").size().width;
+        let wide = row_width();
+
+        resize(&window, 600);
+
+        assert_eq!(wide - row_width(), 220.0 - 140.0);
+    }
+
+    /// Presses on a splitter, moves the pointer by `dx`, and releases it.
+    fn drag(window: &AppWindow, from_x: f32, dx: f32) {
+        use slint::platform::{PointerEventButton::Left, WindowEvent};
+        let at = |x: f32| slint::LogicalPosition::new(x, 300.0);
+        let w = window.window();
+        w.dispatch_event(WindowEvent::PointerMoved { position: at(from_x) });
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(from_x), button: Left });
+        w.dispatch_event(WindowEvent::PointerMoved { position: at(from_x + dx) });
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(from_x + dx), button: Left });
+    }
+
+    #[test]
+    fn a_drag_moves_from_the_shown_width_and_keeps_the_other_pane() {
+        let window = new_window();
+        show(&window);
+        resize(&window, 700);
+        assert_eq!(shown(&window), (220.0, 180.0));
+
+        drag(&window, 222.0, -40.0);
+
+        assert_eq!(wanted(&window), (180.0, 180.0));
+        assert_eq!(shown(&window), (180.0, 180.0));
+    }
+
+    #[test]
+    fn a_drag_stops_at_the_limit_and_the_saved_widths_follow_what_was_shown() {
+        let window = new_window();
+        show(&window);
+        resize(&window, 700);
+
+        drag(&window, 222.0 + 5.0 + 180.0, 100.0);
+
+        assert_eq!(wanted(&window), (220.0, 180.0));
+        resize(&window, 1100);
+        assert_eq!(shown(&window), (220.0, 180.0));
+    }
+
+    #[test]
+    fn a_drag_cannot_go_below_the_minimum_width() {
+        let window = new_window();
+        show(&window);
+
+        drag(&window, 222.0, -500.0);
+
+        assert_eq!(wanted(&window), (140.0, 320.0));
+    }
+
+    fn sizes_of(window: &AppWindow, type_name: &str) -> Vec<f32> {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_type_name(type_name)
+            .find_all()
+            .iter()
+            .map(|e| e.size().width)
+            .collect()
+    }
+
+    #[test]
+    fn at_the_minimum_window_width_the_view_and_the_splitters_match_the_layout_constants() {
+        use crate::layout::PaneLayout;
+        let window = new_window();
+        show(&window);
+        let minimum = window.get_minimum_window_width();
+        window.window().set_size(slint::LogicalSize::new(minimum, 700.0));
+
+        assert_eq!(sizes_of(&window, "ArticleView"), [PaneLayout::VIEW_MIN]);
+        assert_eq!(sizes_of(&window, "Splitter"), [PaneLayout::SPLITTER; 2]);
+    }
+
+    #[test]
+    fn a_drag_with_many_move_events_tracks_the_pointer() {
+        use slint::platform::{PointerEventButton::Left, WindowEvent};
+        let window = new_window();
+        show(&window);
+        resize(&window, 1100);
+        let at = |x: f32| slint::LogicalPosition::new(x, 300.0);
+        let w = window.window();
+        w.dispatch_event(WindowEvent::PointerMoved { position: at(222.0) });
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(222.0), button: Left });
+        let mut seen = Vec::new();
+        for dx in [10.0, 20.0, 30.0, 40.0, 40.0] {
+            w.dispatch_event(WindowEvent::PointerMoved { position: at(222.0 + dx) });
+            seen.push(window.get_sidebar_width());
+        }
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(262.0), button: Left });
+        assert_eq!(seen, [230.0, 240.0, 250.0, 260.0, 260.0]);
+    }
+
+    #[test]
+    fn a_fresh_window_wants_the_default_widths() {
+        use crate::layout::PaneLayout;
+        let window = new_window();
+        assert_eq!(wanted(&window), (PaneLayout::DEFAULT_SIDEBAR, PaneLayout::DEFAULT_LIST));
     }
 }

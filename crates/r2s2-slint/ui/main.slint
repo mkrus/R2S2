@@ -1,4 +1,4 @@
-import { ActionState, FeedListItem, ArticleItem } from "types.slint";
+import { ActionState, FeedListItem, ArticleItem, PaneWidths } from "types.slint";
 import { FeedList } from "feed_list.slint";
 import { ArticleList } from "article_list.slint";
 import { ArticleView } from "article_view.slint";
@@ -15,10 +15,29 @@ export component AppWindow inherits Window {
     preferred-height: 700px;
 
     in property <bool> sync-running: false;
+    out property <length> minimum-window-width: root.min-width;
 
-    // ── Panel widths (persisted in ui_state) ─────────────────────────────────
+    // ── Pane widths ───────────────────────────────────────────────────────────
+    // The wanted widths, saved in the session.
+    // Only a splitter move and Reset Pane Widths change them.
     in-out property <length> sidebar-width: 220px;
     in-out property <length> article-list-width: 320px;
+
+    // Rust implements the width model in `layout.rs`.
+    pure callback shown-widths(length, length, length, bool) -> PaneWidths;
+    // Arguments: the side (0 sidebar, 1 list), the wanted sidebar width, the shown widths,
+    // the delta, the window width and whether the sidebar shows.
+    pure callback moved-widths(int, length, PaneWidths, length, length, bool) -> PaneWidths;
+    callback reset-pane-widths();
+
+    // The widths that the panes have now, within the limits of the window.
+    out property <PaneWidths> shown-pane-widths: root.shown-widths(root.sidebar-width, root.article-list-width, root.width, true);
+
+    function move-splitter(side: int, delta: length) {
+        let wanted = root.moved-widths(side, root.sidebar-width, root.shown-pane-widths, delta, root.width, true);
+        root.sidebar-width = wanted.sidebar;
+        root.article-list-width = wanted.list;
+    }
 
     // ── Feed / folder sidebar ─────────────────────────────────────────────────
     in property <[FeedListItem]> feed-items;
@@ -166,6 +185,14 @@ export component AppWindow inherits Window {
                     root.refresh-feed();
                 }
             }
+
+            MenuItem {
+                title: "Reset Pane Widths";
+                shortcut: @keys(Control + "0");
+                activated => {
+                    root.reset-pane-widths();
+                }
+            }
         }
 
         Menu {
@@ -274,10 +301,13 @@ export component AppWindow inherits Window {
 
         // ── Layout ────────────────────────────────────────────────────────────
         HorizontalLayout {
+            // A fixed position, so that the pane widths do not size the window.
+            x: 0px;
+            y: 0px;
             spacing: 0;
 
             feed-list := FeedList {
-                width: sidebar-width;
+                width: root.shown-pane-widths.sidebar;
                 items: feed-items;
                 selected-feed-id: selected-feed-id;
                 selected-folder-id: selected-folder-id;
@@ -311,14 +341,13 @@ export component AppWindow inherits Window {
             }
 
             Splitter {
-                panel-width: sidebar-width;
-                resized(w) => {
-                    sidebar-width = w;
+                moved(delta) => {
+                    root.move-splitter(0, delta);
                 }
             }
 
             article-list := ArticleList {
-                width: article-list-width;
+                width: root.shown-pane-widths.list;
                 items: article-items;
                 selected-article-id: selected-article-id;
                 has-focus: root.focused-panel == 1;
@@ -328,9 +357,8 @@ export component AppWindow inherits Window {
             }
 
             Splitter {
-                panel-width: article-list-width;
-                resized(w) => {
-                    article-list-width = w;
+                moved(delta) => {
+                    root.move-splitter(1, delta);
                 }
             }
 

@@ -1,19 +1,17 @@
 import { Palette } from "std-widgets.slint";
 
 // Draggable vertical divider between two panes.
+// It limits nothing: the owner of the panes decides how far a move goes.
 //
 // Usage:
-//   Splitter { panel-width: sidebar-width; resized(w) => { sidebar-width = w; } }
+//   Splitter { moved(delta) => { ... } }
 export component Splitter {
-    // Current width of the panel immediately to the left of this splitter.
-    in property <length> panel-width;
-    // Fires continuously during drag with the new absolute panel width.
-    callback resized(length);
+    // Fires continuously during a drag with the distance from the splitter to the pointer.
+    // The owner moves the splitter by that distance, so the next event has the rest.
+    callback moved(length);
 
     width: 5px;
     min-height: 0;
-
-    property <length> width-at-press: 0px;
 
     // Subtle 1px visual line centred in the 5px hit area
     Rectangle {
@@ -26,13 +24,8 @@ export component Splitter {
 
     TouchArea {
         mouse-cursor: col-resize;
-        pointer-event(e) => {
-            if (e.kind == PointerEventKind.down) {
-                width-at-press = panel-width;
-            }
-        }
         moved => {
-            resized(max(120px, width-at-press + self.mouse-x - self.pressed-x));
+            root.moved(self.mouse-x - self.pressed-x);
         }
     }
 }

@@ -12,10 +12,22 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The panes run left to right: sidebar, article list, article view.
   The article view takes the remaining width.
 - A splitter sits between the sidebar and the article list, and another between the article list and the article view.
-  Dragging a splitter sets the width of the pane on its left.
+  Dragging a splitter sets the wanted width of the pane on its left, within the limits below.
 - The app saves the pane widths and the window size, and restores them at the next start.
   The saved keys are `sidebar_width`, `article_list_width`, `window_width`, `window_height` and `window_maximized`.
 - The default widths are 220 pixels for the sidebar and 320 pixels for the article list.
+- The app keeps a wanted width for the sidebar and for the article list.
+- At start, and when the window size changes, the shown widths are the wanted widths within the limits.
+  The article view keeps at least 290 pixels.
+  The article list shrinks first, down to 160 pixels.
+  The sidebar shrinks next, down to 140 pixels.
+  At the minimum window width, the sidebar is 140 pixels and the list is 160.
+  The limits do not count the splitters, whose width is in the design page.
+  When the window grows, the panes return toward the wanted widths.
+- Reset Pane Widths sets the wanted widths to 220 pixels and 320 pixels.
+  The shown widths follow, within the limits.
+  It does not change whether the sidebar shows.
+  The View has no Narrower or Wider items.
 - The window has no header over any pane, and no toolbar.
 
 ### Menu bar
@@ -25,7 +37,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O) and Quit (Control+Q).
   Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed and Remove Source.
-- View holds Refresh All (Control+R) and Refresh Feed (Control+Shift+R).
+- View holds Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
 - Article holds Next Unread, Mark All Read and Open in Browser.
 - A menu item is disabled while its action cannot run.
 - A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML… and Rename Folder….
@@ -293,24 +305,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   That covers a toolbar button, a menu item and Control+Alt+S.
   If the keyboard focus is in the sidebar or in the first splitter, it moves to the article list.
   Showing the sidebar leaves the focused pane and the keyboard focus as they are.
-- **Not built**: The app keeps a wanted width for the sidebar and for the article list.
-  The Behavior > Layout line "Dragging a splitter sets the width of the pane on its left" changes.
-- **Not built**: At start, and when the window size changes, the shown widths are the wanted widths within the limits.
-  The article view keeps at least 290 pixels.
-  The article list shrinks first, down to 160 pixels.
-  The sidebar shrinks next, down to 140 pixels.
-  At the minimum window width, the sidebar is 140 pixels and the list is 160.
-  The limits do not count the splitters, whose width is in the design page.
-  When the window grows, the panes return toward the wanted widths.
 - **Not built**: A splitter move, by drag or arrow key, starts from the shown width.
   It stops where a limit would break, on either side.
   After a move, the wanted width of each shown side pane becomes its shown width.
   A hidden sidebar keeps its wanted width.
   So a move never changes the other side pane on screen.
-- **Not built**: Reset Pane Widths sets the wanted widths to 220 pixels and 320 pixels.
-  The shown widths follow, within the limits.
-  It does not change whether the sidebar shows.
-  The View has no Narrower or Wider items.
 - **Not built**: Quit and window close save the wanted widths, `sidebar_visible`, and the window size and maximized state.
   A restore or a window resize never changes a saved width.
   Reset Pane Widths saves nothing at once, and the next Quit or close saves.
