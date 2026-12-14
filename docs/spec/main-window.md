@@ -42,20 +42,44 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Feed rows, folder rows and source rows are selectable for accessibility, and report their selected state.
 - Remove Source and Remove Feed in the context menu act at once, with no confirmation.
 - Removing a feed clears the feed, the article and the article view on screen when that feed is selected.
-  Removing a source clears the feed, folder, source and article selection on screen, for any source.
-  Neither changes the saved selection keys.
+  When a folder or a source is selected, the article list reloads.
+  It then no longer shows the articles of the removed feed.
+  If the open article belongs to the removed feed, it closes.
+  An open article of another feed stays open.
+  Removing a feed does not change the saved selection keys.
+- Removing a source clears the selection on screen, and the saved keys `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
+  It does so only when the selection is that source, or one of its folders or feeds.
+  Removing a source that holds no part of the selection leaves the selection as it is.
+- When a removal leaves one source, its header hides.
+  If that source itself is selected, the selection clears.
+  A selected folder or feed of that source stays selected.
 - Each source that has unfiled feeds lists its own "Unfiled" folder.
 - A selected "Unfiled" folder belongs to the source it is listed under.
   Selecting it shows the unfiled articles of that source.
   Mark All Read on it marks the unfiled articles of that source.
 - A sidebar row whose title is cut off shows a tooltip with the full title.
-- The app saves the selected feed, folder, source and article.
+- The app saves the selected source, feed or folder with its source, and the selected article.
   The saved keys are `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
   Selecting a feed, a folder or a source sets the keys of that selection, and gives the other keys their none value.
   The none values are -1, and -2 for `selected_folder_id`.
   Selecting any of them also clears `selected_article_id`.
-  The app selects a saved feed, folder and article again at the next start.
-  It does not restore a saved source.
+  A missing key or -1 means no saved source.
+- `selected_folder_source_id` is the id of the source that lists the selected folder.
+  For the "Unfiled" folder of the local source, that is 1.
+  Only "Unfiled" (id -1) is ambiguous, because every other folder id belongs to one source.
+- The app selects the saved selection and article again at the next start.
+  If more than one saved key is set, it checks the feed first, then the folder, then the source.
+  The first key that is set decides.
+  If its target is gone, nothing is restored.
+  A saved feed that no longer exists restores nothing.
+  A saved folder with a real id restores from its id, whatever `selected_folder_source_id` holds.
+  A saved folder with a real id that no longer exists restores nothing.
+  A saved "Unfiled" with no saved source restores the "Unfiled" of the local source.
+  If the local source no longer lists it, nothing is restored.
+  A saved "Unfiled" whose saved source no longer lists it restores nothing.
+  A saved source that no longer exists restores nothing.
+  A saved source whose header is hidden, because it is the only source, restores nothing either.
+  When the restore selects nothing, the saved article is not restored either.
 - The selected row, a source row too, shows in the accent color.
   The pane that has the keyboard focus shows a 2 pixel accent border.
 
@@ -133,51 +157,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Escape cancels.
   The removal is local: a Feedly account does not change, and the dialog says so.
   The Sidebar line "Remove Source and Remove Feed in the context menu act at once, with no confirmation" changes.
-- **Not built**: After Remove Feed, when a folder or a source is selected, the article list reloads.
-  It then no longer shows the articles of the removed feed.
-  If the open article belongs to the removed feed, it closes, as when the selected feed is removed.
-  An open article of another feed stays open.
-  Remove Feed does not change the saved selection keys.
-  The Behavior > Sidebar line "Removing a feed clears the feed, the article and the article view on screen when that feed is selected" gains this case.
 - **Not built**: A key that runs an action follows the enabled state of the action.
   When the action is disabled, the key does nothing.
   This covers N, L and the new shortcuts.
   The Keyboard lines for N and L change.
-
-### Source selection
-
-- **Not built**: Removing a source clears the selection only when the selection is that source, or one of its folders or feeds.
-  It then also clears the saved keys: `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
-  Removing a source that holds no part of the selection leaves the selection as it is.
-  The Sidebar line about what removing a feed or a source clears changes.
-- **Not built**: When a removal leaves one source, its header hides.
-  If that source itself is selected, the selection clears.
-  A selected folder or feed of that source stays selected.
-- **Not built**: The app saves a selected source and restores it at the next start, as it does for a feed or a folder.
-  It uses one new session key, `selected_source_id`.
-  Selecting a source clears `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id` and `selected_article_id`.
-  Selecting a feed or a folder clears `selected_source_id`.
-  A missing key or -1 means no saved source selection.
-- **Not built**: A second new session key, `selected_folder_source_id`, holds the source of a selected folder.
-  Selecting a folder saves it, with `selected_folder_id`.
-  It is the id of the source that lists the folder.
-  For the "Unfiled" folder of the local source, that is 1.
-  Selecting a feed, and clearing the selection, clear it.
-  A missing key or -1 means no saved source.
-  Only "Unfiled" (id -1) is ambiguous, because every other folder id belongs to one source.
-  A saved folder with a real id restores from its id, whatever the folder-source key holds.
-  A saved folder with a real id that no longer exists restores no selection.
-  A saved "Unfiled" with no saved source restores the "Unfiled" of the local source, as today.
-  If the local source no longer lists it, nothing is restored.
-  A saved "Unfiled" whose saved source no longer lists it restores no selection.
-  When the restore selects nothing, the saved article is not restored either.
-  If more than one saved key is set, the restore checks the feed first, then the folder, then the source.
-  The first key that is set decides.
-  If its target is gone, nothing is restored.
-  The Behavior > Sidebar line "The app saves the selected feed, folder and article, and selects them again at the next start" changes.
-  The new line names all five keys: `selected_feed_id`, `selected_folder_id`, `selected_article_id`, `selected_source_id` and `selected_folder_source_id`.
-- **Not built**: At the next start, a saved source that no longer exists restores no selection.
-  A saved source whose header is hidden, because it is the only source, restores no selection either.
 
 ### Menus
 
