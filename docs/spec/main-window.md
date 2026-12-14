@@ -11,14 +11,31 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The window has a minimum size of 600 by 400 pixels, and a preferred size of 1100 by 700.
 - The panes run left to right: sidebar, article list, article view.
   The article view takes the remaining width.
+  While the sidebar is hidden, the panes are the article list and the article view.
 - A splitter sits between the sidebar and the article list, and another between the article list and the article view.
+  While the sidebar is hidden, the first splitter is not shown and takes no keyboard focus.
   Dragging a splitter, or pressing an arrow key on a focused splitter, sets the wanted width of the pane on its left.
   The width stays within the limits below.
   A move starts from the shown width, and stops where a limit would break, on either side.
   After a move, the wanted width of each shown side pane becomes its shown width.
   So a move never changes the other side pane on screen.
-- The app saves the pane widths and the window size, and restores them at the next start.
-  The saved keys are `sidebar_width`, `article_list_width`, `window_width`, `window_height` and `window_maximized`.
+- The app saves the pane widths, whether the sidebar shows, and the window size, and restores them at the next start.
+  The saved keys are `sidebar_width`, `article_list_width`, `sidebar_visible`, `window_width`, `window_height` and `window_maximized`.
+  `sidebar_visible` is "true" or "false".
+  A missing or invalid value restores `true`.
+- Quit and window close save the wanted widths, `sidebar_visible`, and the window size and maximized state.
+  A restore or a window resize never changes a saved width.
+  Reset Pane Widths saves nothing at once, and the next Quit or close saves.
+- Hiding the sidebar does not change the selection.
+  The sidebar takes no width while it is hidden, and its wanted width stays.
+  A splitter move leaves that wanted width as it is.
+  The list and the view share the room.
+- Hiding the sidebar sets the focused pane to the article list, whatever holds the keyboard focus.
+  That covers the menu item and Control+Alt+S.
+  If the keyboard focus is in the sidebar or in the first splitter, it moves to the article list.
+  Showing the sidebar leaves the focused pane and the keyboard focus as they are.
+- The sidebar can hide.
+  The View item and Control+Alt+S hide and show it.
 - The default widths are 220 pixels for the sidebar and 320 pixels for the article list.
 - The app keeps a wanted width for the sidebar and for the article list.
 - At start, and when the window size changes, the shown widths are the wanted widths within the limits.
@@ -54,8 +71,16 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O) and Quit (Control+Q).
   Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed and Remove Source.
-- View holds Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
+- View holds the sidebar item (Control+Alt+S), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
 - Article holds Next Unread, Mark All Read and Open in Browser.
+- Each action appears in one menu.
+- The sidebar item is one item with no check mark.
+  Its title is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
+- Each shortcut uses `Control`, which Slint maps to Command on macOS.
+  No new shortcut takes a key that the Behavior > Keyboard section already uses.
+- Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled.
+  So is the sidebar item.
+- The Edit items stay enabled while the sidebar is hidden.
 - A menu item is disabled while its action cannot run.
 - A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML… and Rename Folder….
   Remove Feed and Remove Source have none, because a confirmation asks for no input.
@@ -84,6 +109,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Refresh Feed is disabled when no feed is selected.
 - Refresh All and Refresh Feed are disabled while the sync state is running.
   Their shortcut keys do nothing then.
+- A key that runs an action follows the enabled state of the action.
+  When the action is disabled, the key does nothing.
+  This covers N, L and the new shortcuts.
+- Next Unread is disabled when no article in any feed is unread.
+  With a source selected, it looks in that source's article list first, as it does for a folder today.
+  When none of them is unread, it moves on to the next feed or folder with unread articles, counted from the selected source.
+  It can select a feed or folder that a hidden sidebar holds.
 
 ### Sidebar
 
@@ -161,12 +193,15 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Keyboard
 
-- N selects the next unread article.
+- N runs Next Unread: it selects the next unread article.
   It looks in the article list first, then in the next feed or folder with unread articles.
-- L marks all articles of the selected feed, folder or source as read.
+  It does nothing while Next Unread is disabled.
+- L runs Mark All Read: it marks all articles of the selected feed, folder or source as read.
   With a source selected, that is every article of the feeds of that source.
-- Left Arrow and Right Arrow move the focus to the sidebar and to the article list, while no splitter has focus.
+  It does nothing while Mark All Read is disabled.
+- Left Arrow moves the focus to the sidebar, and Right Arrow to the article list, while no splitter has focus.
   On a focused splitter they move the splitter.
+- Left Arrow does nothing while the sidebar is hidden.
 - Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the focused pane.
 
 ### Refresh
@@ -201,39 +236,16 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Star, mark as unread and search are not part of this area.
 - **Not built**: Each action that already has a keyboard key or a context menu entry keeps it.
   The menu and the toolbar call the same code as the key and the context menu.
-- **Not built**: A key that runs an action follows the enabled state of the action.
-  When the action is disabled, the key does nothing.
-  This covers N, L and the new shortcuts.
-  The Keyboard lines for N and L change.
 
 ### Menus
 
-- **Not built**: Each action appears in one menu.
-  File holds Add Feed, Import OPML and Quit.
-  Edit holds Rename Folder, Remove Feed and Remove Source.
-  View holds the sidebar item, Refresh All, Refresh Feed and Reset Pane Widths.
-  Article holds Next Unread, Mark All Read and Open in Browser.
-  The Behavior > Menu bar lines about the contents of the menus change.
-- **Not built**: Reset Pane Widths has the shortcut Control+0.
-  The sidebar item has the shortcut Control+Alt+S.
-- **Not built**: The sidebar item is one item with no check mark.
-  Its title is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
 - **Not built**: The Article menu shows N on Next Unread and L on Mark All Read.
   Each menu item has the same key as its key binding.
   Neither key fires while a text field has focus.
-- **Not built**: Each shortcut uses `Control`, which Slint maps to Command on macOS.
-  No new shortcut takes a key that the Behavior > Keyboard section already uses.
 - **Not built**: An action that cannot run shows as disabled, in the menu and in the toolbar.
   The Behavior > Menu bar line "A menu item is disabled while its action cannot run" covers the menus only.
   No menu item and no status line shows the reason, because only a toolbar button has a tooltip.
   The toolbar button of a disabled action has a tooltip with the reason, as the Toolbar section says.
-- **Not built**: Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled.
-  So is the sidebar item.
-- **Not built**: The Edit items stay enabled while the sidebar is hidden.
-- **Not built**: Next Unread is disabled when no article in any feed is unread.
-  With a source selected, it looks in that source's article list first, as it does for a folder today.
-  When none of them is unread, it moves on to the next feed or folder with unread articles, counted from the selected source.
-  It can select a feed or folder that a hidden sidebar holds.
 
 ### Sync status
 
@@ -254,7 +266,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: The Sidebar button is a normal button that toggles the sidebar.
   Its accessible name is always "Sidebar", with a checked state.
   Its icon, and a mark under it, show the state without a fill color, as the design page draws it.
-  The button adds a rule, and changes no Behavior line, because the sidebar cannot hide today.
+  The Behavior > Layout line "The View item and Control+Alt+S hide and show it" gains the button.
   Its tooltip is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
 - **Not built**: Each toolbar button has an accessible label with its name.
   An enabled button has a tooltip with its name.
@@ -305,28 +317,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: Sidebar rows and article rows are compact.
   An unread count keeps its width, and only the title is cut.
   The Behavior > Sidebar line "Each row shows a title and, when it is above zero, an unread count" keeps its meaning.
-- **Not built**: The sidebar can hide.
-  This changes the Behavior > Layout lines "The panes run left to right: sidebar, article list, article view" and "A splitter sits between ...".
-  The Sidebar toolbar button, the View item and Control+Alt+S toggle it.
-  The app saves the state under the new session key `sidebar_visible`, with the default `true`.
-  The app saves it as it saves the pane widths, and restores it at the next start.
-  It is stored as "true" or "false", like the other session values.
-  A missing or invalid value restores `true`.
-  The Behavior > Layout line about the saved keys gains `sidebar_visible`.
-- **Not built**: Hiding the sidebar does not change the selection.
-  The sidebar takes no width while it is hidden, and its wanted width stays.
-  A splitter move leaves that wanted width as it is.
-  The list and the view share the room.
-- **Not built**: Left Arrow does nothing while the sidebar is hidden.
-  The Behavior > Keyboard line for Left Arrow and Right Arrow changes.
-- **Not built**: Hiding the sidebar sets the focused pane to the article list, whatever holds the keyboard focus.
-  That covers a toolbar button, a menu item and Control+Alt+S.
-  If the keyboard focus is in the sidebar or in the first splitter, it moves to the article list.
-  Showing the sidebar leaves the focused pane and the keyboard focus as they are.
-- **Not built**: Quit and window close save the wanted widths, `sidebar_visible`, and the window size and maximized state.
-  A restore or a window resize never changes a saved width.
-  Reset Pane Widths saves nothing at once, and the next Quit or close saves.
-  The Behavior > Layout line "The app saves the pane widths ... and restores them at the next start" changes.
 - **Not built**: The app tracks the focused pane in its own property, not only in the keyboard focus.
   While a toolbar button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus.
   While a toolbar button has focus, Left Arrow and Right Arrow move the pane focus, as today.

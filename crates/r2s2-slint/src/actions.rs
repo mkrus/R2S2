@@ -106,6 +106,21 @@ mod tests {
     }
 
     #[test]
+    fn the_inputs_hold_no_sidebar_state_so_the_edit_actions_ignore_it() {
+        let ActionInputs {
+            selection: _,
+            sync_running: _,
+            any_unread: _,
+            selected_article: _,
+            article_has_link: _,
+        } = inputs();
+        let on = actions(&with_selection(Selection::Feed(1)));
+        assert!(on.remove_feed.enabled);
+        assert!(actions(&with_selection(folder(5))).rename_folder.enabled);
+        assert!(actions(&with_selection(Selection::Source(2))).remove_source.enabled);
+    }
+
+    #[test]
     fn mark_all_read_is_off_only_when_nothing_is_selected() {
         let off = actions(&inputs()).mark_all_read;
         assert!(!off.enabled);

@@ -941,11 +941,12 @@ impl WindowState {
     }
 }
 
-/// Save the window state and the pane widths.
+/// Save the window state, the pane widths and whether the sidebar shows.
 fn save_session(window: &AppWindow, store: &SqliteStore) {
     let window_state = WindowState::of(window.window());
     let sw = window.get_sidebar_width();
     let alw = window.get_article_list_width();
+    let visible = window.get_sidebar_visible();
     if let Err(e) = window_state.save(store) {
         log::warn!("session_save: {e}");
     }
@@ -955,7 +956,10 @@ fn save_session(window: &AppWindow, store: &SqliteStore) {
     if let Err(e) = store.session_save("article_list_width", &alw.to_string()) {
         log::warn!("session_save: {e}");
     }
-    log::info!("session save: {window_state:?} sidebar={sw} list={alw}");
+    if let Err(e) = store.session_save("sidebar_visible", &visible.to_string()) {
+        log::warn!("session_save: {e}");
+    }
+    log::info!("session save: {window_state:?} sidebar={sw} list={alw} sidebar_visible={visible}");
 }
 
 /// Save the session, then end the event loop.
@@ -974,6 +978,64 @@ fn connect_quit(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         move || {
             if let Some(win) = window_weak.upgrade() {
                 quit(&win, &state.borrow().store);
+            }
+        }
+    });
+}
+
+/// Connect Next Unread.
+/// It selects through the window callbacks, so a hidden sidebar does not matter.
+fn connect_next_unread(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_next_unread({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let Some(win) = window_weak.upgrade() else { return };
+
+            // 1. Try to find the next unread article within the current source.
+            {
+                let s = state.borrow();
+                let len = s.current_articles.len();
+                if len > 0 {
+                    let current_id = win.get_selected_article_id() as i64;
+                    let current_idx =
+                        s.current_articles.iter().position(|a| a.id == current_id);
+                    let start = current_idx.map(|i| i + 1).unwrap_or(0);
+                    let found = (0..len)
+                        .map(|offset| (start + offset) % len)
+                        .find(|&i| !s.current_articles[i].is_read);
+                    if let Some(idx) = found {
+                        let next_id = s.current_articles[idx].id;
+                        drop(s);
+                        win.invoke_article_selected(next_id as i32);
+                        return;
+                    }
+                }
+            }
+
+            // 2. No unread in current source — find the next sidebar item with
+            //    unread_count > 0, starting after the currently selected entry.
+            let next_source: Option<(SidebarKind, i32, i32)> = {
+                let s = state.borrow();
+                s.next_unread_row()
+                    .and_then(|row| s.feed_model.row_data(row))
+                    .map(|item| (item.kind, item.source_id, item.id))
+            };
+
+            if let Some((kind, source_id, id)) = next_source {
+                // Navigate to that source (mutably borrows state internally).
+                if kind == SidebarKind::Folder {
+                    win.invoke_folder_selected(source_id, id);
+                } else {
+                    win.invoke_feed_selected(id);
+                }
+                // Select the first unread in the newly loaded article list.
+                let s = state.borrow();
+                if let Some(idx) = s.current_articles.iter().position(|a| !a.is_read) {
+                    let next_id = s.current_articles[idx].id;
+                    drop(s);
+                    win.invoke_article_selected(next_id as i32);
+                }
             }
         }
     });
@@ -1004,6 +1066,14 @@ fn restore_pane_widths(window: &AppWindow, store: &SqliteStore) -> anyhow::Resul
     };
     window.set_sidebar_width(width("sidebar_width", PaneLayout::DEFAULT_SIDEBAR)?);
     window.set_article_list_width(width("article_list_width", PaneLayout::DEFAULT_LIST)?);
+    Ok(())
+}
+
+/// Show or hide the sidebar as saved.
+/// A missing or invalid value shows it.
+fn restore_sidebar_visible(window: &AppWindow, store: &SqliteStore) -> anyhow::Result<()> {
+    let saved = store.session_load("sidebar_visible")?;
+    window.set_sidebar_visible(saved.as_deref() != Some("false"));
     Ok(())
 }
 
@@ -1178,6 +1248,7 @@ pub fn run() -> anyhow::Result<()> {
     // Before the first layout, which reads the shown widths.
     connect_layout(&window);
     restore_pane_widths(&window, &store)?;
+    restore_sidebar_visible(&window, &store)?;
     window.set_feed_items(ModelRc::from(feed_model.clone()));
     window.set_article_items(ModelRc::from(article_model.clone()));
 
@@ -1414,59 +1485,7 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
-    window.on_next_unread({
-        let state = state.clone();
-        let window_weak = window.as_weak();
-        move || {
-            let Some(win) = window_weak.upgrade() else { return };
-
-            // 1. Try to find the next unread article within the current source.
-            {
-                let s = state.borrow();
-                let len = s.current_articles.len();
-                if len > 0 {
-                    let current_id = win.get_selected_article_id() as i64;
-                    let current_idx =
-                        s.current_articles.iter().position(|a| a.id == current_id);
-                    let start = current_idx.map(|i| i + 1).unwrap_or(0);
-                    let found = (0..len)
-                        .map(|offset| (start + offset) % len)
-                        .find(|&i| !s.current_articles[i].is_read);
-                    if let Some(idx) = found {
-                        let next_id = s.current_articles[idx].id;
-                        drop(s);
-                        win.invoke_article_selected(next_id as i32);
-                        return;
-                    }
-                }
-            }
-
-            // 2. No unread in current source — find the next sidebar item with
-            //    unread_count > 0, starting after the currently selected entry.
-            let next_source: Option<(SidebarKind, i32, i32)> = {
-                let s = state.borrow();
-                s.next_unread_row()
-                    .and_then(|row| s.feed_model.row_data(row))
-                    .map(|item| (item.kind, item.source_id, item.id))
-            };
-
-            if let Some((kind, source_id, id)) = next_source {
-                // Navigate to that source (mutably borrows state internally).
-                if kind == SidebarKind::Folder {
-                    win.invoke_folder_selected(source_id, id);
-                } else {
-                    win.invoke_feed_selected(id);
-                }
-                // Select the first unread in the newly loaded article list.
-                let s = state.borrow();
-                if let Some(idx) = s.current_articles.iter().position(|a| !a.is_read) {
-                    let next_id = s.current_articles[idx].id;
-                    drop(s);
-                    win.invoke_article_selected(next_id as i32);
-                }
-            }
-        }
-    });
+    connect_next_unread(&window, &state);
 
     window.on_open_in_browser({
         let state = state.clone();
@@ -3415,6 +3434,68 @@ mod tests {
         assert_eq!(window.get_sidebar_width(), 220.0);
     }
 
+    #[test]
+    fn save_session_saves_whether_the_sidebar_shows() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let window = crate::ui_test::new_window();
+
+        save_session(&window, &store);
+        assert_eq!(store.session_load("sidebar_visible").unwrap().as_deref(), Some("true"));
+
+        window.set_sidebar_visible(false);
+        save_session(&window, &store);
+        assert_eq!(store.session_load("sidebar_visible").unwrap().as_deref(), Some("false"));
+    }
+
+    #[test]
+    fn quit_saves_a_hidden_sidebar_and_its_wanted_width() {
+        let (window, state) = quit_fixture();
+        crate::ui_test::click_menu_item(&window, "View", "Hide Sidebar");
+
+        window.invoke_quit();
+
+        assert_eq!(saved_value(&state, "sidebar_visible").as_deref(), Some("false"));
+        assert_eq!(saved_sidebar_width(&state).as_deref(), Some("262"));
+    }
+
+    #[test]
+    fn restore_sets_the_saved_sidebar_state() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let window = crate::ui_test::new_window();
+
+        store.session_save("sidebar_visible", "false").unwrap();
+        restore_sidebar_visible(&window, &store).unwrap();
+        assert!(!window.get_sidebar_visible());
+
+        store.session_save("sidebar_visible", "true").unwrap();
+        restore_sidebar_visible(&window, &store).unwrap();
+        assert!(window.get_sidebar_visible());
+    }
+
+    #[test]
+    fn restore_shows_the_sidebar_for_a_missing_or_invalid_value() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let window = crate::ui_test::new_window();
+        window.set_sidebar_visible(false);
+        restore_sidebar_visible(&window, &store).unwrap();
+        assert!(window.get_sidebar_visible());
+
+        for invalid in ["", "yes", "False", "0"] {
+            store.session_save("sidebar_visible", invalid).unwrap();
+            window.set_sidebar_visible(false);
+            restore_sidebar_visible(&window, &store).unwrap();
+            assert!(window.get_sidebar_visible(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn restore_does_not_save_the_sidebar_state() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let window = crate::ui_test::new_window();
+        restore_sidebar_visible(&window, &store).unwrap();
+        assert_eq!(store.session_load("sidebar_visible").unwrap(), None);
+    }
+
     fn reset_from_the_view_menu(window: &AppWindow) {
         crate::ui_test::click_menu_item(window, "View", "Reset Pane Widths");
     }
@@ -3609,11 +3690,15 @@ mod tests {
         assert_eq!(items("File"), ["Add Feed…", "Import OPML…", "Quit"]);
         assert!(labels(&fixture.window, "MenuItemBase::shortcut")[2].ends_with('Q'));
         assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Remove Source"]);
-        assert_eq!(items("View"), ["Refresh All", "Refresh Feed", "Reset Pane Widths"]);
+        assert_eq!(
+            items("View"),
+            ["Hide Sidebar", "Refresh All", "Refresh Feed", "Reset Pane Widths"]
+        );
         let view_keys = labels(&fixture.window, "MenuItemBase::shortcut");
-        assert!(view_keys[0].ends_with('R') && view_keys[1].ends_with('R'), "{view_keys:?}");
-        assert_ne!(view_keys[0], view_keys[1]);
-        assert!(view_keys[2].ends_with('0'), "{view_keys:?}");
+        assert!(view_keys[0].ends_with('S'), "{view_keys:?}");
+        assert!(view_keys[1].ends_with('R') && view_keys[2].ends_with('R'), "{view_keys:?}");
+        assert_ne!(view_keys[1], view_keys[2]);
+        assert!(view_keys[3].ends_with('0'), "{view_keys:?}");
         assert_eq!(items("Article"), ["Next Unread", "Mark All Read", "Open in Browser"]);
         assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut"), ["N", "L", ""]);
     }
@@ -3861,5 +3946,51 @@ mod tests {
     fn n_and_l_run_once_while_their_actions_are_enabled() {
         assert_eq!(key_runs(unread_feed_not_selected()).0, 1);
         assert_eq!(key_runs(all_read_feed_selected()).1, 1);
+    }
+
+    // ── Hidden sidebar ────────────────────────────────────────────────────────
+
+    #[test]
+    fn next_unread_selects_a_feed_that_the_hidden_sidebar_holds() {
+        let mut s = test_state();
+        let read = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let unread = s.store.insert_feed("https://b.example/feed", None).unwrap();
+        s.store.upsert_articles(&[article(read, "a")]).unwrap();
+        s.store.upsert_articles(&[article(unread, "b")]).unwrap();
+        s.store.mark_all_read_feed(read).unwrap();
+        s.reload_sidebar();
+        s.select_feed(read);
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        window.on_feed_selected({
+            let asked = asked.clone();
+            move |id| asked.borrow_mut().push(id as i64)
+        });
+        connect_next_unread(&window, &state);
+        ui_state::refresh(&window, &state.borrow());
+        crate::ui_test::show(&window);
+        crate::ui_test::click_menu_item(&window, "View", "Hide Sidebar");
+        assert!(!window.get_sidebar_visible());
+
+        crate::ui_test::press_key(&window, "n");
+
+        assert_eq!(*asked.borrow(), [unread]);
+    }
+
+    #[test]
+    fn the_edit_items_stay_enabled_while_the_sidebar_is_hidden() {
+        let mut s = test_state();
+        let (_, feedly_feed) = two_unfiled_sources(&mut s);
+        s.select_feed(feedly_feed);
+        let fixture = menu_fixture(s);
+        fixture.click("View", "Hide Sidebar");
+        assert!(!fixture.window.get_sidebar_visible());
+        assert!(fixture.window.get_remove_feed_action().enabled);
+
+        fixture.click("Edit", "Remove Feed");
+
+        assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the feed “https://b.example/feed”?"));
+        assert_eq!(fixture.state.borrow().selected, Selection::Feed(feedly_feed));
     }
 }

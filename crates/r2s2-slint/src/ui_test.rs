@@ -53,7 +53,21 @@ pub fn press_key(window: &AppWindow, key: impl Into<slint::SharedString>) {
 
 /// Types a key while Control is down, and Shift too when `shift` is true.
 pub fn press_chord(window: &AppWindow, key: &str, shift: bool) {
-    use slint::platform::{Key, WindowEvent};
+    use slint::platform::Key::{Control, Shift};
+    if shift {
+        press_modified(window, key, &[Control, Shift]);
+    } else {
+        press_modified(window, key, &[Control]);
+    }
+}
+
+/// Types a key while Control and Alt are down.
+pub fn press_control_alt(window: &AppWindow, key: &str) {
+    press_modified(window, key, &[slint::platform::Key::Control, slint::platform::Key::Alt]);
+}
+
+fn press_modified(window: &AppWindow, key: &str, modifiers: &[slint::platform::Key]) {
+    use slint::platform::WindowEvent;
     let event = |pressed: bool, text: slint::SharedString| {
         window.window().dispatch_event(if pressed {
             WindowEvent::KeyPressed { text }
@@ -61,15 +75,13 @@ pub fn press_chord(window: &AppWindow, key: &str, shift: bool) {
             WindowEvent::KeyReleased { text }
         });
     };
-    event(true, Key::Control.into());
-    if shift {
-        event(true, Key::Shift.into());
+    for modifier in modifiers {
+        event(true, (*modifier).into());
     }
     press_key(window, key);
-    if shift {
-        event(false, Key::Shift.into());
+    for modifier in modifiers.iter().rev() {
+        event(false, (*modifier).into());
     }
-    event(false, Key::Control.into());
 }
 
 /// Closes the menu that is open, if there is one.
@@ -402,6 +414,16 @@ mod tests {
             .find_all()
     }
 
+    /// The shown splitter with this label.
+    /// A hidden splitter is not found.
+    fn splitter(window: &AppWindow, label: &str) -> Option<ElementHandle> {
+        splitters(window).into_iter().find(|s| s.accessible_label().as_deref() == Some(label))
+    }
+
+    fn list_splitter(window: &AppWindow) -> ElementHandle {
+        splitter(window, "Resize article list").expect("the list splitter shows")
+    }
+
     /// Gives the keyboard focus to a splitter, with a click that does not move it.
     fn focus_splitter(window: &AppWindow, index: usize) {
         click(&splitters(window)[index]);
@@ -630,8 +652,15 @@ mod tests {
     /// Names what has the keyboard focus: the pane scope, a splitter, or neither.
     fn focus_holder(window: &AppWindow) -> &'static str {
         let root = i_slint_backend_testing::ElementRoot::root_element(window);
-        let splitter_focused = |i: usize| property(&splitters(window)[i], "line-width") == "3";
-        match (property(&root, "pane-scope-focused") == "true", splitter_focused(0), splitter_focused(1)) {
+        let splitter_focused = |label| {
+            splitter(window, label).is_some_and(|s| property(&s, "line-width") == "3")
+        };
+        let focused = (
+            property(&root, "pane-scope-focused") == "true",
+            splitter_focused("Resize sidebar"),
+            splitter_focused("Resize article list"),
+        );
+        match focused {
             (true, false, false) => "panes",
             (false, true, false) => "sidebar splitter",
             (false, false, true) => "list splitter",
@@ -688,6 +717,232 @@ mod tests {
         assert_eq!(property(&splitters(&window)[0], "line-width"), "1");
         let mark = property(&find_by_type(&window, "ArticleList"), "focus-mark");
         assert_eq!(mark, focus_mark(&window));
+    }
+
+    fn hide_sidebar(window: &AppWindow) {
+        click_menu_item(window, "View", "Hide Sidebar");
+    }
+
+    #[test]
+    fn the_view_item_hides_and_shows_the_sidebar() {
+        let window = new_window();
+        show(&window);
+        assert!(window.get_sidebar_visible());
+
+        hide_sidebar(&window);
+        assert!(!window.get_sidebar_visible());
+        assert_eq!(shown(&window), (0.0, 320.0));
+        assert_eq!(wanted(&window), (220.0, 320.0));
+
+        click_menu_item(&window, "View", "Show Sidebar");
+        assert!(window.get_sidebar_visible());
+        assert_eq!(shown(&window), (220.0, 320.0));
+    }
+
+    #[test]
+    fn control_alt_s_hides_and_shows_the_sidebar() {
+        let window = new_window();
+        show(&window);
+
+        press_control_alt(&window, "s");
+        assert!(!window.get_sidebar_visible());
+
+        press_control_alt(&window, "s");
+        assert!(window.get_sidebar_visible());
+    }
+
+    #[test]
+    fn the_sidebar_item_names_the_action_and_has_no_check_mark() {
+        let window = new_window();
+        show(&window);
+        let items = |window: &AppWindow| {
+            open_menu(window, "View");
+            let labels = i_slint_backend_testing::ElementQuery::from_root(window)
+                .match_id("MenuItemBase::label")
+                .find_all()
+                .iter()
+                .filter_map(|e| e.accessible_label())
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>();
+            close_menu(window);
+            labels
+        };
+        assert_eq!(items(&window)[0], "Hide Sidebar");
+
+        window.set_sidebar_visible(false);
+        assert_eq!(items(&window)[0], "Show Sidebar");
+        assert_eq!(items(&window).len(), 4);
+    }
+
+    #[test]
+    fn a_hidden_sidebar_takes_no_width_and_keeps_its_wanted_width() {
+        let window = new_window();
+        show(&window);
+        let view_width = || sizes_of(&window, "ArticleView")[0];
+        assert_eq!(view_width(), 1100.0 - 220.0 - 320.0 - 10.0);
+
+        hide_sidebar(&window);
+        assert_eq!(view_width(), 1100.0 - 320.0 - 5.0);
+
+        resize(&window, 600);
+        assert_eq!(shown(&window), (0.0, 305.0));
+        assert_eq!(view_width(), 290.0);
+        resize(&window, 1100);
+
+        click(&list_splitter(&window));
+        press_key(&window, slint::platform::Key::RightArrow);
+        assert_eq!(wanted(&window), (220.0, 336.0));
+        click_menu_item(&window, "View", "Show Sidebar");
+        assert_eq!(shown(&window), (220.0, 336.0));
+    }
+
+    #[test]
+    fn a_hidden_sidebar_shows_no_list() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![source_row(4)])));
+        show(&window);
+        let rows = |window: &AppWindow| {
+            i_slint_backend_testing::ElementQuery::from_root(window)
+                .match_accessible_role(i_slint_backend_testing::AccessibleRole::ListItem)
+                .find_all()
+                .len()
+        };
+        let lists = |window: &AppWindow| {
+            i_slint_backend_testing::ElementQuery::from_root(window)
+                .match_type_name("FeedList")
+                .find_all()
+                .len()
+        };
+        assert_eq!((rows(&window), lists(&window)), (1, 1));
+
+        hide_sidebar(&window);
+
+        assert_eq!((rows(&window), lists(&window)), (0, 0));
+    }
+
+    #[test]
+    fn left_arrow_does_nothing_while_the_sidebar_is_hidden() {
+        use slint::platform::Key;
+        let window = new_window();
+        show(&window);
+        hide_sidebar(&window);
+        assert_eq!(window.get_focused_panel(), 1);
+
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 1);
+
+        click_menu_item(&window, "View", "Show Sidebar");
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 0);
+    }
+
+    #[test]
+    fn hiding_the_sidebar_moves_the_focus_from_the_sidebar_to_the_article_list() {
+        let window = new_window();
+        show(&window);
+        window.set_focused_panel(0);
+        tab(&window, false);
+        assert_eq!(focus_holder(&window), "panes");
+
+        press_control_alt(&window, "s");
+
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(focus_holder(&window), "panes");
+    }
+
+    #[test]
+    fn hiding_the_sidebar_moves_the_focus_from_the_first_splitter_to_the_key_scope() {
+        type Hide = fn(&AppWindow);
+        let by_menu: Hide = hide_sidebar;
+        let by_key: Hide = |window| press_control_alt(window, "s");
+        for hide in [by_menu, by_key] {
+            let window = new_window();
+            show(&window);
+            window.set_focused_panel(0);
+            focus_splitter(&window, 0);
+            assert_eq!(focus_holder(&window), "sidebar splitter");
+
+            hide(&window);
+
+            assert_eq!(window.get_focused_panel(), 1);
+            assert_eq!(focus_holder(&window), "panes");
+        }
+    }
+
+    #[test]
+    fn hiding_the_sidebar_leaves_the_focus_elsewhere_where_it_is() {
+        let window = new_window();
+        show(&window);
+        window.set_focused_panel(0);
+        click(&list_splitter(&window));
+
+        hide_sidebar(&window);
+
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(focus_holder(&window), "list splitter");
+    }
+
+    #[test]
+    fn showing_the_sidebar_changes_neither_the_pane_focus_nor_the_keyboard_focus() {
+        let window = new_window();
+        show(&window);
+        hide_sidebar(&window);
+        click(&list_splitter(&window));
+
+        click_menu_item(&window, "View", "Show Sidebar");
+
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(focus_holder(&window), "list splitter");
+    }
+
+    #[test]
+    fn tab_skips_the_first_splitter_while_the_sidebar_is_hidden() {
+        let window = new_window();
+        show(&window);
+        hide_sidebar(&window);
+
+        let mut forward = Vec::new();
+        for _ in 0..3 {
+            tab(&window, false);
+            forward.push(focus_holder(&window));
+        }
+        let mut backward = Vec::new();
+        for _ in 0..3 {
+            tab(&window, true);
+            backward.push(focus_holder(&window));
+        }
+        assert_eq!(forward, ["panes", "list splitter", "panes"]);
+        assert_eq!(backward, ["list splitter", "panes", "list splitter"]);
+    }
+
+    #[test]
+    fn the_always_enabled_items_work_with_every_other_action_disabled() {
+        let window = new_window();
+        let runs = Rc::new(RefCell::new(Vec::new()));
+        window.on_add_feed_menu({
+            let runs = runs.clone();
+            move || runs.borrow_mut().push("add feed")
+        });
+        window.on_import_opml({
+            let runs = runs.clone();
+            move || runs.borrow_mut().push("import opml")
+        });
+        window.on_quit({
+            let runs = runs.clone();
+            move || runs.borrow_mut().push("quit")
+        });
+        show(&window);
+        window.set_sidebar_width(262.0);
+
+        click_menu_item(&window, "File", "Add Feed…");
+        click_menu_item(&window, "File", "Import OPML…");
+        click_menu_item(&window, "File", "Quit");
+        click_menu_item(&window, "View", "Reset Pane Widths");
+        click_menu_item(&window, "View", "Hide Sidebar");
+
+        assert_eq!(*runs.borrow(), ["add feed", "import opml", "quit"]);
+        assert_eq!(wanted(&window), (220.0, 320.0));
+        assert!(!window.get_sidebar_visible());
     }
 
     #[test]

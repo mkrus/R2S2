@@ -23,6 +23,9 @@ export component AppWindow inherits Window {
     // Only a splitter move and Reset Pane Widths change them.
     in-out property <length> sidebar-width: 220px;
     in-out property <length> article-list-width: 320px;
+    // Whether the sidebar shows.
+    // A hidden sidebar takes no width, and its wanted width stays.
+    in-out property <bool> sidebar-visible: true;
 
     // Rust implements the width model in `layout.rs`.
     pure callback shown-widths(length, length, length, bool) -> PaneWidths;
@@ -32,18 +35,18 @@ export component AppWindow inherits Window {
     callback reset-pane-widths();
 
     // The widths that the panes have now, within the limits of the window.
-    out property <PaneWidths> shown-pane-widths: root.shown-widths(root.sidebar-width, root.article-list-width, root.width, true);
+    out property <PaneWidths> shown-pane-widths: root.shown-widths(root.sidebar-width, root.article-list-width, root.width, root.sidebar-visible);
 
     // The widths after the farthest move to the left and to the right.
     // They are the bounds of the splitters.
-    property <PaneWidths> lowest-widths: root.moved-widths(0, root.sidebar-width, root.shown-pane-widths, -100000px, root.width, true);
-    property <PaneWidths> highest-widths: root.moved-widths(0, root.sidebar-width, root.shown-pane-widths, 100000px, root.width, true);
-    property <PaneWidths> lowest-list-widths: root.moved-widths(1, root.sidebar-width, root.shown-pane-widths, -100000px, root.width, true);
-    property <PaneWidths> highest-list-widths: root.moved-widths(1, root.sidebar-width, root.shown-pane-widths, 100000px, root.width, true);
+    property <PaneWidths> lowest-widths: root.moved-widths(0, root.sidebar-width, root.shown-pane-widths, -100000px, root.width, root.sidebar-visible);
+    property <PaneWidths> highest-widths: root.moved-widths(0, root.sidebar-width, root.shown-pane-widths, 100000px, root.width, root.sidebar-visible);
+    property <PaneWidths> lowest-list-widths: root.moved-widths(1, root.sidebar-width, root.shown-pane-widths, -100000px, root.width, root.sidebar-visible);
+    property <PaneWidths> highest-list-widths: root.moved-widths(1, root.sidebar-width, root.shown-pane-widths, 100000px, root.width, root.sidebar-visible);
 
     // The x of each splitter, and of the article list and the view after it.
     property <length> sidebar-splitter-x: root.shown-pane-widths.sidebar;
-    property <length> list-x: root.sidebar-splitter-x + SplitterSize.width;
+    property <length> list-x: root.sidebar-visible ? root.sidebar-splitter-x + SplitterSize.width : 0px;
     property <length> list-splitter-x: root.list-x + root.shown-pane-widths.list;
     property <length> view-x: root.list-splitter-x + SplitterSize.width;
 
@@ -51,9 +54,21 @@ export component AppWindow inherits Window {
     @testable out property <bool> pane-scope-focused: pane-scope.has-focus;
 
     function move-splitter(side: int, delta: length) {
-        let wanted = root.moved-widths(side, root.sidebar-width, root.shown-pane-widths, delta, root.width, true);
+        let wanted = root.moved-widths(side, root.sidebar-width, root.shown-pane-widths, delta, root.width, root.sidebar-visible);
         root.sidebar-width = wanted.sidebar;
         root.article-list-width = wanted.list;
+    }
+
+    // Hiding moves the pane focus to the article list.
+    // The first splitter hands over the keyboard focus before it hides.
+    function toggle-sidebar() {
+        if (root.sidebar-visible) {
+            root.focused-panel = 1;
+            if (sidebar-splitter.has-focus) {
+                pane-scope.focus();
+            }
+        }
+        root.sidebar-visible = !root.sidebar-visible;
     }
 
     // ── Feed / folder sidebar ─────────────────────────────────────────────────
@@ -186,6 +201,14 @@ export component AppWindow inherits Window {
         Menu {
             title: "View";
             MenuItem {
+                title: root.sidebar-visible ? "Hide Sidebar" : "Show Sidebar";
+                shortcut: @keys(Control + Alt + S);
+                activated => {
+                    root.toggle-sidebar();
+                }
+            }
+
+            MenuItem {
                 title: "Refresh All";
                 shortcut: @keys(Control + R);
                 enabled: root.refresh-all-action.enabled;
@@ -280,7 +303,9 @@ export component AppWindow inherits Window {
         KeyBinding {
             keys: @keys(LeftArrow);
             activated => {
-                root.focused-panel = 0;
+                if (root.sidebar-visible) {
+                    root.focused-panel = 0;
+                }
             }
         }
 
@@ -329,6 +354,7 @@ export component AppWindow inherits Window {
             feed-list := FeedList {
                 x: 0px;
                 width: root.shown-pane-widths.sidebar;
+                visible: root.sidebar-visible;
                 items: feed-items;
                 selected-feed-id: selected-feed-id;
                 selected-folder-id: selected-folder-id;
@@ -376,12 +402,25 @@ export component AppWindow inherits Window {
         sidebar-splitter := Splitter {
             x: root.sidebar-splitter-x;
             y: 0px;
+            visible: root.sidebar-visible;
             label: "Resize sidebar";
             value: root.shown-pane-widths.sidebar;
             minimum: root.lowest-widths.sidebar;
             maximum: root.highest-widths.sidebar;
             moved(delta) => {
                 root.move-splitter(0, delta);
+            }
+        }
+
+        // A closing menu gives the focus back to the item that had it.
+        // If that is the hidden first splitter, the focus falls to the next item, which is this one.
+        FocusScope {
+            focus-on-tab-navigation: false;
+            focus-on-click: false;
+            focus-gained => {
+                if (!root.sidebar-visible) {
+                    pane-scope.focus();
+                }
             }
         }
 
