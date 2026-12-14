@@ -1,0 +1,6 @@
+import { Palette } from "std-widgets.slint";
+
+export global Sel {
+    // The mark of a focused pane or splitter: the accent mixed half and half with the text color.
+    out property <color> focus: Palette.accent-background.mix(Palette.foreground, 0.5);
+}

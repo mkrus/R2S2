@@ -12,7 +12,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The panes run left to right: sidebar, article list, article view.
   The article view takes the remaining width.
 - A splitter sits between the sidebar and the article list, and another between the article list and the article view.
-  Dragging a splitter sets the wanted width of the pane on its left, within the limits below.
+  Dragging a splitter, or pressing an arrow key on a focused splitter, sets the wanted width of the pane on its left.
+  The width stays within the limits below.
+  A move starts from the shown width, and stops where a limit would break, on either side.
+  After a move, the wanted width of each shown side pane becomes its shown width.
+  So a move never changes the other side pane on screen.
 - The app saves the pane widths and the window size, and restores them at the next start.
   The saved keys are `sidebar_width`, `article_list_width`, `window_width`, `window_height` and `window_maximized`.
 - The default widths are 220 pixels for the sidebar and 320 pixels for the article list.
@@ -28,6 +32,19 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The shown widths follow, within the limits.
   It does not change whether the sidebar shows.
   The View has no Narrower or Wider items.
+- Each splitter takes keyboard focus.
+  Left Arrow and Right Arrow move the focused splitter by 16 pixels, within the limits.
+  They do not move the pane focus.
+- An unfocused splitter shows a 1 pixel line in the text color at 50% alpha.
+  A focused splitter shows a 3 pixel bar in the focus mark color in its place.
+  A focused pane shows a 2 pixel border in the same color.
+  The focus mark is the accent mixed half and half with the text color.
+  It meets 3:1 on the pane colors.
+- A splitter has the slider role.
+  Its labels are "Resize sidebar" and "Resize article list".
+  Its minimum and maximum are the bounds of a move, for the current window size.
+  Its value is the shown width in pixels.
+  The increment and decrement actions move it by 16 pixels.
 - The window has no header over any pane, and no toolbar.
 
 ### Menu bar
@@ -123,7 +140,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A saved source whose header is hidden, because it is the only source, restores nothing either.
   When the restore selects nothing, the saved article is not restored either.
 - The selected row, a source row too, shows in the accent color.
-  The pane that has the keyboard focus shows a 2 pixel accent border.
 
 ### Article list
 
@@ -149,7 +165,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It looks in the article list first, then in the next feed or folder with unread articles.
 - L marks all articles of the selected feed, folder or source as read.
   With a source selected, that is every article of the feeds of that source.
-- Left Arrow and Right Arrow move the focus to the sidebar and to the article list.
+- Left Arrow and Right Arrow move the focus to the sidebar and to the article list, while no splitter has focus.
+  On a focused splitter they move the splitter.
 - Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the focused pane.
 
 ### Refresh
@@ -298,6 +315,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The Behavior > Layout line about the saved keys gains `sidebar_visible`.
 - **Not built**: Hiding the sidebar does not change the selection.
   The sidebar takes no width while it is hidden, and its wanted width stays.
+  A splitter move leaves that wanted width as it is.
   The list and the view share the room.
 - **Not built**: Left Arrow does nothing while the sidebar is hidden.
   The Behavior > Keyboard line for Left Arrow and Right Arrow changes.
@@ -305,29 +323,15 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   That covers a toolbar button, a menu item and Control+Alt+S.
   If the keyboard focus is in the sidebar or in the first splitter, it moves to the article list.
   Showing the sidebar leaves the focused pane and the keyboard focus as they are.
-- **Not built**: A splitter move, by drag or arrow key, starts from the shown width.
-  It stops where a limit would break, on either side.
-  After a move, the wanted width of each shown side pane becomes its shown width.
-  A hidden sidebar keeps its wanted width.
-  So a move never changes the other side pane on screen.
 - **Not built**: Quit and window close save the wanted widths, `sidebar_visible`, and the window size and maximized state.
   A restore or a window resize never changes a saved width.
   Reset Pane Widths saves nothing at once, and the next Quit or close saves.
   The Behavior > Layout line "The app saves the pane widths ... and restores them at the next start" changes.
-- **Not built**: Each splitter takes keyboard focus.
-  Left Arrow and Right Arrow move the focused splitter by 16 pixels, within the limits.
-  They do not move the pane focus.
-  The Behavior > Keyboard line for Left Arrow and Right Arrow changes while a splitter has focus.
-  A focused splitter shows a focus mark.
 - **Not built**: The app tracks the focused pane in its own property, not only in the keyboard focus.
   While a toolbar button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus.
   While a toolbar button has focus, Left Arrow and Right Arrow move the pane focus, as today.
   On a focused splitter they move the splitter.
   The Behavior > Keyboard line "Up Arrow and K step ... in the focused pane" changes.
-- **Not built**: A splitter has the slider role.
-  Its labels are "Resize sidebar" and "Resize article list".
-  Its minimum and maximum are the bounds of a move, for the current window size.
-  Its value is the shown width in pixels.
 - **Not built**: With nothing selected, the list shows "Select a feed, folder or source to see its articles."
   With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."
   With no feeds, the list shows "No articles yet."
@@ -349,7 +353,5 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: The text of a selected row is black or white, by the lightness of the accent.
   It meets 4.5:1 in every style.
   The Behavior > Sidebar line "The selected row shows in the accent color" changes.
-- **Not built**: A focused pane, and a focused splitter, show a focus mark that meets 3:1 on the pane colors.
-  The Behavior > Sidebar line "The pane that has the keyboard focus shows a 2 pixel accent border" changes.
 - **Not built**: The colors, the alpha values, the row and icon sizes and the contrast figures are in `docs/design/main-window-cleanup/README.md`.
   The code follows that page and its design B source.

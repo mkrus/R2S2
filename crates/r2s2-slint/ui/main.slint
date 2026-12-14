@@ -2,10 +2,11 @@ import { ActionState, FeedListItem, ArticleItem, PaneWidths } from "types.slint"
 import { FeedList } from "feed_list.slint";
 import { ArticleList } from "article_list.slint";
 import { ArticleView } from "article_view.slint";
-import { Splitter } from "splitter.slint";
+import { Splitter, SplitterSize } from "splitter.slint";
 export { AddFeedDialog } from "add_feed_dialog.slint";
 export { RenameFolderDialog } from "rename_folder_dialog.slint";
 export { ConfirmRemoveDialog } from "confirm_remove_dialog.slint";
+export { Sel } from "common.slint";
 
 export component AppWindow inherits Window {
     title: "R2S2";
@@ -32,6 +33,22 @@ export component AppWindow inherits Window {
 
     // The widths that the panes have now, within the limits of the window.
     out property <PaneWidths> shown-pane-widths: root.shown-widths(root.sidebar-width, root.article-list-width, root.width, true);
+
+    // The widths after the farthest move to the left and to the right.
+    // They are the bounds of the splitters.
+    property <PaneWidths> lowest-widths: root.moved-widths(0, root.sidebar-width, root.shown-pane-widths, -100000px, root.width, true);
+    property <PaneWidths> highest-widths: root.moved-widths(0, root.sidebar-width, root.shown-pane-widths, 100000px, root.width, true);
+    property <PaneWidths> lowest-list-widths: root.moved-widths(1, root.sidebar-width, root.shown-pane-widths, -100000px, root.width, true);
+    property <PaneWidths> highest-list-widths: root.moved-widths(1, root.sidebar-width, root.shown-pane-widths, 100000px, root.width, true);
+
+    // The x of each splitter, and of the article list and the view after it.
+    property <length> sidebar-splitter-x: root.shown-pane-widths.sidebar;
+    property <length> list-x: root.sidebar-splitter-x + SplitterSize.width;
+    property <length> list-splitter-x: root.list-x + root.shown-pane-widths.list;
+    property <length> view-x: root.list-splitter-x + SplitterSize.width;
+
+    // True while the pane scope has the keyboard focus.
+    @testable out property <bool> pane-scope-focused: pane-scope.has-focus;
 
     function move-splitter(side: int, delta: length) {
         let wanted = root.moved-widths(side, root.sidebar-width, root.shown-pane-widths, delta, root.width, true);
@@ -238,7 +255,10 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Not a Tab stop: the pane scope and the splitters are.
     scope := FocusScope {
+        focus-on-tab-navigation: false;
+
         KeyBinding {
             keys: @keys(N);
             activated => {
@@ -300,13 +320,14 @@ export component AppWindow inherits Window {
         }
 
         // ── Layout ────────────────────────────────────────────────────────────
-        HorizontalLayout {
-            // A fixed position, so that the pane widths do not size the window.
+        // The splitters come after the pane scope, so Tab reaches the panes first.
+        pane-scope := FocusScope {
             x: 0px;
             y: 0px;
-            spacing: 0;
+            width: root.list-splitter-x;
 
             feed-list := FeedList {
+                x: 0px;
                 width: root.shown-pane-widths.sidebar;
                 items: feed-items;
                 selected-feed-id: selected-feed-id;
@@ -340,13 +361,8 @@ export component AppWindow inherits Window {
                 }
             }
 
-            Splitter {
-                moved(delta) => {
-                    root.move-splitter(0, delta);
-                }
-            }
-
             article-list := ArticleList {
+                x: root.list-x;
                 width: root.shown-pane-widths.list;
                 items: article-items;
                 selected-article-id: selected-article-id;
@@ -355,26 +371,46 @@ export component AppWindow inherits Window {
                     root.article-selected(id);
                 }
             }
+        }
 
-            Splitter {
-                moved(delta) => {
-                    root.move-splitter(1, delta);
-                }
+        sidebar-splitter := Splitter {
+            x: root.sidebar-splitter-x;
+            y: 0px;
+            label: "Resize sidebar";
+            value: root.shown-pane-widths.sidebar;
+            minimum: root.lowest-widths.sidebar;
+            maximum: root.highest-widths.sidebar;
+            moved(delta) => {
+                root.move-splitter(0, delta);
             }
+        }
 
-            ArticleView {
-                horizontal-stretch: 1;
-                title: article-title;
-                body: article-body;
-                published-at: article-published-at;
-                has-article: article-has-content;
-                article-id: selected-article-id;
-                open-in-browser() => {
-                    root.open-in-browser();
-                }
-                open-link(url) => {
-                    root.open-link(url);
-                }
+        list-splitter := Splitter {
+            x: root.list-splitter-x;
+            y: 0px;
+            label: "Resize article list";
+            value: root.shown-pane-widths.list;
+            minimum: root.lowest-list-widths.list;
+            maximum: root.highest-list-widths.list;
+            moved(delta) => {
+                root.move-splitter(1, delta);
+            }
+        }
+
+        ArticleView {
+            x: root.view-x;
+            y: 0px;
+            width: root.width - self.x;
+            title: article-title;
+            body: article-body;
+            published-at: article-published-at;
+            has-article: article-has-content;
+            article-id: selected-article-id;
+            open-in-browser() => {
+                root.open-in-browser();
+            }
+            open-link(url) => {
+                root.open-link(url);
             }
         }
     }

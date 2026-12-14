@@ -396,6 +396,300 @@ mod tests {
         assert_eq!(seen, [230.0, 240.0, 250.0, 260.0, 260.0]);
     }
 
+    fn splitters(window: &AppWindow) -> Vec<ElementHandle> {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_type_name("Splitter")
+            .find_all()
+    }
+
+    /// Gives the keyboard focus to a splitter, with a click that does not move it.
+    fn focus_splitter(window: &AppWindow, index: usize) {
+        click(&splitters(window)[index]);
+    }
+
+    fn property(element: &ElementHandle, name: &str) -> String {
+        element.testable_property_value(name).unwrap_or_else(|| panic!("no property {name}")).into()
+    }
+
+    fn hex(color: slint::Color) -> String {
+        format!(
+            "#{:02x}{:02x}{:02x}{:02x}",
+            color.red(),
+            color.green(),
+            color.blue(),
+            color.alpha()
+        )
+    }
+
+    fn focus_mark(window: &AppWindow) -> String {
+        hex(window.global::<crate::Sel>().get_focus())
+    }
+
+    #[test]
+    fn the_arrow_keys_move_a_focused_splitter_by_16_pixels() {
+        use slint::platform::Key;
+        let window = new_window();
+        show(&window);
+
+        focus_splitter(&window, 0);
+        press_key(&window, Key::RightArrow);
+        assert_eq!(wanted(&window), (236.0, 320.0));
+        assert_eq!(shown(&window), (236.0, 320.0));
+        press_key(&window, Key::LeftArrow);
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(wanted(&window), (204.0, 320.0));
+
+        focus_splitter(&window, 1);
+        press_key(&window, Key::RightArrow);
+        assert_eq!(wanted(&window), (204.0, 336.0));
+        press_key(&window, Key::LeftArrow);
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(wanted(&window), (204.0, 304.0));
+    }
+
+    #[test]
+    fn the_arrow_keys_move_from_the_shown_width() {
+        use slint::platform::Key;
+        let window = new_window();
+        show(&window);
+        resize(&window, 700);
+        assert_eq!(shown(&window), (220.0, 180.0));
+
+        focus_splitter(&window, 0);
+        press_key(&window, Key::LeftArrow);
+
+        assert_eq!(wanted(&window), (204.0, 180.0));
+    }
+
+    #[test]
+    fn the_arrow_keys_stop_at_the_limits() {
+        use slint::platform::Key;
+        let window = new_window();
+        show(&window);
+        resize(&window, 700);
+
+        focus_splitter(&window, 0);
+        press_key(&window, Key::RightArrow);
+        assert_eq!(wanted(&window), (220.0, 180.0));
+
+        focus_splitter(&window, 1);
+        press_key(&window, Key::RightArrow);
+        assert_eq!(wanted(&window), (220.0, 180.0));
+        for _ in 0..3 {
+            press_key(&window, Key::LeftArrow);
+        }
+        assert_eq!(wanted(&window), (220.0, 160.0));
+
+        focus_splitter(&window, 0);
+        for _ in 0..10 {
+            press_key(&window, Key::LeftArrow);
+        }
+        assert_eq!(wanted(&window), (140.0, 160.0));
+    }
+
+    #[test]
+    fn the_arrow_keys_on_a_splitter_do_not_move_the_pane_focus() {
+        use slint::platform::Key;
+        let window = new_window();
+        show(&window);
+        window.set_focused_panel(0);
+        focus_splitter(&window, 1);
+
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 0);
+        window.set_focused_panel(1);
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 1);
+    }
+
+    #[test]
+    fn the_arrow_keys_move_the_pane_focus_when_no_splitter_has_focus() {
+        use slint::platform::Key;
+        let window = new_window();
+        show(&window);
+
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 0);
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(wanted(&window), (220.0, 320.0));
+    }
+
+    #[test]
+    fn a_focused_pane_shows_the_focus_mark() {
+        let window = new_window();
+        show(&window);
+        let mark = |name: &str| property(&find_by_type(&window, name), "focus-mark");
+
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(mark("FeedList"), "#00000000");
+        assert_eq!(mark("ArticleList"), focus_mark(&window));
+
+        window.set_focused_panel(0);
+        assert_eq!(mark("FeedList"), focus_mark(&window));
+        assert_eq!(mark("ArticleList"), "#00000000");
+    }
+
+    fn find_by_type(window: &AppWindow, type_name: &str) -> ElementHandle {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_type_name(type_name)
+            .find_first()
+            .unwrap_or_else(|| panic!("no element of type {type_name}"))
+    }
+
+    #[test]
+    fn a_focused_splitter_shows_the_focus_mark_and_the_other_shows_the_plain_line() {
+        let window = new_window();
+        show(&window);
+        let all = splitters(&window);
+        for splitter in &all {
+            assert_eq!(property(splitter, "line-width"), "1");
+            assert_ne!(property(splitter, "line-color"), focus_mark(&window));
+            let color = property(splitter, "line-color");
+            let alpha = u8::from_str_radix(&color[7..9], 16).unwrap();
+            assert!((127..=128).contains(&alpha), "alpha {alpha} of {color}");
+        }
+
+        focus_splitter(&window, 1);
+
+        assert_eq!(property(&all[1], "line-width"), "3");
+        assert_eq!(property(&all[1], "line-color"), focus_mark(&window));
+        assert_eq!(property(&all[0], "line-width"), "1");
+        assert_ne!(property(&all[0], "line-color"), focus_mark(&window));
+    }
+
+    #[test]
+    fn a_splitter_has_the_slider_role_with_its_label_value_and_bounds() {
+        use i_slint_backend_testing::AccessibleRole;
+        let window = new_window();
+        show(&window);
+        let all = splitters(&window);
+
+        let role: Vec<_> = all.iter().map(|s| s.accessible_role()).collect();
+        assert_eq!(role, [Some(AccessibleRole::Slider); 2]);
+        let label: Vec<_> = all.iter().map(|s| s.accessible_label().unwrap().to_string()).collect();
+        assert_eq!(label, ["Resize sidebar", "Resize article list"]);
+        let value: Vec<_> = all.iter().map(|s| s.accessible_value().unwrap().to_string()).collect();
+        assert_eq!(value, ["220", "320"]);
+        let min: Vec<_> = all.iter().map(|s| s.accessible_value_minimum()).collect();
+        assert_eq!(min, [Some(140.0), Some(160.0)]);
+        let max: Vec<_> = all.iter().map(|s| s.accessible_value_maximum()).collect();
+        assert_eq!(max, [Some(480.0), Some(580.0)]);
+
+        resize(&window, 700);
+        let max: Vec<_> = all.iter().map(|s| s.accessible_value_maximum()).collect();
+        assert_eq!(max, [Some(220.0), Some(180.0)]);
+        let value: Vec<_> = all.iter().map(|s| s.accessible_value().unwrap().to_string()).collect();
+        assert_eq!(value, ["220", "180"]);
+    }
+
+    #[test]
+    fn the_increment_and_decrement_actions_move_a_splitter_by_16_pixels() {
+        let window = new_window();
+        show(&window);
+        let all = splitters(&window);
+
+        all[0].invoke_accessible_increment_action();
+        assert_eq!(wanted(&window), (236.0, 320.0));
+        all[1].invoke_accessible_decrement_action();
+        assert_eq!(wanted(&window), (236.0, 304.0));
+        assert_eq!(all[0].accessible_value().unwrap(), "236");
+        assert_eq!(all[1].accessible_value().unwrap(), "304");
+    }
+
+    #[test]
+    fn n_l_j_and_k_reach_the_key_scope_from_a_focused_splitter() {
+        let window = new_window();
+        let enabled = crate::ActionState { enabled: true, reason: "".into() };
+        window.set_next_unread_action(enabled.clone());
+        window.set_mark_all_read_action(enabled);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        window.on_next_unread({
+            let calls = calls.clone();
+            move || calls.borrow_mut().push("next unread")
+        });
+        window.on_mark_all_read({
+            let calls = calls.clone();
+            move || calls.borrow_mut().push("mark all read")
+        });
+        window.on_navigate_article({
+            let calls = calls.clone();
+            move |delta| calls.borrow_mut().push(if delta > 0 { "down" } else { "up" })
+        });
+        show(&window);
+        focus_splitter(&window, 0);
+
+        for key in ["n", "l", "j", "k"] {
+            press_key(&window, key);
+        }
+
+        assert_eq!(*calls.borrow(), ["next unread", "mark all read", "down", "up"]);
+        assert_eq!(property(&splitters(&window)[0], "line-width"), "3");
+    }
+
+    /// Names what has the keyboard focus: the pane scope, a splitter, or neither.
+    fn focus_holder(window: &AppWindow) -> &'static str {
+        let root = i_slint_backend_testing::ElementRoot::root_element(window);
+        let splitter_focused = |i: usize| property(&splitters(window)[i], "line-width") == "3";
+        match (property(&root, "pane-scope-focused") == "true", splitter_focused(0), splitter_focused(1)) {
+            (true, false, false) => "panes",
+            (false, true, false) => "sidebar splitter",
+            (false, false, true) => "list splitter",
+            (false, false, false) => "none",
+            other => panic!("more than one focus holder: {other:?}"),
+        }
+    }
+
+    fn tab(window: &AppWindow, backwards: bool) {
+        use slint::platform::{Key, WindowEvent};
+        if backwards {
+            window.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Shift.into() });
+        }
+        press_key(window, Key::Tab);
+        if backwards {
+            window.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Shift.into() });
+        }
+    }
+
+    #[test]
+    fn tab_walks_the_pane_scope_then_the_splitters_and_shift_tab_walks_back() {
+        let window = new_window();
+        show(&window);
+        assert_eq!(focus_holder(&window), "none");
+
+        let mut forward = Vec::new();
+        for _ in 0..3 {
+            tab(&window, false);
+            forward.push(focus_holder(&window));
+        }
+        assert_eq!(forward, ["panes", "sidebar splitter", "list splitter"]);
+
+        let mut backward = Vec::new();
+        for _ in 0..2 {
+            tab(&window, true);
+            backward.push(focus_holder(&window));
+        }
+        assert_eq!(backward, ["sidebar splitter", "panes"]);
+
+        tab(&window, true);
+        assert_eq!(focus_holder(&window), "list splitter", "the key scope is no Tab stop");
+    }
+
+    #[test]
+    fn a_click_on_a_pane_takes_the_focus_from_a_splitter() {
+        let window = new_window();
+        show(&window);
+        focus_splitter(&window, 0);
+        assert_eq!(focus_holder(&window), "sidebar splitter");
+
+        click(&find_by_type(&window, "ArticleList"));
+
+        assert_eq!(focus_holder(&window), "panes");
+        assert_eq!(property(&splitters(&window)[0], "line-width"), "1");
+        let mark = property(&find_by_type(&window, "ArticleList"), "focus-mark");
+        assert_eq!(mark, focus_mark(&window));
+    }
+
     #[test]
     fn a_fresh_window_wants_the_default_widths() {
         use crate::layout::PaneLayout;

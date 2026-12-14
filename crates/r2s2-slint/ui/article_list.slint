@@ -1,5 +1,6 @@
 import { ArticleItem } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
+import { Sel } from "common.slint";
 
 export component ArticleList {
     in property <[ArticleItem]> items;
@@ -12,10 +13,12 @@ export component ArticleList {
         list.ensure-row-visible(row, ScrollBehavior.instant);
     }
 
+    @testable out property <color> focus-mark: root.has-focus ? Sel.focus : transparent;
+
     // Focus indicator
     Rectangle {
-        border-width: root.has-focus ? 2px : 0;
-        border-color: Palette.accent-background;
+        border-width: 2px;
+        border-color: root.focus-mark;
 
     list := ListView {
         accessible-item-count: root.items.length;

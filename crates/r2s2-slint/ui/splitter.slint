@@ -1,29 +1,79 @@
 import { Palette } from "std-widgets.slint";
+import { Sel } from "common.slint";
 
-// Draggable vertical divider between two panes.
+export global SplitterSize {
+    out property <length> width: 5px;
+}
+
+// Vertical divider between two panes.
 // It limits nothing: the owner of the panes decides how far a move goes.
+// A drag, the arrow keys and the accessible actions all send `moved`.
 //
 // Usage:
-//   Splitter { moved(delta) => { ... } }
-export component Splitter {
-    // Fires continuously during a drag with the distance from the splitter to the pointer.
-    // The owner moves the splitter by that distance, so the next event has the rest.
+//   Splitter { label: "Resize sidebar"; moved(delta) => { ... } }
+export component Splitter inherits FocusScope {
+    // The distance to move the splitter.
+    // A drag sends the distance from the splitter to the pointer, so the next event has the rest.
     callback moved(length);
 
-    width: 5px;
+    // The slider values: the shown width of the pane on the left, and its bounds.
+    in property <string> label;
+    in property <length> value;
+    in property <length> minimum;
+    in property <length> maximum;
+
+    // The key step, and the step of the accessible actions.
+    property <length> step: 16px;
+
+    @testable out property <length> line-width: root.has-focus ? 3px : 1px;
+    @testable out property <color> line-color: root.has-focus ? Sel.focus : Palette.foreground.with-alpha(50%);
+
+    width: SplitterSize.width;
     min-height: 0;
 
-    // Subtle 1px visual line centred in the 5px hit area
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-orientation: vertical;
+    accessible-value: root.value / 1px;
+    accessible-value-minimum: root.minimum / 1px;
+    accessible-value-maximum: root.maximum / 1px;
+    accessible-value-step: root.step / 1px;
+    accessible-action-increment => {
+        root.moved(root.step);
+    }
+    accessible-action-decrement => {
+        root.moved(-root.step);
+    }
+
+    KeyBinding {
+        keys: @keys(LeftArrow);
+        activated => {
+            root.moved(-root.step);
+        }
+    }
+
+    KeyBinding {
+        keys: @keys(RightArrow);
+        activated => {
+            root.moved(root.step);
+        }
+    }
+
     Rectangle {
-        x: 2px;
+        x: (parent.width - root.line-width) / 2;
         y: 0;
-        width: 1px;
+        width: root.line-width;
         height: 100%;
-        background: Palette.border;
+        background: root.line-color;
     }
 
     TouchArea {
         mouse-cursor: col-resize;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.focus();
+            }
+        }
         moved => {
             root.moved(self.mouse-x - self.pressed-x);
         }
