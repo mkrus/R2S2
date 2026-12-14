@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use chrono::Utc;
 use tokio::sync::mpsc as tmpsc;
+use tokio::task::JoinSet;
 
 use crate::db::SqliteStore;
 use crate::feedly::auth::oauth_connect;
-use crate::model::{Article, Feed};
+use crate::model::{Article, Feed, FeedlyCredentials};
 use crate::store::{FeedFetcher, FeedMetaUpdate, FetchResult};
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -35,6 +36,9 @@ pub enum UiUpdate {
 }
 
 const SYNC_INTERVAL: Duration = Duration::from_mins(15);
+
+/// The number of feeds that a refresh fetches at the same time.
+const PARALLEL_FETCHES: usize = 8;
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
@@ -76,7 +80,7 @@ pub fn spawn_sync_loop<F: FeedFetcher + 'static>(
 
 // ── Async core ────────────────────────────────────────────────────────────────
 
-async fn run_sync<F: FeedFetcher>(
+async fn run_sync<F: FeedFetcher + 'static>(
     store: SqliteStore,
     fetcher: Arc<F>,
     mut rx_cmd: tmpsc::UnboundedReceiver<SyncCommand>,
@@ -88,18 +92,28 @@ async fn run_sync<F: FeedFetcher>(
         tokio::time::interval_at(tokio::time::Instant::now() + SYNC_INTERVAL, SYNC_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    // A Feedly login waits for the user in the browser,
+    // so it runs beside the loop, which keeps refreshing feeds.
+    let mut feedly_logins = JoinSet::new();
+
     // Kick off an initial sync immediately.
-    refresh_all(&store, &*fetcher, &tx_ui).await;
+    refresh_all(&store, &fetcher, &tx_ui).await;
 
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                refresh_all(&store, &*fetcher, &tx_ui).await;
+                refresh_all(&store, &fetcher, &tx_ui).await;
+            }
+            Some(login) = feedly_logins.join_next() => {
+                match login {
+                    Ok(login) => add_feedly_source(&store, login, &tx_ui),
+                    Err(e) => log::error!("sync: Feedly login task failed: {e}"),
+                }
             }
             cmd = rx_cmd.recv() => {
                 match cmd {
                     Some(SyncCommand::RefreshAll) => {
-                        refresh_all(&store, &*fetcher, &tx_ui).await;
+                        refresh_all(&store, &fetcher, &tx_ui).await;
                     }
                     Some(SyncCommand::RefreshFeed(id)) => {
                         match store.get_feeds() {
@@ -123,7 +137,8 @@ async fn run_sync<F: FeedFetcher>(
                         }
                     }
                     Some(SyncCommand::ConnectFeedly { client_id, client_secret }) => {
-                        connect_feedly(&store, &client_id, &client_secret, &tx_ui).await;
+                        log::info!("sync: starting Feedly OAuth2 flow");
+                        feedly_logins.spawn(async move { oauth_connect(&client_id, &client_secret).await });
                     }
                     None => {
                         log::info!("sync: command channel closed, shutting down");
@@ -135,20 +150,36 @@ async fn run_sync<F: FeedFetcher>(
     }
 }
 
-async fn refresh_all(
+/// Fetch every feed, up to `PARALLEL_FETCHES` at the same time.
+/// The results go to the store one by one, as the fetches finish.
+async fn refresh_all<F: FeedFetcher + 'static>(
     store: &SqliteStore,
-    fetcher: &impl FeedFetcher,
+    fetcher: &Arc<F>,
     tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
-    let feeds = match store.get_feeds() {
-        Ok(f) => f,
+    let mut feeds = match store.get_feeds() {
+        Ok(f) => f.into_iter(),
         Err(e) => {
             log::error!("sync: get_feeds failed: {e}");
             return;
         }
     };
-    for feed in feeds {
-        refresh_feed(&feed, store, fetcher, tx_ui).await;
+    let mut fetches = JoinSet::new();
+    loop {
+        while fetches.len() < PARALLEL_FETCHES
+            && let Some(feed) = feeds.next()
+        {
+            let fetcher = fetcher.clone();
+            fetches.spawn(async move {
+                let result = fetch(&feed, &*fetcher).await;
+                (feed, result)
+            });
+        }
+        match fetches.join_next().await {
+            Some(Ok((feed, result))) => apply_fetch(&feed, result, store, tx_ui),
+            Some(Err(e)) => log::error!("sync: fetch task failed: {e}"),
+            None => break,
+        }
     }
 }
 
@@ -158,13 +189,23 @@ async fn refresh_feed(
     fetcher: &impl FeedFetcher,
     tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
-    let feed_id = feed.id;
+    let result = fetch(feed, fetcher).await;
+    apply_fetch(feed, result, store, tx_ui);
+}
+
+async fn fetch(feed: &Feed, fetcher: &impl FeedFetcher) -> anyhow::Result<FetchResult> {
     log::debug!("sync: fetching feed {} ({})", feed.id, feed.url);
+    fetcher.fetch(&feed.url, feed.etag.as_deref(), feed.last_modified.as_deref()).await
+}
 
-    let result = fetcher
-        .fetch(&feed.url, feed.etag.as_deref(), feed.last_modified.as_deref())
-        .await;
-
+/// Store the result of a fetch, and tell the UI what changed.
+fn apply_fetch(
+    feed: &Feed,
+    result: anyhow::Result<FetchResult>,
+    store: &SqliteStore,
+    tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
+) {
+    let feed_id = feed.id;
     match result {
         Ok(FetchResult::NotModified) => {
             log::debug!("sync: feed {feed_id} not modified");
@@ -228,14 +269,13 @@ async fn refresh_feed(
     }
 }
 
-async fn connect_feedly(
+/// Add the Feedly source of a finished login.
+fn add_feedly_source(
     store: &SqliteStore,
-    client_id: &str,
-    client_secret: &str,
+    login: anyhow::Result<(FeedlyCredentials, String)>,
     tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
-    log::info!("sync: starting Feedly OAuth2 flow");
-    match oauth_connect(client_id, client_secret).await {
+    match login {
         Ok((creds, name)) => {
             log::info!("sync: Feedly OAuth succeeded for '{name}'");
             match store.insert_feedly_source(&name, &creds) {
@@ -265,34 +305,57 @@ fn send_or_log(tx: &tmpsc::UnboundedSender<UiUpdate>, update: UiUpdate) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::feed::parser::ParsedFeed;
 
+    /// Takes a second per fetch, and gives each feed its URL as the title.
     #[derive(Default)]
     struct CountingFetcher {
         fetches: AtomicUsize,
+        in_flight: AtomicUsize,
+        most_in_flight: AtomicUsize,
     }
 
     impl FeedFetcher for CountingFetcher {
         async fn fetch(
             &self,
-            _url: &str,
+            url: &str,
             _etag: Option<&str>,
             _last_modified: Option<&str>,
         ) -> anyhow::Result<FetchResult> {
             self.fetches.fetch_add(1, Ordering::SeqCst);
-            Ok(FetchResult::NotModified)
+            let in_flight = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_in_flight.fetch_max(in_flight, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            let parsed = ParsedFeed { articles: Vec::new(), title: Some(url.into()), site_url: None };
+            Ok(FetchResult::Feed { parsed, etag: None, last_modified: None })
         }
     }
 
-    /// Runs the sync loop for `minutes` of paused tokio time, and returns the number of fetches.
-    async fn fetches_after(minutes: u64) -> usize {
+    struct SyncRun {
+        fetcher: Arc<CountingFetcher>,
+        /// The URL of each feed, by feed id.
+        urls: HashMap<i64, String>,
+        /// The feed titles that the UI got, by feed id.
+        titles: HashMap<i64, String>,
+    }
+
+    /// Runs the sync loop with `feeds` feeds, for `minutes` of paused tokio time.
+    async fn sync_for(feeds: usize, minutes: u64) -> SyncRun {
         let store = SqliteStore::open_in_memory().unwrap();
-        store.insert_feed("https://a.example/feed", None).unwrap();
+        let urls: HashMap<i64, String> = (0..feeds)
+            .map(|i| {
+                let url = format!("https://{i}.example/feed");
+                (store.insert_feed(&url, None).unwrap(), url)
+            })
+            .collect();
         let fetcher = Arc::new(CountingFetcher::default());
         let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel();
-        let (tx_ui, _rx_ui) = tmpsc::unbounded_channel();
+        let (tx_ui, mut rx_ui) = tmpsc::unbounded_channel();
 
         let sync = run_sync(store, fetcher.clone(), rx_cmd, tx_ui);
         let stop = async move {
@@ -300,16 +363,34 @@ mod tests {
             drop(tx_cmd);
         };
         tokio::join!(sync, stop);
-        fetcher.fetches.load(Ordering::SeqCst)
+
+        let mut titles = HashMap::new();
+        while let Ok(update) = rx_ui.try_recv() {
+            if let UiUpdate::FeedMetaUpdated { feed_id, title, .. } = update {
+                titles.insert(feed_id, title);
+            }
+        }
+        SyncRun { fetcher, urls, titles }
     }
 
     #[tokio::test(start_paused = true)]
     async fn fetches_each_feed_once_at_startup() {
-        assert_eq!(fetches_after(1).await, 1);
+        let run = sync_for(1, 1).await;
+        assert_eq!(run.fetcher.fetches.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test(start_paused = true)]
     async fn fetches_again_after_the_interval() {
-        assert_eq!(fetches_after(16).await, 2);
+        let run = sync_for(1, 16).await;
+        assert_eq!(run.fetcher.fetches.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetches_up_to_eight_feeds_at_once() {
+        let run = sync_for(20, 1).await;
+        assert_eq!(run.fetcher.fetches.load(Ordering::SeqCst), 20);
+        assert_eq!(run.fetcher.most_in_flight.load(Ordering::SeqCst), PARALLEL_FETCHES);
+        // Each result reaches the feed that it was fetched for.
+        assert_eq!(run.titles, run.urls);
     }
 }
