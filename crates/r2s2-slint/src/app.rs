@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use tokio::sync::mpsc as tmpsc;
 use r2s2_core::db::SqliteStore;
 use r2s2_core::feed::fetcher::HttpFetcher;
 use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
-use r2s2_core::model::{Article, Selection, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
+use r2s2_core::model::{Article, Feed, Selection, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
 use crate::rich_text;
@@ -23,6 +24,8 @@ struct AppState {
     article_model: Rc<VecModel<ArticleItem>>,
     tx_cmd: tmpsc::UnboundedSender<SyncCommand>,
     source_states: Vec<SourceState>,
+    /// The unread count of each feed, by feed id.
+    feed_unread: HashMap<i64, i32>,
     current_articles: Vec<Article>,
     current_article_link: Option<String>,
     selected: Selection,
@@ -46,15 +49,38 @@ impl AppState {
         else {
             return;
         };
+        let feed_unread = feeds
+            .iter()
+            .map(|feed| (feed.id, self.store.unread_count_for_feed(feed.id).unwrap_or(0)))
+            .collect();
         let Ok(source_states) = build_source_states(sources, folders, feeds, &self.store)
             .inspect_err(|e| log::error!("reload_sidebar: build_source_states: {e}"))
         else {
             return;
         };
         self.source_states = source_states;
+        self.feed_unread = feed_unread;
 
-        let items = build_feed_items(&self.source_states, &self.store);
+        let items = build_feed_items(&self.source_states, &self.feed_unread);
         self.feed_model.set_vec(items);
+    }
+
+    /// Set the unread count of a feed, and update the counts in the sidebar.
+    /// This also updates the folder and source of a feed that the sidebar doesn't show.
+    fn set_feed_unread(&mut self, feed_id: i64, unread: i32) {
+        self.feed_unread.insert(feed_id, unread);
+        let items = build_feed_items(&self.source_states, &self.feed_unread);
+        // Copy only the counts: a row can have a newer title, and set_vec resets the list.
+        for (row, item) in items.into_iter().enumerate() {
+            if let Some(mut shown) = self.feed_model.row_data(row)
+                && shown.kind == item.kind
+                && shown.id == item.id
+                && shown.unread_count != item.unread_count
+            {
+                shown.unread_count = item.unread_count;
+                self.feed_model.set_row_data(row, shown);
+            }
+        }
     }
 
     fn load_feed(&mut self, feed_id: i64) {
@@ -135,7 +161,7 @@ impl AppState {
                 }
             }
             UiUpdate::UnreadCountChanged { feed_id, unread } => {
-                update_feed_unread_in_model(&self.feed_model, feed_id, unread);
+                self.set_feed_unread(feed_id, unread);
             }
             UiUpdate::SyncError { feed_id, message } => {
                 log::warn!("sync error for feed {feed_id}: {message}");
@@ -171,7 +197,7 @@ impl AppState {
             .map(|a| a.feed_id);
         if let Some(fid) = feed_id {
             let unread = self.store.unread_count_for_feed(fid).unwrap_or(0);
-            update_feed_unread_in_model(&self.feed_model, fid, unread);
+            self.set_feed_unread(fid, unread);
         }
     }
 
@@ -275,61 +301,56 @@ fn step(current: Option<usize>, delta: i32, len: usize) -> usize {
     }
 }
 
-/// Build the flat sidebar item list from source states (fills unread counts).
+/// Build the flat sidebar item list from source states and the unread count of each feed.
+/// A folder or source shows the total of its feeds, also when it is collapsed.
 /// When only one source exists, source headers are omitted (visual unchanged).
-fn build_feed_items(source_states: &[SourceState], store: &SqliteStore) -> Vec<FeedListItem> {
+fn build_feed_items(
+    source_states: &[SourceState],
+    unread: &HashMap<i64, i32>,
+) -> Vec<FeedListItem> {
     let multi_source = source_states.len() > 1;
     let folder_indent: i32 = if multi_source { 1 } else { 0 };
     let feed_indent: i32 = if multi_source { 2 } else { 1 };
+    let feed_unread = |feed: &Feed| unread.get(&feed.id).copied().unwrap_or(0);
     let mut items: Vec<FeedListItem> = Vec::new();
 
     for ss in source_states {
-        let source_header_idx = if multi_source {
+        if multi_source {
             items.push(FeedListItem {
                 kind: SidebarKind::Source,
                 id: ss.source.id as i32,
                 title: ss.source.name.clone().into(),
-                unread_count: 0,
+                unread_count: ss
+                    .folder_states
+                    .iter()
+                    .flat_map(|fs| &fs.feeds)
+                    .map(feed_unread)
+                    .sum(),
                 is_expanded: ss.source.expanded,
                 indent: 0,
             });
-            Some(items.len() - 1)
-        } else {
-            None
-        };
+        }
 
         if !multi_source || ss.source.expanded {
-            let mut source_unread = 0i32;
             for state in &ss.folder_states {
-                let mut folder_unread = 0i32;
-                let mut feed_rows: Vec<FeedListItem> = Vec::new();
-                for feed in &state.feeds {
-                    let unread = store.unread_count_for_feed(feed.id).unwrap_or(0);
-                    folder_unread += unread;
-                    feed_rows.push(FeedListItem {
-                        kind: SidebarKind::Feed,
-                        id: feed.id as i32,
-                        title: feed.title.clone().unwrap_or_else(|| feed.url.clone()).into(),
-                        unread_count: unread,
-                        is_expanded: false,
-                        indent: feed_indent,
-                    });
-                }
-                source_unread += folder_unread;
                 items.push(FeedListItem {
                     kind: SidebarKind::Folder,
                     id: state.folder.id as i32,
                     title: state.folder.name.clone().into(),
-                    unread_count: folder_unread,
+                    unread_count: state.feeds.iter().map(feed_unread).sum(),
                     is_expanded: state.expanded,
                     indent: folder_indent,
                 });
                 if state.expanded {
-                    items.extend(feed_rows);
+                    items.extend(state.feeds.iter().map(|feed| FeedListItem {
+                        kind: SidebarKind::Feed,
+                        id: feed.id as i32,
+                        title: feed.title.clone().unwrap_or_else(|| feed.url.clone()).into(),
+                        unread_count: feed_unread(feed),
+                        is_expanded: false,
+                        indent: feed_indent,
+                    }));
                 }
-            }
-            if let Some(idx) = source_header_idx {
-                items[idx].unread_count = source_unread;
             }
         }
     }
@@ -348,72 +369,6 @@ pub fn article_to_item(article: &Article) -> ArticleItem {
             .into(),
         is_read: article.is_read,
         is_starred: article.is_starred,
-    }
-}
-
-/// Update a single feed's unread count in the model and recompute the
-/// parent folder and source totals.
-fn update_feed_unread_in_model(model: &VecModel<FeedListItem>, feed_id: i64, unread: i32) {
-    // Step 1: find the feed row and update it.
-    let mut feed_idx = None;
-    for i in 0..model.row_count() {
-        if let Some(mut item) = model.row_data(i)
-            && item.kind == SidebarKind::Feed
-            && item.id == feed_id as i32
-        {
-            item.unread_count = unread;
-            model.set_row_data(i, item);
-            feed_idx = Some(i);
-            break;
-        }
-    }
-    let Some(feed_idx) = feed_idx else { return };
-
-    // Step 2: walk back to find and update the parent folder.
-    let mut folder_idx = None;
-    let mut j = feed_idx;
-    while j > 0 {
-        j -= 1;
-        if let Some(mut folder) = model.row_data(j)
-            && folder.kind == SidebarKind::Folder
-        {
-            let mut total = 0i32;
-            let mut k = j + 1;
-            while k < model.row_count() {
-                if let Some(row) = model.row_data(k) {
-                    if row.kind == SidebarKind::Folder || row.kind == SidebarKind::Source { break; }
-                    total += row.unread_count;
-                }
-                k += 1;
-            }
-            folder.unread_count = total;
-            model.set_row_data(j, folder);
-            folder_idx = Some(j);
-            break;
-        }
-    }
-
-    // Step 3: walk back further to find and update the parent source (if any).
-    let start = folder_idx.unwrap_or(feed_idx);
-    let mut j = start;
-    while j > 0 {
-        j -= 1;
-        if let Some(mut source) = model.row_data(j)
-            && source.kind == SidebarKind::Source
-        {
-            let mut total = 0i32;
-            let mut k = j + 1;
-            while k < model.row_count() {
-                if let Some(row) = model.row_data(k) {
-                    if row.kind == SidebarKind::Source { break; }
-                    if row.kind == SidebarKind::Folder { total += row.unread_count; }
-                }
-                k += 1;
-            }
-            source.unread_count = total;
-            model.set_row_data(j, source);
-            break;
-        }
     }
 }
 
@@ -501,6 +456,7 @@ pub fn run() -> anyhow::Result<()> {
         article_model,
         tx_cmd,
         source_states: Vec::new(),
+        feed_unread: HashMap::new(),
         current_articles: Vec::new(),
         current_article_link: None,
         selected: Selection::None,
@@ -1028,6 +984,8 @@ pub fn run() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use r2s2_core::model::FeedlyCredentials;
+
     use super::*;
 
     fn test_state() -> AppState {
@@ -1038,6 +996,7 @@ mod tests {
             article_model: Rc::new(VecModel::default()),
             tx_cmd,
             source_states: Vec::new(),
+            feed_unread: HashMap::new(),
             current_articles: Vec::new(),
             current_article_link: None,
             selected: Selection::None,
@@ -1059,6 +1018,12 @@ mod tests {
             is_starred: false,
             feedly_entry_id: None,
         }
+    }
+
+    /// The unread count of the sidebar row of `kind` and `id`.
+    fn shown_unread(s: &AppState, kind: SidebarKind, id: i64) -> i32 {
+        let row = s.feed_model.iter().find(|item| item.kind == kind && item.id == id as i32);
+        row.unwrap().unread_count
     }
 
     fn articles_added(s: &mut AppState, feed_id: i64, guid: &str) {
@@ -1119,15 +1084,59 @@ mod tests {
 
         s.apply_update(UiUpdate::UnreadCountChanged { feed_id, unread: 3 });
 
-        let unread = |kind, id: i64| {
-            s.feed_model
-                .iter()
-                .find(|item| item.kind == kind && item.id == id as i32)
-                .unwrap()
-                .unread_count
+        assert_eq!(shown_unread(&s, SidebarKind::Feed, feed_id), 3);
+        assert_eq!(shown_unread(&s, SidebarKind::Folder, UNFILED_FOLDER_ID), 3);
+    }
+
+    #[test]
+    fn unread_count_changed_updates_a_collapsed_folder() {
+        let mut s = test_state();
+        let folder_id = s.store.insert_folder("News").unwrap();
+        let feed_id = s.store.insert_feed("https://a.example/feed", Some(folder_id)).unwrap();
+        s.store.set_folder_expanded(folder_id, false).unwrap();
+        s.reload_sidebar();
+        assert_eq!(s.sidebar_row(SidebarKind::Feed, feed_id as i32), None);
+
+        s.apply_update(UiUpdate::UnreadCountChanged { feed_id, unread: 3 });
+
+        assert_eq!(shown_unread(&s, SidebarKind::Folder, folder_id), 3);
+    }
+
+    #[test]
+    fn reading_an_article_updates_a_collapsed_folder() {
+        let mut s = test_state();
+        let folder_id = s.store.insert_folder("News").unwrap();
+        let feed_id = s.store.insert_feed("https://a.example/feed", Some(folder_id)).unwrap();
+        s.store.upsert_articles(&[article(feed_id, "a"), article(feed_id, "b")]).unwrap();
+        s.store.set_folder_expanded(folder_id, false).unwrap();
+        s.reload_sidebar();
+        s.load_folder(folder_id);
+        assert_eq!(shown_unread(&s, SidebarKind::Folder, folder_id), 2);
+
+        s.mark_read_and_update(s.current_articles[0].id);
+
+        assert_eq!(shown_unread(&s, SidebarKind::Folder, folder_id), 1);
+    }
+
+    #[test]
+    fn a_collapsed_source_shows_and_updates_its_unread_count() {
+        let mut s = test_state();
+        let creds = FeedlyCredentials {
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            token_expires_at: None,
+            feedly_user_id: "user".into(),
         };
-        assert_eq!(unread(SidebarKind::Feed, feed_id), 3);
-        assert_eq!(unread(SidebarKind::Folder, UNFILED_FOLDER_ID), 3);
+        s.store.insert_feedly_source("Feedly", &creds).unwrap();
+        let feed_id = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.store.upsert_articles(&[article(feed_id, "a"), article(feed_id, "b")]).unwrap();
+        s.store.set_source_expanded(LOCAL_SOURCE_ID, false).unwrap();
+        s.reload_sidebar();
+        assert_eq!(shown_unread(&s, SidebarKind::Source, LOCAL_SOURCE_ID), 2);
+
+        s.apply_update(UiUpdate::UnreadCountChanged { feed_id, unread: 5 });
+
+        assert_eq!(shown_unread(&s, SidebarKind::Source, LOCAL_SOURCE_ID), 5);
     }
 
     #[test]
