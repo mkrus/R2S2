@@ -427,4 +427,151 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-No rule is planned.
+### Feed icons
+
+- **Not built**: Each feed has one icon, stored in the database with the feed.
+  The sync loop fetches it from the site of the feed.
+  The app uses no outside favicon service.
+- **Not built**: The home page of a feed is its `site_url`.
+  A feed with no `site_url` uses the scheme and host of its feed URL, such as `https://example.com/` for `https://example.com/feed.xml`.
+  The core reads the first 1 MB of the home page, within 10 seconds, and parses the part it read.
+  That holds after a cap, a timeout or an error, so a cap hit on the home page is not a failure.
+  A home page answer that is not a success status counts as a fetch error.
+  The home page is unreadable only when nothing was read.
+- **Not built**: The core tries these candidates in order, and takes the first that works.
+  They are the declared `apple-touch-icon` links, the declared `rel=icon` links, `/favicon.ico`, and the image of the feed.
+  The image of the feed is Atom `<icon>` first, because it is square, then Atom `<logo>` or RSS `<image>`.
+  A relative icon URL resolves against the URL of the page that declares it, after redirects.
+  A home page that cannot be read still leads to `/favicon.ico` and the image of the feed.
+  `/favicon.ico` uses the origin of the final home page URL, after redirects.
+  When the home page could not be read, it uses the origin of the site link.
+- **Not built**: Within each declared kind, the largest declared size comes first, then the next largest.
+  A link that declares several sizes ranks by its largest.
+  Links with no declared size come after the sized ones, in page order.
+  A link with `sizes="any"` ranks with the links that declare no size.
+  An ICO file uses its largest entry.
+- **Not built**: A candidate fails on a fetch error, a cap hit, an unaccepted format, an image wider or taller than 1024 pixels, or a decode error.
+  A failed candidate moves to the next one.
+  A failed fetch keeps the old icon.
+  The window shows no error, as the Sync status section says.
+- **Not built**: The core stores the time of each icon attempt, a success or not.
+  Any feed with no attempt time gets an icon attempt at its next sync.
+  That covers existing, imported and added feeds.
+  It tries again 7 days after the last attempt, so a site with no icon is tried once per 7 days.
+  Refresh Feed also tries the icon of that one feed again, and ignores the 7-day wait.
+  Refresh All, the refresh at start and the 15-minute refresh keep the 7-day wait.
+- **Not built**: The icon attempt for a feed follows that feed's article fetch in the same sync, and does not block the article sync.
+  After a fresh download (200), it uses the parsed site link and the parsed feed image.
+  After "not modified" (304), it uses the stored site link, or the origin of the feed URL when there is none.
+  It has no feed image candidate then.
+  After a failed article fetch, there is no icon attempt and no attempt time is recorded.
+  That holds for Refresh Feed too, so the next sync tries again.
+- **Not built**: At most one icon fetch runs for a feed at a time.
+  A new attempt for a feed whose fetch is still running is dropped.
+  The running attempt stands for the dropped one.
+  So a Refresh Feed during a running attempt gets the result of that attempt.
+  The attempt time is recorded when the attempt ends.
+  At most 4 icon attempts run at once in the whole app, one per feed.
+  An attempt makes its requests one after another: the home page, then each candidate.
+- **Not built**: Each icon response is capped at 256 KB and 10 seconds.
+  At most 5 redirects are followed, for icon responses and for the home page.
+  Only `http` and `https` URLs are fetched, at every redirect too.
+  LAN and loopback addresses are allowed.
+  An image wider or taller than 1024 pixels is refused before it is decoded.
+- **Not built**: The core accepts PNG, JPEG and ICO icons.
+  The format comes from the content bytes, and not from `Content-Type`.
+  A response in another format, such as SVG, or one that does not decode, fails the candidate.
+  The core stores one PNG per feed, at most 128 by 128 pixels.
+  The PNG keeps the aspect of the image.
+  A smaller icon keeps its own size, and is not enlarged.
+- **Not built**: Each new icon shows in the sidebar rows and the article rows as soon as it is stored.
+  Icon fetches do not count toward the sync state "running".
+  So they show no busy indicator, and Refresh All and Refresh Feed stay enabled.
+  The Behavior > Toolbar and Actions lines that disable them while the sync state is running stay true.
+  They are "Refresh All and Refresh Feed, while a sync runs" and "Refresh All and Refresh Feed are disabled while the sync state is running."
+- **Not built**: The database moves to schema version 4.
+  The step adds the stored icon and the time of the last icon attempt to `feeds`.
+  Existing feeds get no icon and no attempt time, and keep all other values.
+  The step to version 4 is one transaction, with its version number.
+  If it fails, the database stays at version 3, and the app stops with the error.
+  This changes two Behavior > Database lines.
+  They are "The database has schema version 3." and "it updates the database step by step to version 3."
+- **Not built**: A feed with no stored icon shows the same no-icon look in the sidebar and in the article list, in the light theme and in the dark theme.
+  The look stays for the design stage.
+- **Not built**: A site icon shows either as the site gives it, or on a light backing tile.
+  The UI design stage draws both, in light and dark, and the owner picks one then.
+  The same look applies in the sidebar and the article list.
+
+### Sidebar rows
+
+- **Not built**: A feed row shows the icon of its feed before the title.
+  A folder row, "Unfiled" included, shows a folder icon before the title.
+  A source header row has no icon.
+  The rules hold with one source and with two or more.
+  This changes the Behavior > Sidebar line "Each row shows a title and, when it is above zero, an unread count."
+- **Not built**: The folder icon follows the chevron in every state.
+  A feed icon keeps its own colors.
+  This changes two Behavior > Sidebar lines.
+  They are "Its title, its unread count and its chevron are then in the selected-row text color." and "Its title is in the text color, and its unread count and chevron are in the secondary text color."
+  Both gain the folder icon.
+- **Not built**: Sidebar rows are tall enough to fit the icons.
+  The selected row is a rounded rectangle, inset from the edges of the pane.
+  Folder rows and feed rows have one font weight.
+  The exact row heights and the icon sizes come from the design record that the owner picks at the design stage.
+  This changes the row heights and the font weights of the sidebar rows.
+  It also changes the Behavior > Layout line "Sidebar rows and article rows are compact", for the sidebar rows.
+  The row colors for a focused and an unfocused pane stay as the Sidebar and Appearance sections say.
+
+### Article list rows
+
+- **Not built**: An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder or a source.
+  While a feed is selected, no row shows an icon, and there is no icon gutter.
+  The rule depends only on the kind of the selected row.
+  A folder that holds one feed still shows icons.
+- **Not built**: An article row has a fixed height of about 90 pixels.
+  The exact height, the icon size, and the gutter and dot sizes come from the same design record.
+  A test can check them then.
+  This changes the Behavior > Article list line "A row is 48 pixels high."
+  It also changes the Behavior > Layout line "Sidebar rows and article rows are compact."
+  The Behavior > Appearance line sends the row and icon sizes to `docs/design/main-window-cleanup/README.md`.
+  That line does not apply to the sidebar rows and the article rows.
+  Their sizes come from the new design record.
+- **Not built**: The top line of an article row shows the feed name at the left, and the time or date at the right.
+  Every view has this one row layout, a single feed included.
+  The feed name is cut with an ellipsis, and the time or date always shows in full.
+  There is no width threshold.
+  This replaces the Behavior > Article list line "When the list is narrower than 240 pixels, the line shows the date only."
+- **Not built**: Below the top line, the title and the summary share 3 lines.
+  The title is bold when unread and regular when read, as the title weight rule of Behavior > Article list says.
+  The summary is gray, in the secondary text color.
+  A long title takes all 3 lines, and a short title leaves the rest to the summary.
+  A text that does not fit ends in an ellipsis.
+  The summary is the stored plain-text summary of the article, from its start.
+  An article with an empty summary shows the title alone.
+- **Not built**: The feed name, the time or date, and the summary are the text of the row below its title.
+  This replaces the Behavior > Article list line "Its second line shows the feed name and the date."
+  It changes the Behavior > Appearance line that lists "the second line" among the text of a selected row.
+  It changes the Behavior > Article list line "The second line is in the secondary text color too."
+  It changes the two selected-row lines that name "its second line" too.
+  The feed name, the time or date, and the summary keep those colors.
+- **Not built**: Times and dates use the local time zone.
+  An article from the local calendar day shows the time in 24 hour form, such as "20:05".
+  An article from another day, a future day included, shows the date as `%b %d, %Y`, such as "Jun 05, 2024".
+  The text is set when the list loads its rows.
+  A row shown across midnight keeps its text until the list next loads.
+  An article with no date shows no time or date on its top line, and no date in the view.
+  The feed name still shows.
+  The article view always shows the full date, in the same format and the local time zone, and never the time alone.
+  This changes the date of the Behavior > Article view line "the view shows the title, the date and the body."
+- **Not built**: The unread dot sits in a narrow gutter before the icon, or before the text when the row has no icon.
+  A read row keeps the gutter, so the rows line up.
+  This changes the Behavior > Article list line "An article row shows an unread dot before a bold title".
+- **Not built**: The feed icon and the folder icon are decorative.
+  They add no accessible label and no role, so the label of a row stays its title.
+  The description keeps the feed name and the time or date, after "Unread" on an unread row.
+  The time or date is the same text as on the top line.
+  The description is the same at every list width.
+  This changes the Behavior > Article list description line, which says "at every list width".
+  A row whose title is cut off keeps its tooltip with the full title.
+  The selected-row colors of the Article list section stay.
+  No text is smaller than 12 pixels.
