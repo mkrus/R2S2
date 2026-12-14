@@ -114,7 +114,7 @@ pub fn click_menu_item(window: &AppWindow, menu: &str, item: &str) {
 mod tests {
     use super::*;
     use crate::{FeedListItem, SidebarKind};
-    use slint::{ModelRc, VecModel};
+    use slint::{Model, ModelRc, VecModel};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -440,6 +440,11 @@ mod tests {
 
     fn property(element: &ElementHandle, name: &str) -> String {
         element.testable_property_value(name).unwrap_or_else(|| panic!("no property {name}")).into()
+    }
+
+    /// The two texts that an article row draws on its second line.
+    fn second_line(row: &ElementHandle) -> String {
+        property(row, "name-text") + &property(row, "tail-text")
     }
 
     fn hex(color: slint::Color) -> String {
@@ -1624,5 +1629,355 @@ mod tests {
             .match_accessible_role(i_slint_backend_testing::AccessibleRole::Button)
             .find_all();
         assert_eq!(all.len(), 1, "only the toolbar button");
+    }
+
+    // ── Headers, rows and the unread dot ────────────────────────────────────────
+
+    fn by_id(window: &AppWindow, id: &str) -> Vec<ElementHandle> {
+        i_slint_backend_testing::ElementQuery::from_root(window).match_id(id).find_all()
+    }
+
+    fn list_items(window: &AppWindow) -> Vec<ElementHandle> {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_accessible_role(i_slint_backend_testing::AccessibleRole::ListItem)
+            .find_all()
+    }
+
+    fn row_of(kind: SidebarKind, id: i32, title: &str, unread: i32) -> FeedListItem {
+        FeedListItem {
+            kind,
+            id,
+            source_id: 1,
+            title: title.into(),
+            unread_count: unread,
+            is_expanded: true,
+            indent: 0,
+        }
+    }
+
+    fn article_row(id: i32, title: &str, read: bool) -> crate::ArticleItem {
+        crate::ArticleItem {
+            id,
+            feed_id: 1,
+            feed_name: "Alpha".into(),
+            title: title.into(),
+            published_at: "Jan 02, 2026".into(),
+            is_read: read,
+            is_starred: false,
+        }
+    }
+
+    fn set_articles(window: &AppWindow, rows: Vec<crate::ArticleItem>) {
+        window.set_article_items(ModelRc::new(VecModel::from(rows)));
+    }
+
+    #[test]
+    fn the_sidebar_and_the_list_have_a_32_pixel_header_and_the_view_has_none() {
+        let window = new_window();
+        window.set_sidebar_header_detail("69 unread".into());
+        window.set_list_header_title("Tech".into());
+        window.set_list_header_detail("55 unread".into());
+        show(&window);
+
+        let headers = by_type(&window, "PaneHeader");
+        assert_eq!(headers.len(), 2);
+        let feed_list = find_by_type(&window, "FeedList");
+        let article_list = find_by_type(&window, "ArticleList");
+        assert_eq!(headers[0].absolute_position(), feed_list.absolute_position());
+        assert_eq!(headers[1].absolute_position(), article_list.absolute_position());
+        assert_eq!(headers[0].size().height, 32.0);
+        assert_eq!(headers[1].size().height, 32.0);
+        assert_eq!(headers[0].size().width, feed_list.size().width);
+        assert_eq!(headers[1].size().width, article_list.size().width);
+        let in_view = find_by_type(&window, "ArticleView").query_descendants().match_type_name("PaneHeader").find_all();
+        assert_eq!(in_view.len(), 0, "no header over the view");
+
+        let texts = by_id(&window, "PaneHeader::title-text");
+        let details = by_id(&window, "PaneHeader::detail-text");
+        let label = |e: &ElementHandle| e.accessible_label().unwrap().to_string();
+        assert_eq!(texts.iter().map(label).collect::<Vec<_>>(), ["Feeds", "Tech"]);
+        assert_eq!(details.iter().map(label).collect::<Vec<_>>(), ["69 unread", "55 unread"]);
+    }
+
+    #[test]
+    fn a_long_list_header_title_is_cut_and_the_detail_keeps_its_width() {
+        let window = new_window();
+        window.set_list_header_title("Tech".into());
+        window.set_list_header_detail("1234 unread".into());
+        show(&window);
+        window.set_article_list_width(160.0);
+        window.set_list_header_title("A very long folder name that cannot fit in the list header".into());
+        show(&window);
+
+        let header = &by_type(&window, "PaneHeader")[1];
+        let title = &by_id(&window, "PaneHeader::title-text")[1];
+        let detail = &by_id(&window, "PaneHeader::detail-text")[1];
+        assert!(detail.size().width >= 55.0, "the detail keeps its full width: {}", detail.size().width);
+        let right = |e: &ElementHandle| e.absolute_position().x + e.size().width;
+        assert!(right(detail) <= right(header), "the detail stays inside the header");
+        assert!(right(title) <= detail.absolute_position().x, "the title ends before the detail");
+    }
+
+    #[test]
+    fn the_list_header_says_no_selection_in_a_new_window() {
+        let window = new_window();
+        show(&window);
+        let texts = by_id(&window, "PaneHeader::title-text");
+        assert_eq!(texts[1].accessible_label().as_deref(), Some("No selection"));
+    }
+
+    #[test]
+    fn a_hidden_sidebar_takes_its_header_with_it() {
+        let window = new_window();
+        show(&window);
+        assert_eq!(by_type(&window, "PaneHeader").len(), 2);
+
+        hide_sidebar(&window);
+
+        assert_eq!(by_type(&window, "PaneHeader").len(), 1);
+    }
+
+    fn by_type(window: &AppWindow, type_name: &str) -> Vec<ElementHandle> {
+        i_slint_backend_testing::ElementQuery::from_root(window).match_type_name(type_name).find_all()
+    }
+
+    #[test]
+    fn the_sidebar_rows_are_32_28_and_26_pixels_high() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            row_of(SidebarKind::Source, 1, "Source", 0),
+            row_of(SidebarKind::Folder, 2, "Folder", 0),
+            row_of(SidebarKind::Feed, 3, "Feed", 0),
+        ])));
+        show(&window);
+
+        let heights: Vec<f32> = list_items(&window).iter().map(|row| row.size().height).collect();
+
+        assert_eq!(heights, [32.0, 28.0, 26.0]);
+    }
+
+    #[test]
+    fn the_article_rows_are_48_pixels_high() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", true)]);
+        show(&window);
+
+        let heights: Vec<f32> = list_items(&window).iter().map(|row| row.size().height).collect();
+
+        assert_eq!(heights, [48.0, 48.0]);
+    }
+
+    #[test]
+    fn an_unread_row_has_an_8_pixel_dot_before_a_bold_title() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "Unread", false), article_row(2, "Read", true)]);
+        show(&window);
+
+        let dots = by_id(&window, "ArticleList::dot");
+        assert_eq!(dots.len(), 1, "a read row has no dot");
+        assert_eq!((dots[0].size().width, dots[0].size().height), (8.0, 8.0));
+        let titles = by_id(&window, "ArticleList::title");
+        assert!(dots[0].absolute_position().x + 8.0 <= titles[0].absolute_position().x, "before the title");
+        let rows = by_id(&window, "ArticleList::row");
+        assert_eq!(property(&rows[0], "title-weight"), "700");
+        assert_eq!(property(&rows[1], "title-weight"), "400");
+        assert_eq!(
+            titles[0].absolute_position().x,
+            titles[1].absolute_position().x,
+            "a read title lines up with an unread one"
+        );
+        let row_top = rows[0].absolute_position().y;
+        assert!(dots[0].absolute_position().y >= row_top && dots[0].absolute_position().y + 8.0 <= row_top + 48.0);
+        let middle = |e: &ElementHandle| e.absolute_position().y + e.size().height / 2.0;
+        assert!((middle(&dots[0]) - middle(&titles[0])).abs() <= 0.5, "the dot is centered on the title line");
+    }
+
+    #[test]
+    fn a_row_describes_its_state_its_feed_and_its_date_at_every_list_width() {
+        let window = new_window();
+        let no_feed = crate::ArticleItem { feed_name: "".into(), ..article_row(3, "Three", true) };
+        let no_date = crate::ArticleItem { published_at: "".into(), ..article_row(4, "Four", false) };
+        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", true), no_feed, no_date]);
+        show(&window);
+        resize(&window, 1100);
+        let descriptions = |window: &AppWindow| -> Vec<String> {
+            list_items(window).iter().map(|row| row.accessible_description().unwrap_or_default().to_string()).collect()
+        };
+        let expected = ["Unread, Alpha, Jan 02, 2026", "Alpha, Jan 02, 2026", "Jan 02, 2026", "Unread, Alpha"];
+
+        window.set_article_list_width(320.0);
+        assert_eq!(descriptions(&window), expected);
+        window.set_article_list_width(160.0);
+        assert_eq!(descriptions(&window), expected, "the description keeps the feed name in a narrow list");
+    }
+
+    #[test]
+    fn a_read_row_loses_its_dot_and_its_bold() {
+        let window = new_window();
+        let model = Rc::new(VecModel::from(vec![article_row(1, "One", false)]));
+        window.set_article_items(ModelRc::from(model.clone()));
+        show(&window);
+        assert_eq!(by_id(&window, "ArticleList::dot").len(), 1);
+
+        model.set_row_data(0, article_row(1, "One", true));
+
+        assert_eq!(by_id(&window, "ArticleList::dot").len(), 0);
+        assert_eq!(property(&by_id(&window, "ArticleList::row")[0], "title-weight"), "400");
+    }
+
+    #[test]
+    fn the_second_line_shows_the_feed_name_and_the_date_in_a_list_of_240_pixels_or_more() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false)]);
+        show(&window);
+        resize(&window, 1100);
+
+        window.set_article_list_width(240.0);
+        assert_eq!(shown(&window).1, 240.0);
+        assert_eq!(second_line(&by_id(&window, "ArticleList::row")[0]), "Alpha · Jan 02, 2026");
+
+        window.set_article_list_width(320.0);
+        assert_eq!(second_line(&by_id(&window, "ArticleList::row")[0]), "Alpha · Jan 02, 2026");
+    }
+
+    #[test]
+    fn the_second_line_shows_the_date_only_in_a_list_under_240_pixels() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false)]);
+        show(&window);
+        resize(&window, 1100);
+
+        window.set_article_list_width(239.0);
+        assert_eq!(shown(&window).1, 239.0);
+        assert_eq!(second_line(&by_id(&window, "ArticleList::row")[0]), "Jan 02, 2026");
+
+        resize(&window, 600);
+        assert_eq!(shown(&window).1, 160.0);
+        assert_eq!(second_line(&by_id(&window, "ArticleList::row")[0]), "Jan 02, 2026");
+    }
+
+    #[test]
+    fn a_long_feed_name_is_cut_and_the_date_stays_whole() {
+        let window = new_window();
+        let model = Rc::new(VecModel::from(vec![article_row(1, "One", false)]));
+        window.set_article_items(ModelRc::from(model.clone()));
+        show(&window);
+        resize(&window, 1100);
+        window.set_article_list_width(320.0);
+        let full_date = by_id(&window, "ArticleList::meta-tail")[0].size().width;
+
+        let mut long = article_row(1, "One", false);
+        long.feed_name = "https://a-very-long-feed-address.example.com/with/a/long/path/feed.xml".into();
+        model.set_row_data(0, long);
+
+        let row = &by_id(&window, "ArticleList::row")[0];
+        let name = &by_id(&window, "ArticleList::meta-text")[0];
+        let tail = &by_id(&window, "ArticleList::meta-tail")[0];
+        let right = |e: &ElementHandle| e.absolute_position().x + e.size().width;
+
+        assert!(full_date > 0.0);
+        assert_eq!(tail.size().width, full_date, "the date keeps the width it has next to a short name");
+        assert!(right(tail) <= right(row), "the date stays inside the row");
+        assert!(right(name) <= tail.absolute_position().x, "the feed name ends before the date");
+        assert!(name.size().width < 300.0, "the feed name is cut");
+    }
+
+    #[test]
+    fn the_second_line_has_no_dangling_separator() {
+        let window = new_window();
+        let mut no_date = article_row(1, "One", false);
+        no_date.published_at = "".into();
+        let mut no_name = article_row(2, "Two", false);
+        no_name.feed_name = "".into();
+        set_articles(&window, vec![no_date, no_name]);
+        show(&window);
+
+        let rows = by_id(&window, "ArticleList::row");
+
+        assert_eq!(second_line(&rows[0]), "Alpha");
+        assert_eq!(second_line(&rows[1]), "Jan 02, 2026");
+    }
+
+    /// The title and the count of the one feed row, with their positions.
+    fn count_parts(window: &AppWindow) -> (ElementHandle, ElementHandle, ElementHandle) {
+        (
+            by_id(window, "FeedList::title").remove(0),
+            by_id(window, "FeedList::count").remove(0),
+            list_items(window).remove(0),
+        )
+    }
+
+    #[test]
+    fn a_long_title_is_cut_and_the_unread_count_keeps_its_width_and_an_8_pixel_gap() {
+        let short = new_window();
+        short.set_feed_items(ModelRc::new(VecModel::from(vec![row_of(SidebarKind::Feed, 3, "A", 12)])));
+        show(&short);
+        resize(&short, 600);
+        let count_width = count_parts(&short).1.size().width;
+        assert!(count_width > 0.0);
+
+        let window = new_window();
+        let long = "A very long feed title that cannot fit in a narrow sidebar of 140 pixels at all";
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![row_of(SidebarKind::Feed, 3, long, 12)])));
+        show(&window);
+        resize(&window, 600);
+        let (title, count, row) = count_parts(&window);
+
+        assert_eq!(shown(&window).0, 140.0);
+        assert_eq!(count.size().width, count_width, "the count keeps its width");
+        let title_end = title.absolute_position().x + title.size().width;
+        assert_eq!(count.absolute_position().x - title_end, 8.0, "an 8 pixel gap");
+        let row_end = row.absolute_position().x + row.size().width;
+        assert!(count.absolute_position().x + count.size().width <= row_end, "the count stays inside the row");
+        assert_eq!(row_end - (count.absolute_position().x + count.size().width), 8.0, "the row's right padding");
+        assert!(title.size().width > 0.0 && title_end < count.absolute_position().x, "the title is cut to fit");
+    }
+
+    #[test]
+    fn a_row_with_no_unread_has_no_count_and_no_gap() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![row_of(SidebarKind::Feed, 3, "A", 0)])));
+        show(&window);
+
+        let title = by_id(&window, "FeedList::title").remove(0);
+        let row = list_items(&window).remove(0);
+        let counts = by_id(&window, "FeedList::count-box");
+
+        assert_eq!(counts[0].size().width, 0.0);
+        assert_eq!(
+            title.absolute_position().x + title.size().width,
+            row.absolute_position().x + row.size().width - 8.0,
+            "the title runs to the right padding"
+        );
+    }
+
+    #[test]
+    fn the_chevron_is_a_24_pixel_target_with_an_icon() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            row_of(SidebarKind::Source, 1, "Source", 0),
+            row_of(SidebarKind::Folder, 2, "Folder", 0),
+        ])));
+        show(&window);
+
+        let chevrons = by_id(&window, "FeedList::chevron");
+        assert_eq!(chevrons.len(), 2);
+        for (chevron, row_height) in chevrons.iter().zip([32.0, 28.0]) {
+            assert_eq!((chevron.size().width, chevron.size().height), (24.0, row_height));
+        }
+        let icons = by_id(&window, "FeedList::chevron-icon");
+        assert_eq!(icons.len(), 2);
+        assert_eq!((icons[0].size().width, icons[0].size().height), (14.0, 14.0));
+        let (target, icon) = (chevrons[0].absolute_position(), icons[0].absolute_position());
+        assert_eq!((icon.x - target.x, icon.y - target.y), (5.0, 9.0), "centered in the target");
+    }
+
+    #[test]
+    fn a_feed_row_has_no_chevron() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![row_of(SidebarKind::Feed, 3, "Feed", 0)])));
+        show(&window);
+
+        assert_eq!(by_id(&window, "FeedList::chevron").len(), 0);
     }
 }

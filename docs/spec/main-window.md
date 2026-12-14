@@ -62,8 +62,21 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Its minimum and maximum are the bounds of a move, for the current window size.
   Its value is the shown width in pixels.
   The increment and decrement actions move it by 16 pixels.
-- The window has a toolbar over the panes, and no header over any pane.
+- The window has a toolbar over the panes.
   The panes fill the height under the toolbar.
+- The sidebar and the article list each have a header over their rows.
+  The sidebar header shows "Feeds" and the total unread count.
+  The total is the unread articles over all feeds of all sources, with each feed counted once.
+  The list header shows the name of the selection and its unread count, or "No selection".
+  The count is the unread articles in the list shown.
+  It is the same number as the count of the selected row in the sidebar.
+  The article view has no header.
+- Sidebar rows and article rows are compact.
+  An unread count keeps its width, and only the title is cut.
+- With nothing selected, the list shows "Select a feed, folder or source to see its articles."
+  With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."
+  With no feeds, the list shows "No articles yet."
+  When the selected feed, folder or source has no articles, the list shows "No articles yet." too.
 
 ### Menu bar
 
@@ -232,11 +245,17 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - The list shows the articles of the selected feed or folder.
   With a source selected, it shows every article of that source's feeds, as a folder does.
-  A row is 56 pixels high and shows the title and the published date.
+  A row is 48 pixels high.
+- An article row shows an unread dot before a bold title, for an unread article.
+  Its second line shows the feed name and the date.
+  A long feed name is cut, and the date stays whole.
+  When the list is narrower than 240 pixels, the line shows the date only.
 - An unread title is bold.
   A read title is regular, in a dimmed color.
 - A click on a row selects the article and marks it read.
 - A row whose title is cut off shows a tooltip with the full title.
+- The accessible label of a row is its title.
+  Its accessible description is the feed name and the date at every list width, after "Unread" on an unread row.
 
 ### Article view
 
@@ -300,27 +319,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Layout
 
-- **Not built**: The sidebar and the article list each have a header over their rows.
-  The sidebar header shows "Feeds" and the total unread count.
-  The total is the unread articles over all feeds of all sources, with each feed counted once.
-  The list header shows the name of the selection and its unread count, or "No selection".
-  The count is the unread articles in the list shown.
-  It is the same number as the count of the selected row in the sidebar.
-  The article view has no header.
-  This changes the Behavior > Layout line "The window has a toolbar over the panes, and no header over any pane".
-- **Not built**: An article row shows an unread dot before a bold title, for an unread article.
-  Its second line shows the feed name and the date.
-  When the list is narrower than 240 pixels, the line shows the date only.
-  The Behavior > Article list line "A row is 56 pixels high and shows the title and the published date" changes.
-  The line "An unread title is bold" keeps its meaning, and the dot is added.
-- **Not built**: Sidebar rows and article rows are compact.
-  An unread count keeps its width, and only the title is cut.
-  The Behavior > Sidebar line "Each row shows a title and, when it is above zero, an unread count" keeps its meaning.
-- **Not built**: With nothing selected, the list shows "Select a feed, folder or source to see its articles."
-  With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."
-  With no feeds, the list shows "No articles yet."
-  When the selected feed, folder or source has no articles, the list shows "No articles yet." too.
-  These texts add rules, and change no Behavior line.
 - **Not built**: The article body column has a maximum width, and is centered.
   The smallest text size, the article title size and the chevron click target are larger than today.
   The design page gives each value.

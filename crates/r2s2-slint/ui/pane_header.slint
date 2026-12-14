@@ -1,0 +1,41 @@
+import { Palette } from "std-widgets.slint";
+
+// The 32 pixel header over the sidebar and over the article list.
+export component PaneHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+
+    height: 32px;
+    background: Palette.alternate-background;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+
+        title-text := Text {
+            text: root.title;
+            font-size: 13px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+            color: Palette.foreground;
+        }
+
+        detail-text := Text {
+            text: root.detail;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            min-width: self.preferred-width;
+            vertical-alignment: center;
+            overflow: elide;
+            color: Palette.foreground.with-alpha(70%);
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Palette.border;
+    }
+}

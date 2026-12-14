@@ -1,11 +1,17 @@
 import { ArticleItem } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
-import { Sel } from "common.slint";
+import { Sel, Placeholder } from "common.slint";
+import { PaneHeader } from "pane_header.slint";
 
 export component ArticleList {
     in property <[ArticleItem]> items;
     in property <int> selected-article-id: -1;
     in property <bool> has-focus: false;
+    // The name of the selection, and the text after it.
+    in property <string> header-title;
+    in property <string> header-detail;
+    // Shown over the rows while the list has none.
+    in property <string> placeholder;
 
     callback article-selected(int);
 
@@ -15,76 +21,132 @@ export component ArticleList {
 
     @testable out property <color> focus-mark: root.has-focus ? Sel.focus : transparent;
 
-    // Focus indicator
-    Rectangle {
-        border-width: 2px;
-        border-color: root.focus-mark;
+    VerticalLayout {
+        PaneHeader {
+            title: root.header-title;
+            detail: root.header-detail;
+        }
 
-    list := ListView {
-        accessible-item-count: root.items.length;
+        // Focus indicator
+        Rectangle {
+            border-width: 2px;
+            border-color: root.focus-mark;
 
-        for item[index] in root.items : Rectangle {
-            property <bool> is-selected: item.id == root.selected-article-id;
-
-            height: 56px;
-            background: is-selected ? Palette.accent-background : transparent;
-
-            accessible-role: list-item;
-            accessible-label: item.title;
-            accessible-description: item.is-read ? item.published-at
-                : item.published-at == "" ? "Unread" : "Unread, \{item.published-at}";
-            accessible-item-index: index;
-            accessible-item-selectable: true;
-            accessible-item-selected: is-selected;
-            accessible-action-default => {
-                root.article-selected(item.id);
+            if root.placeholder != "" : placeholder-text := Placeholder {
+                text: root.placeholder;
+                x: 16px;
+                width: parent.width - 32px;
             }
 
-            TouchArea {
-                clicked => { root.article-selected(item.id); }
+            list := ListView {
+                accessible-item-count: root.items.length;
 
-                VerticalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    spacing: 3px;
+                for item[index] in root.items : row := Rectangle {
+                    property <bool> is-selected: item.id == root.selected-article-id;
+                    // The feed name drops below a list width of 240 pixels.
+                    property <bool> show-feed-name: root.width >= 240px && item.feed-name != "";
+                    property <color> meta-color: is-selected
+                        ? Palette.accent-foreground.with-alpha(67%) : Palette.foreground.with-alpha(40%);
+                    @testable out property <string> name-text: show-feed-name ? item.feed-name : "";
+                    @testable out property <string> tail-text: show-feed-name
+                        ? (item.published-at != "" ? " · \{item.published-at}" : "")
+                        : item.published-at;
+                    @testable out property <int> title-weight: item.is-read ? 400 : 700;
+                    // The second line for a screen reader, at every list width.
+                    property <string> spoken-meta: item.feed-name == "" ? item.published-at
+                        : item.published-at == "" ? item.feed-name : "\{item.feed-name}, \{item.published-at}";
 
-                    title := Text {
-                        accessible-role: none;
-                        text: item.title;
-                        font-size: 13px;
-                        font-weight: item.is-read ? 400 : 700;
-                        overflow: elide;
-                        color: is-selected
-                            ? Palette.accent-foreground
-                            : (item.is-read ? Palette.foreground.with-alpha(50%)
-                                            : Palette.foreground);
+                    height: 48px;
+                    background: is-selected ? Palette.accent-background : transparent;
+
+                    accessible-role: list-item;
+                    accessible-label: item.title;
+                    accessible-description: item.is-read ? spoken-meta
+                        : spoken-meta == "" ? "Unread" : "Unread, \{spoken-meta}";
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: is-selected;
+                    accessible-action-default => {
+                        root.article-selected(item.id);
                     }
 
-                    Text {
-                        accessible-role: none;
-                        text: item.published-at;
-                        font-size: 11px;
-                        color: is-selected
-                            ? Palette.accent-foreground.with-alpha(67%) : Palette.foreground.with-alpha(40%);
+                    TouchArea {
+                        clicked => { root.article-selected(item.id); }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+
+                            // The dot space stays on a read row, so the titles line up.
+                            Rectangle {
+                                width: 8px;
+                                if !item.is-read : dot := Rectangle {
+                                    y: title.y + (title.height - self.height) / 2;
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: is-selected ? Palette.accent-foreground : Palette.accent-background;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+
+                                title := Text {
+                                    accessible-role: none;
+                                    text: item.title;
+                                    font-size: 13px;
+                                    font-weight: row.title-weight;
+                                    overflow: elide;
+                                    color: is-selected
+                                        ? Palette.accent-foreground
+                                        : (item.is-read ? Palette.foreground.with-alpha(50%)
+                                                        : Palette.foreground);
+                                }
+
+                                // Only the feed name is cut, so the date stays whole.
+                                HorizontalLayout {
+                                    meta-text := Text {
+                                        accessible-role: none;
+                                        text: row.name-text;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                        color: row.meta-color;
+                                    }
+
+                                    meta-tail := Text {
+                                        accessible-role: none;
+                                        text: row.tail-text;
+                                        font-size: 11px;
+                                        horizontal-stretch: 0;
+                                        min-width: self.preferred-width;
+                                        color: row.meta-color;
+                                    }
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom border
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Palette.border;
+                    }
+
+                    // The last child, so that it sees the pointer before the touch areas.
+                    // It shows the full title when the row is too narrow for it.
+                    if title.preferred-width > title.width : Tooltip {
+                        text: @markdown("\{item.title}");
                     }
                 }
             }
-
-            // Bottom border
-            Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                background: Palette.border;
-            }
-
-            // The last child, so that it sees the pointer before the touch areas.
-            // It shows the full title when the row is too narrow for it.
-            if title.preferred-width > title.width : Tooltip {
-                text: @markdown("\{item.title}");
-            }
         }
-    }
     }
 }

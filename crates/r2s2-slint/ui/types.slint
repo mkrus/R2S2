@@ -19,6 +19,8 @@ export struct FeedListItem {
 export struct ArticleItem {
     id: int,
     feed-id: int,
+    // The feed title, or its URL while it has no title.
+    feed-name: string,
     title: string,
     published-at: string,
     is-read: bool,

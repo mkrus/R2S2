@@ -16,7 +16,7 @@ use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 use crate::actions::ActionInputs;
 use crate::layout::{self, PaneLayout};
 use crate::rich_text;
-use crate::ui_state;
+use crate::ui_state::{self, PaneTexts};
 use crate::{
     AddFeedDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, FeedListItem, PaneWidths, RenameFolderDialog,
     SidebarKind,
@@ -267,8 +267,26 @@ impl AppState {
         self.current_articles = articles
             .inspect_err(|e| log::warn!("reload_articles: {e}"))
             .unwrap_or_default();
-        let items: Vec<ArticleItem> = self.current_articles.iter().map(article_to_item).collect();
+        let names = feed_names(&self.source_states);
+        let items: Vec<ArticleItem> = self
+            .current_articles
+            .iter()
+            .map(|a| article_to_item(a, names.get(&a.feed_id).map_or("", String::as_str)))
+            .collect();
         self.article_model.set_vec(items);
+    }
+
+    /// The texts of the headers and the placeholders.
+    pub(crate) fn pane_texts(&self) -> PaneTexts {
+        let has_feeds = self.source_states.iter().flat_map(|ss| &ss.folder_states).any(|fs| !fs.feeds.is_empty());
+        let (name, unread) = list_header(&self.selected, &self.source_states, &self.current_articles);
+        PaneTexts {
+            sidebar_detail: unread_text(sidebar_total_unread(&self.source_states, &self.feed_unread)),
+            list_title: name,
+            list_detail: unread.map(unread_text).unwrap_or_default(),
+            sidebar_placeholder: sidebar_placeholder(has_feeds).to_string(),
+            list_placeholder: list_placeholder(has_feeds, &self.selected, self.current_articles.len()).to_string(),
+        }
     }
 
     /// The sidebar row of a feed or folder, if the sidebar shows it.
@@ -395,6 +413,23 @@ impl AppState {
                 }
             }
             UiUpdate::FeedMetaUpdated { feed_id, title, .. } => {
+                for feed in self
+                    .source_states
+                    .iter_mut()
+                    .flat_map(|ss| &mut ss.folder_states)
+                    .flat_map(|fs| &mut fs.feeds)
+                    .filter(|f| f.id == feed_id)
+                {
+                    feed.title = Some(title.clone());
+                }
+                for i in 0..self.article_model.row_count() {
+                    if let Some(mut item) = self.article_model.row_data(i)
+                        && item.feed_id == feed_id as i32
+                    {
+                        item.feed_name = title.as_str().into();
+                        self.article_model.set_row_data(i, item);
+                    }
+                }
                 for i in 0..self.feed_model.row_count() {
                     if let Some(mut item) = self.feed_model.row_data(i)
                         && item.kind == SidebarKind::Feed
@@ -837,12 +872,18 @@ fn open_rename_dialog(
 
     dialog.on_accepted({
         let state = state.clone();
+        let window_weak = window.as_weak();
         move |new_name| {
             let new_name = new_name.to_string();
             if new_name.is_empty() { return; }
             let mut s = state.borrow_mut();
             match s.store.rename_folder(folder_id as i64, &new_name) {
-                Ok(()) => s.reload_sidebar(),
+                Ok(()) => {
+                    s.reload_sidebar();
+                    if let Some(win) = window_weak.upgrade() {
+                        ui_state::refresh(&win, &s);
+                    }
+                }
                 Err(e) => log::warn!("rename_folder: {e}"),
             }
         }
@@ -1164,7 +1205,7 @@ fn build_feed_items(
                         kind: SidebarKind::Feed,
                         id: feed.id as i32,
                         source_id: feed.source_id as i32,
-                        title: feed.title.clone().unwrap_or_else(|| feed.url.clone()).into(),
+                        title: feed_name(feed).into(),
                         unread_count: feed_unread(feed),
                         is_expanded: false,
                         indent: feed_indent,
@@ -1176,10 +1217,83 @@ fn build_feed_items(
     items
 }
 
-pub fn article_to_item(article: &Article) -> ArticleItem {
+/// The unread articles over all listed feeds, with each feed counted once.
+/// A count for a feed that no source lists is not counted.
+pub(crate) fn sidebar_total_unread(source_states: &[SourceState], feed_unread: &HashMap<i64, i32>) -> i32 {
+    let listed: std::collections::HashSet<i64> =
+        source_states.iter().flat_map(|ss| &ss.folder_states).flat_map(|fs| &fs.feeds).map(|f| f.id).collect();
+    listed.iter().filter_map(|id| feed_unread.get(id)).sum()
+}
+
+/// The name of the list header, and its unread count.
+/// The name is the source name, the folder name, the feed title or its URL, or "No selection".
+/// The count is the unread articles of the list shown, or none when the name is "No selection".
+pub(crate) fn list_header(
+    selection: &Selection,
+    source_states: &[SourceState],
+    current_articles: &[Article],
+) -> (String, Option<i32>) {
+    let feeds = || source_states.iter().flat_map(|ss| &ss.folder_states).flat_map(|fs| &fs.feeds);
+    let name = match *selection {
+        Selection::None => None,
+        Selection::Source(id) => source_states.iter().find(|ss| ss.source.id == id).map(|ss| ss.source.name.clone()),
+        Selection::Folder { source_id, folder_id } => source_states
+            .iter()
+            .flat_map(|ss| &ss.folder_states)
+            .find(|fs| fs.folder.id == folder_id && fs.folder.source_id == source_id)
+            .map(|fs| fs.folder.name.clone()),
+        Selection::Feed(id) => feeds().find(|f| f.id == id).map(feed_name),
+    };
+    match name {
+        Some(name) => (name, Some(current_articles.iter().filter(|a| !a.is_read).count() as i32)),
+        None => ("No selection".to_string(), None),
+    }
+}
+
+/// The text that the article list shows while it has no rows.
+/// It is empty while the list has articles.
+/// With no feeds, "No articles yet." wins over the text for nothing selected.
+pub(crate) fn list_placeholder(has_feeds: bool, selection: &Selection, article_count: usize) -> &'static str {
+    if article_count > 0 {
+        ""
+    } else if !has_feeds {
+        "No articles yet."
+    } else if *selection == Selection::None {
+        "Select a feed, folder or source to see its articles."
+    } else {
+        "No articles yet."
+    }
+}
+
+/// The text that the sidebar shows while there are no feeds.
+pub(crate) fn sidebar_placeholder(has_feeds: bool) -> &'static str {
+    if has_feeds { "" } else { "No feeds yet. Use Add Feed or Import OPML." }
+}
+
+fn unread_text(count: i32) -> String {
+    format!("{count} unread")
+}
+
+/// The title of a feed, or its URL while it has no title.
+fn feed_name(feed: &Feed) -> String {
+    feed.title.clone().unwrap_or_else(|| feed.url.clone())
+}
+
+/// The name of each feed, by feed id.
+fn feed_names(source_states: &[SourceState]) -> HashMap<i64, String> {
+    source_states
+        .iter()
+        .flat_map(|ss| &ss.folder_states)
+        .flat_map(|fs| &fs.feeds)
+        .map(|feed| (feed.id, feed_name(feed)))
+        .collect()
+}
+
+pub fn article_to_item(article: &Article, feed_name: &str) -> ArticleItem {
     ArticleItem {
         id: article.id as i32,
         feed_id: article.feed_id as i32,
+        feed_name: feed_name.into(),
         title: article.title.clone().unwrap_or_default().into(),
         published_at: article
             .published_at
@@ -3992,5 +4106,338 @@ mod tests {
 
         assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the feed “https://b.example/feed”?"));
         assert_eq!(fixture.state.borrow().selected, Selection::Feed(feedly_feed));
+    }
+
+    // ── Headers, feed names and placeholders ───────────────────────────────────
+
+    fn set_title(s: &mut AppState, feed_id: i64, title: &str) {
+        s.store
+            .update_feed_meta(feed_id, r2s2_core::store::FeedMetaUpdate { title: Some(title.into()), ..Default::default() })
+            .unwrap();
+        s.reload_sidebar();
+    }
+
+    #[test]
+    fn the_sidebar_total_counts_each_feed_once_over_all_sources() {
+        let mut s = test_state();
+        let (_, _) = two_unfiled_sources(&mut s);
+        let folder = s.store.insert_folder("News").unwrap();
+        let foldered = s.store.insert_feed("https://c.example/feed", Some(folder)).unwrap();
+        s.store
+            .upsert_articles(&[article(foldered, "c1"), article(foldered, "c2"), article(foldered, "c3")])
+            .unwrap();
+        s.reload_sidebar();
+
+        // The folder row and the feed row both show 3, and the other feeds have 2 and 1.
+        assert_eq!(shown_unread(&s, SidebarKind::Folder, folder), 3);
+        assert_eq!(shown_unread(&s, SidebarKind::Feed, foldered), 3);
+        assert_eq!(sidebar_total_unread(&s.source_states, &s.feed_unread), 6);
+        assert_eq!(s.pane_texts().sidebar_detail, "6 unread");
+    }
+
+    #[test]
+    fn a_late_unread_count_of_a_removed_feed_does_not_change_the_sidebar_total() {
+        let mut s = test_state();
+        let (local_feed, _) = two_unfiled_sources(&mut s);
+        s.remove_feed(local_feed, None).unwrap();
+        let before = s.pane_texts().sidebar_detail;
+
+        s.apply_update(UiUpdate::UnreadCountChanged { feed_id: local_feed, unread: 5 });
+
+        assert_eq!(s.pane_texts().sidebar_detail, before);
+    }
+
+    #[test]
+    fn the_sidebar_total_is_zero_with_no_feeds() {
+        let s = test_state();
+        assert_eq!(sidebar_total_unread(&s.source_states, &s.feed_unread), 0);
+        assert_eq!(s.pane_texts().sidebar_detail, "0 unread");
+    }
+
+    #[test]
+    fn the_list_header_names_a_source_and_counts_its_unread_articles() {
+        let mut s = test_state();
+        let (_, feedly_feed) = two_unfiled_sources(&mut s);
+        s.store.mark_read(s.store.get_articles_for_feed(feedly_feed).unwrap()[0].id).unwrap();
+        let feedly = source_ids(&s)[1];
+        s.load_source(1);
+
+        assert_eq!(list_header(&s.selected, &s.source_states, &s.current_articles), ("Local".to_string(), Some(2)));
+        s.load_source(feedly);
+        assert_eq!(list_header(&s.selected, &s.source_states, &s.current_articles), ("Feedly".to_string(), Some(0)));
+    }
+
+    #[test]
+    fn the_list_header_names_a_folder_and_counts_its_unread_articles() {
+        let mut s = test_state();
+        let (folder, a, _) = folder_with_two_feeds(&mut s);
+        s.load_folder(1, folder);
+        assert_eq!(list_header(&s.selected, &s.source_states, &s.current_articles), ("News".to_string(), Some(2)));
+
+        s.mark_read_and_update(s.current_articles.iter().find(|x| x.feed_id == a).unwrap().id);
+
+        assert_eq!(list_header(&s.selected, &s.source_states, &s.current_articles), ("News".to_string(), Some(1)));
+    }
+
+    #[test]
+    fn the_list_header_names_the_unfiled_folder_of_its_source() {
+        let mut s = test_state();
+        let (_, feedly_feed) = two_unfiled_sources(&mut s);
+        let feedly = source_ids(&s)[1];
+        s.load_folder(feedly, UNFILED_FOLDER_ID);
+
+        let (name, unread) = list_header(&s.selected, &s.source_states, &s.current_articles);
+
+        assert_eq!((name.as_str(), unread), ("Unfiled", Some(1)));
+        assert_eq!(s.current_articles[0].feed_id, feedly_feed);
+    }
+
+    #[test]
+    fn the_list_header_names_a_feed_by_its_title_or_its_url() {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.store.upsert_articles(&[article(feed, "a1")]).unwrap();
+        s.reload_sidebar();
+        s.load_feed(feed);
+        assert_eq!(
+            list_header(&s.selected, &s.source_states, &s.current_articles),
+            ("https://a.example/feed".to_string(), Some(1))
+        );
+
+        set_title(&mut s, feed, "Alpha");
+
+        assert_eq!(list_header(&s.selected, &s.source_states, &s.current_articles), ("Alpha".to_string(), Some(1)));
+    }
+
+    #[test]
+    fn a_selection_that_names_nothing_has_no_unread_detail() {
+        let mut s = test_state();
+        two_unfiled_sources(&mut s);
+        s.selected = Selection::Source(9999);
+
+        let texts = s.pane_texts();
+
+        assert_eq!((texts.list_title.as_str(), texts.list_detail.as_str()), ("No selection", ""));
+    }
+
+    #[test]
+    fn the_list_header_with_nothing_selected_says_no_selection() {
+        let mut s = test_state();
+        two_unfiled_sources(&mut s);
+        assert_eq!(list_header(&s.selected, &s.source_states, &s.current_articles), ("No selection".to_string(), None));
+        let texts = s.pane_texts();
+        assert_eq!((texts.list_title.as_str(), texts.list_detail.as_str()), ("No selection", ""));
+    }
+
+    #[test]
+    fn the_list_header_count_is_the_count_of_the_selected_sidebar_row() {
+        let mut s = test_state();
+        let (folder, a, b) = folder_with_two_feeds(&mut s);
+        s.load_folder(1, folder);
+        assert_eq!(s.pane_texts().list_detail, format!("{} unread", shown_unread(&s, SidebarKind::Folder, folder)));
+        s.load_feed(a);
+        assert_eq!(s.pane_texts().list_detail, format!("{} unread", shown_unread(&s, SidebarKind::Feed, a)));
+        s.load_feed(b);
+        assert_eq!(s.pane_texts().list_detail, "1 unread");
+    }
+
+    #[test]
+    fn an_article_row_shows_the_name_of_its_feed() {
+        let mut s = test_state();
+        let folder = s.store.insert_folder("News").unwrap();
+        let a = s.store.insert_feed("https://a.example/feed", Some(folder)).unwrap();
+        let b = s.store.insert_feed("https://b.example/feed", Some(folder)).unwrap();
+        s.store.upsert_articles(&[article(a, "a1"), article(b, "b1")]).unwrap();
+        s.reload_sidebar();
+        set_title(&mut s, a, "Alpha");
+
+        s.load_folder(1, folder);
+
+        let names: Vec<(i32, String)> =
+            s.article_model.iter().map(|item| (item.feed_id, item.feed_name.to_string())).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&(a as i32, "Alpha".to_string())));
+        assert!(names.contains(&(b as i32, "https://b.example/feed".to_string())));
+    }
+
+    #[test]
+    fn a_feed_title_update_changes_the_names_in_the_shown_list() {
+        let mut s = test_state();
+        let a = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let b = s.store.insert_feed("https://b.example/feed", None).unwrap();
+        s.store.upsert_articles(&[article(a, "a1"), article(b, "b1")]).unwrap();
+        s.reload_sidebar();
+        s.load_folder(1, UNFILED_FOLDER_ID);
+
+        s.apply_update(UiUpdate::FeedMetaUpdated { feed_id: a, title: "Alpha".into(), site_url: None });
+
+        let name_of = |s: &AppState, feed: i64| {
+            s.article_model.iter().find(|item| item.feed_id == feed as i32).unwrap().feed_name.to_string()
+        };
+        assert_eq!(name_of(&s, a), "Alpha");
+        assert_eq!(name_of(&s, b), "https://b.example/feed");
+        // A list that loads later takes the new name too.
+        s.load_folder(1, UNFILED_FOLDER_ID);
+        assert_eq!(name_of(&s, a), "Alpha");
+    }
+
+    #[test]
+    fn a_feed_title_update_changes_the_list_header_of_that_feed() {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+        s.load_feed(feed);
+
+        s.apply_update(UiUpdate::FeedMetaUpdated { feed_id: feed, title: "Alpha".into(), site_url: None });
+
+        assert_eq!(s.pane_texts().list_title, "Alpha");
+    }
+
+    #[test]
+    fn the_list_placeholder_follows_the_state_with_the_first_run_priority() {
+        const NONE_TEXT: &str = "Select a feed, folder or source to see its articles.";
+        const EMPTY: &str = "No articles yet.";
+        let feed = Selection::Feed(1);
+        let folder = Selection::Folder { source_id: 1, folder_id: 2 };
+        let source = Selection::Source(1);
+        // With no feeds and nothing selected, the first-run text wins.
+        assert_eq!(list_placeholder(false, &Selection::None, 0), EMPTY);
+        assert_eq!(list_placeholder(true, &Selection::None, 0), NONE_TEXT);
+        assert_eq!(list_placeholder(true, &feed, 0), EMPTY);
+        assert_eq!(list_placeholder(true, &folder, 0), EMPTY);
+        assert_eq!(list_placeholder(true, &source, 0), EMPTY);
+        assert_eq!(list_placeholder(true, &feed, 3), "");
+        assert_eq!(list_placeholder(true, &folder, 1), "");
+        assert_eq!(list_placeholder(true, &source, 1), "");
+    }
+
+    #[test]
+    fn the_sidebar_placeholder_shows_only_with_no_feeds() {
+        assert_eq!(sidebar_placeholder(false), "No feeds yet. Use Add Feed or Import OPML.");
+        assert_eq!(sidebar_placeholder(true), "");
+    }
+
+    #[test]
+    fn the_pane_texts_follow_the_state_of_the_store_and_the_selection() {
+        let mut s = test_state();
+        let first_run = s.pane_texts();
+        assert_eq!(first_run.list_placeholder, "No articles yet.");
+        assert_eq!(first_run.sidebar_placeholder, "No feeds yet. Use Add Feed or Import OPML.");
+
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+        let idle = s.pane_texts();
+        assert_eq!(idle.list_placeholder, "Select a feed, folder or source to see its articles.");
+        assert_eq!(idle.sidebar_placeholder, "");
+
+        s.load_feed(feed);
+        assert_eq!(s.pane_texts().list_placeholder, "No articles yet.");
+
+        articles_added(&mut s, feed, "a1");
+        assert_eq!(s.pane_texts().list_placeholder, "");
+    }
+
+    #[test]
+    fn renaming_the_selected_folder_changes_the_list_header() {
+        let mut s = test_state();
+        let (folder, _, _) = folder_with_two_feeds(&mut s);
+        s.select_folder(1, folder);
+        let fixture = menu_fixture(s);
+        assert_eq!(fixture.window.get_list_header_title(), "News");
+
+        fixture.window.invoke_rename_selected_folder();
+        fixture.rename.borrow().as_ref().unwrap().invoke_accepted("Tech".into());
+
+        assert_eq!(fixture.window.get_list_header_title(), "Tech");
+    }
+
+    #[test]
+    fn the_window_gets_the_pane_texts_when_the_state_changes() {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+        let fixture = menu_fixture(s);
+        let window = &fixture.window;
+        assert_eq!(window.get_list_header_title(), "No selection");
+        assert_eq!(window.get_sidebar_header_detail(), "0 unread");
+
+        {
+            let mut s = fixture.state.borrow_mut();
+            s.select_feed(feed);
+            let update = UiUpdate::UnreadCountChanged { feed_id: feed, unread: 4 };
+            apply_update_to_window(&mut s, update, window);
+        }
+
+        assert_eq!(window.get_sidebar_header_detail(), "4 unread");
+        assert_eq!(window.get_list_header_title(), "https://a.example/feed");
+    }
+
+    /// The placeholder texts that the window shows: the sidebar one, then the list one.
+    fn placeholders(window: &AppWindow) -> (Option<String>, Option<String>) {
+        let text = |id: &str| {
+            i_slint_backend_testing::ElementQuery::from_root(window)
+                .match_id(id)
+                .find_first()
+                .map(|e| e.accessible_label().unwrap().to_string())
+        };
+        (text("FeedList::placeholder-text"), text("ArticleList::placeholder-text"))
+    }
+
+    /// Shows the models of the state in the window.
+    fn bind_models(fixture: &MenuFixture) {
+        let s = fixture.state.borrow();
+        fixture.window.set_feed_items(ModelRc::from(s.feed_model.clone()));
+        fixture.window.set_article_items(ModelRc::from(s.article_model.clone()));
+        ui_state::refresh(&fixture.window, &s);
+    }
+
+    #[test]
+    fn the_window_shows_the_placeholder_texts_of_each_state() {
+        const NO_FEEDS: &str = "No feeds yet. Use Add Feed or Import OPML.";
+        const NONE_TEXT: &str = "Select a feed, folder or source to see its articles.";
+        const EMPTY: &str = "No articles yet.";
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let folder = s.store.insert_folder("News").unwrap();
+        s.store.insert_feed("https://b.example/feed", Some(folder)).unwrap();
+        s.reload_sidebar();
+        let fixture = menu_fixture(s);
+        bind_models(&fixture);
+        let window = &fixture.window;
+        let shown = |a: Option<&str>, b: Option<&str>| (a.map(String::from), b.map(String::from));
+        let refresh = || ui_state::refresh(window, &fixture.state.borrow());
+
+        assert_eq!(placeholders(window), shown(None, Some(NONE_TEXT)), "feeds, nothing selected");
+
+        fixture.state.borrow_mut().select_feed(feed);
+        refresh();
+        assert_eq!(placeholders(window), shown(None, Some(EMPTY)), "an empty feed");
+
+        fixture.state.borrow_mut().select_folder(1, folder);
+        refresh();
+        assert_eq!(placeholders(window), shown(None, Some(EMPTY)), "an empty folder");
+
+        fixture.state.borrow_mut().select_source(1);
+        refresh();
+        assert_eq!(placeholders(window), shown(None, Some(EMPTY)), "an empty source");
+
+        {
+            let mut s = fixture.state.borrow_mut();
+            s.store.upsert_articles(&[article(feed, "a1")]).unwrap();
+            s.select_feed(feed);
+        }
+        refresh();
+        assert_eq!(placeholders(window), shown(None, None), "a feed with articles");
+
+        {
+            let mut s = fixture.state.borrow_mut();
+            s.store.delete_feed(feed).unwrap();
+            let other = s.store.get_feeds().unwrap()[0].id;
+            s.store.delete_feed(other).unwrap();
+            s.reload_sidebar();
+            s.clear_selection();
+        }
+        refresh();
+        assert_eq!(placeholders(window), shown(Some(NO_FEEDS), Some(EMPTY)), "no feeds: the first-run text wins");
     }
 }

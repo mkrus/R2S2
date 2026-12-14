@@ -50,6 +50,17 @@ impl UiState {
     }
 }
 
+/// The texts of the pane headers and of the placeholders.
+/// A placeholder is empty while its pane has rows.
+#[derive(Debug, Default, PartialEq)]
+pub struct PaneTexts {
+    pub sidebar_detail: String,
+    pub list_title: String,
+    pub list_detail: String,
+    pub sidebar_placeholder: String,
+    pub list_placeholder: String,
+}
+
 pub fn ui_state(state: &AppState) -> UiState {
     UiState::new(state.sync_running, actions::actions(&state.action_inputs()))
 }
@@ -84,10 +95,21 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     });
 }
 
+/// Copy the pane texts to the window properties.
+pub fn apply_pane_texts(window: &AppWindow, texts: &PaneTexts) {
+    window.set_sidebar_header_detail(texts.sidebar_detail.as_str().into());
+    window.set_list_header_title(texts.list_title.as_str().into());
+    window.set_list_header_detail(texts.list_detail.as_str().into());
+    window.set_sidebar_placeholder(texts.sidebar_placeholder.as_str().into());
+    window.set_list_placeholder(texts.list_placeholder.as_str().into());
+}
+
 /// Copy the app state to the window.
-/// Call it after every change that can alter what an action depends on.
+/// Call it after every change that can alter what an action depends on,
+/// or what a header or a placeholder shows.
 pub fn refresh(window: &AppWindow, state: &AppState) {
     apply(window, &ui_state(state));
+    apply_pane_texts(window, &state.pane_texts());
 }
 
 #[cfg(test)]

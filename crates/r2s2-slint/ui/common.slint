@@ -4,3 +4,12 @@ export global Sel {
     // The mark of a focused pane or splitter: the accent mixed half and half with the text color.
     out property <color> focus: Palette.accent-background.mix(Palette.foreground, 0.5);
 }
+
+// The centered text over a list that has no rows.
+export component Placeholder inherits Text {
+    wrap: word-wrap;
+    font-size: 13px;
+    color: Palette.foreground.with-alpha(70%);
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}

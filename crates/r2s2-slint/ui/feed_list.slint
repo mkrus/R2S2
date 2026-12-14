@@ -1,6 +1,7 @@
 import { FeedListItem, SidebarKind } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
-import { Sel } from "common.slint";
+import { Sel, Placeholder } from "common.slint";
+import { PaneHeader } from "pane_header.slint";
 
 export component FeedList {
     in property <[FeedListItem]> items;
@@ -9,6 +10,10 @@ export component FeedList {
     in property <int> selected-folder-source-id: -1;
     in property <int> selected-source-id: -1;
     in property <bool> has-focus: false;
+    // The text after the title of the header.
+    in property <string> header-detail;
+    // Shown over the rows while there are no feeds.
+    in property <string> placeholder;
 
     callback feed-selected(int);
     callback folder-selected(int, int);
@@ -30,126 +35,146 @@ export component FeedList {
 
     @testable out property <color> focus-mark: root.has-focus ? Sel.focus : transparent;
 
-    // Focus indicator
-    Rectangle {
-        border-width: 2px;
-        border-color: root.focus-mark;
+    VerticalLayout {
+        PaneHeader {
+            title: "Feeds";
+            detail: root.header-detail;
+        }
 
-    list := ListView {
-        accessible-item-count: root.items.length;
+        // Focus indicator
+        Rectangle {
+            border-width: 2px;
+            border-color: root.focus-mark;
 
-        for item[index] in root.items : Rectangle {
-            property <bool> is-selected: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id &&
-                                          item.source-id == root.selected-folder-source-id) ||
-                                         (item.kind == SidebarKind.feed && item.id == root.selected-feed-id) ||
-                                         (item.kind == SidebarKind.source && item.id == root.selected-source-id);
-
-            height: item.kind == SidebarKind.source ? 38px : item.kind == SidebarKind.folder ? 34px : 28px;
-            background: is-selected ? Palette.accent-background : transparent;
-
-            accessible-role: list-item;
-            accessible-label: item.title;
-            accessible-description: item.unread-count > 0 ? "\{item.unread-count} unread" : "";
-            accessible-item-index: index;
-            accessible-item-selectable: true;
-            accessible-item-selected: is-selected;
-            accessible-expandable: item.kind != SidebarKind.feed;
-            accessible-expanded: item.kind != SidebarKind.feed && item.is-expanded;
-            accessible-action-default => {
-                main-area.clicked();
-            }
-            accessible-action-expand => {
-                if (item.kind != SidebarKind.feed && !item.is-expanded) { root.toggle(item); }
+            if root.placeholder != "" : placeholder-text := Placeholder {
+                text: root.placeholder;
+                x: 16px;
+                width: parent.width - 32px;
             }
 
-            // The local source (id 1) can't be removed, so its row has no menu.
-            ContextMenuArea {
-                enabled: !(item.kind == SidebarKind.source && item.id == 1);
-                Menu {
-                    if item.kind == SidebarKind.source : MenuItem {
-                        title: "Remove Source";
-                        activated => {
-                            root.remove-source(item.id);
-                        }
-                    }
-                    if item.kind == SidebarKind.folder : MenuItem {
-                        title: "Rename Folder…";
-                        // Id -1 is the Unfiled folder.
-                        enabled: item.id != -1;
-                        activated => {
-                            root.rename-folder(item.id, item.title);
-                        }
-                    }
-                    if item.kind == SidebarKind.feed : MenuItem {
-                        title: "Remove Feed";
-                        activated => {
-                            root.remove-feed(item.id);
-                        }
-                    }
-                }
+            list := ListView {
+                accessible-item-count: root.items.length;
 
-                HorizontalLayout {
-                    spacing: 0px;
+                for item[index] in root.items : Rectangle {
+                    property <bool> is-selected: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id &&
+                                                  item.source-id == root.selected-folder-source-id) ||
+                                                 (item.kind == SidebarKind.feed && item.id == root.selected-feed-id) ||
+                                                 (item.kind == SidebarKind.source && item.id == root.selected-source-id);
 
-                    // Chevron — rendered for source and folder rows.
-                    if item.kind == SidebarKind.source || item.kind == SidebarKind.folder : chevron := TouchArea {
-                        width: 22px;
-                        clicked => {
-                            root.toggle(item);
-                        }
-                        Text {
-                            accessible-role: none;
-                            text: item.is-expanded ? "▼" : "▶";
-                            color: is-selected ? Palette.accent-foreground : Palette.foreground.with-alpha(50%);
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            font-size: 10px;
-                        }
+                    height: item.kind == SidebarKind.source ? 32px : item.kind == SidebarKind.folder ? 28px : 26px;
+                    background: is-selected ? Palette.accent-background : transparent;
+
+                    accessible-role: list-item;
+                    accessible-label: item.title;
+                    accessible-description: item.unread-count > 0 ? "\{item.unread-count} unread" : "";
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: is-selected;
+                    accessible-expandable: item.kind != SidebarKind.feed;
+                    accessible-expanded: item.kind != SidebarKind.feed && item.is-expanded;
+                    accessible-action-default => {
+                        main-area.clicked();
+                    }
+                    accessible-action-expand => {
+                        if (item.kind != SidebarKind.feed && !item.is-expanded) { root.toggle(item); }
                     }
 
-                    // Main content area — selects a feed, folder or source; also toggles a source.
-                    main-area := TouchArea {
-                        horizontal-stretch: 1;
-                        clicked => {
-                            if (item.kind == SidebarKind.source) {
-                                root.source-selected(item.id);
-                                root.source-toggled(item.id);
+                    // The local source (id 1) can't be removed, so its row has no menu.
+                    ContextMenuArea {
+                        enabled: !(item.kind == SidebarKind.source && item.id == 1);
+                        Menu {
+                            if item.kind == SidebarKind.source : MenuItem {
+                                title: "Remove Source";
+                                activated => {
+                                    root.remove-source(item.id);
+                                }
                             }
-                            else if (item.kind == SidebarKind.folder) { root.folder-selected(item.source-id, item.id); }
-                            else { root.feed-selected(item.id); }
+                            if item.kind == SidebarKind.folder : MenuItem {
+                                title: "Rename Folder…";
+                                // Id -1 is the Unfiled folder.
+                                enabled: item.id != -1;
+                                activated => {
+                                    root.rename-folder(item.id, item.title);
+                                }
+                            }
+                            if item.kind == SidebarKind.feed : MenuItem {
+                                title: "Remove Feed";
+                                activated => {
+                                    root.remove-feed(item.id);
+                                }
+                            }
                         }
+
                         HorizontalLayout {
-                            padding-left: item.kind == SidebarKind.feed ? item.indent * 16px + 4px : item.kind == SidebarKind.folder ? item.indent * 16px + 2px : 2px;
-                            padding-right: 8px;
-                            title := Text {
-                                accessible-role: none;
-                                text: item.title;
-                                font-weight: item.kind == SidebarKind.source ? 800 : item.kind == SidebarKind.folder ? 700 : 400;
-                                font-size: item.kind == SidebarKind.source ? 14px : 13px;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                color: is-selected ? Palette.accent-foreground : Palette.foreground;
+                            spacing: 0px;
+
+                            // Chevron — rendered for source and folder rows.
+                            if item.kind == SidebarKind.source || item.kind == SidebarKind.folder : chevron := TouchArea {
+                                width: 24px;
+                                clicked => {
+                                    root.toggle(item);
+                                }
+                                chevron-icon := Image {
+                                    accessible-role: none;
+                                    source: item.is-expanded ? @image-url("icons/lucide/chevron-down.svg") : @image-url("icons/lucide/chevron-right.svg");
+                                    colorize: is-selected ? Palette.accent-foreground : Palette.foreground.with-alpha(70%);
+                                    image-fit: contain;
+                                    width: 14px;
+                                    height: 14px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                }
                             }
-                            Text {
-                                accessible-role: none;
-                                visible: item.unread-count > 0;
-                                text: "\{item.unread-count}";
-                                font-size: 11px;
-                                vertical-alignment: center;
-                                color: is-selected ? Palette.accent-foreground.with-alpha(80%) : Palette.foreground.with-alpha(50%);
+
+                            // Main content area — selects a feed, folder or source; also toggles a source.
+                            main-area := TouchArea {
+                                horizontal-stretch: 1;
+                                clicked => {
+                                    if (item.kind == SidebarKind.source) {
+                                        root.source-selected(item.id);
+                                        root.source-toggled(item.id);
+                                    }
+                                    else if (item.kind == SidebarKind.folder) { root.folder-selected(item.source-id, item.id); }
+                                    else { root.feed-selected(item.id); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: item.kind == SidebarKind.feed ? item.indent * 16px + 4px : item.kind == SidebarKind.folder ? item.indent * 16px + 2px : 2px;
+                                    padding-right: 8px;
+                                    title := Text {
+                                        accessible-role: none;
+                                        text: item.title;
+                                        font-weight: item.kind == SidebarKind.source ? 800 : item.kind == SidebarKind.folder ? 700 : 400;
+                                        font-size: item.kind == SidebarKind.source ? 14px : 13px;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        color: is-selected ? Palette.accent-foreground : Palette.foreground;
+                                    }
+                                    // The count keeps its width and an 8 pixel gap, and only the title is cut.
+                                    count-box := Rectangle {
+                                        width: item.unread-count > 0 ? count.preferred-width + 8px : 0px;
+                                        count := Text {
+                                            accessible-role: none;
+                                            x: 8px;
+                                            visible: item.unread-count > 0;
+                                            text: "\{item.unread-count}";
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                            color: is-selected ? Palette.accent-foreground.with-alpha(80%) : Palette.foreground.with-alpha(50%);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
 
-            // The last child, so that it sees the pointer before the touch areas.
-            // It shows the full title when the row is too narrow for it.
-            if title.preferred-width > title.width : Tooltip {
-                text: @markdown("\{item.title}");
+                    // The last child, so that it sees the pointer before the touch areas.
+                    // It shows the full title when the row is too narrow for it.
+                    if title.preferred-width > title.width : Tooltip {
+                        text: @markdown("\{item.title}");
+                    }
+                }
             }
         }
-    }
     }
 }

@@ -78,6 +78,9 @@ export component AppWindow inherits Window {
     in property <int> selected-folder-id: -2;
     in property <int> selected-folder-source-id: -1;
     in property <int> selected-source-id: -1;
+    // The total unread count, as the header of the sidebar shows it.
+    in property <string> sidebar-header-detail;
+    in property <string> sidebar-placeholder;
 
     callback feed-selected(int);
     callback folder-selected(int, int);
@@ -96,6 +99,9 @@ export component AppWindow inherits Window {
     // ── Article list ──────────────────────────────────────────────────────────
     in property <[ArticleItem]> article-items;
     in property <int> selected-article-id: -1;
+    in property <string> list-header-title: "No selection";
+    in property <string> list-header-detail;
+    in property <string> list-placeholder;
 
     callback article-selected(int);
 
@@ -408,6 +414,8 @@ export component AppWindow inherits Window {
                     selected-folder-source-id: selected-folder-source-id;
                     selected-source-id: selected-source-id;
                     has-focus: root.focused-panel == 0;
+                    header-detail: root.sidebar-header-detail;
+                    placeholder: root.sidebar-placeholder;
                     feed-selected(id) => {
                         root.feed-selected(id);
                     }
@@ -441,6 +449,9 @@ export component AppWindow inherits Window {
                     items: article-items;
                     selected-article-id: selected-article-id;
                     has-focus: root.focused-panel == 1;
+                    header-title: root.list-header-title;
+                    header-detail: root.list-header-detail;
+                    placeholder: root.list-placeholder;
                     article-selected(id) => {
                         root.article-selected(id);
                     }
