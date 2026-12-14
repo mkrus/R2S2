@@ -19,19 +19,13 @@ export component ArticleList {
         list.ensure-row-visible(row, ScrollBehavior.instant);
     }
 
-    @testable out property <color> focus-mark: root.has-focus ? Sel.focus : transparent;
-
     VerticalLayout {
         PaneHeader {
             title: root.header-title;
             detail: root.header-detail;
         }
 
-        // Focus indicator
         Rectangle {
-            border-width: 2px;
-            border-color: root.focus-mark;
-
             if root.placeholder != "" : placeholder-text := Placeholder {
                 text: root.placeholder;
                 x: 16px;
@@ -45,11 +39,11 @@ export component ArticleList {
                     property <bool> is-selected: item.id == root.selected-article-id;
                     // The feed name drops below a list width of 240 pixels.
                     property <bool> show-feed-name: root.width >= 240px && item.feed-name != "";
-                    @testable out property <color> fill-color: is-selected ? Palette.accent-background : transparent;
-                    @testable out property <color> title-color: is-selected ? Sel.text
+                    @testable out property <color> fill-color: !is-selected ? transparent : root.has-focus ? Palette.accent-background : Sel.unfocused;
+                    @testable out property <color> title-color: is-selected && root.has-focus ? Sel.text
                         : item.is-read ? Sel.secondary : Palette.foreground;
-                    @testable out property <color> meta-color: is-selected ? Sel.text : Sel.secondary;
-                    @testable out property <color> dot-color: is-selected ? Sel.text : Palette.accent-background;
+                    @testable out property <color> meta-color: is-selected && root.has-focus ? Sel.text : Sel.secondary;
+                    @testable out property <color> dot-color: is-selected && root.has-focus ? Sel.text : Palette.accent-background;
                     @testable out property <string> name-text: show-feed-name ? item.feed-name : "";
                     @testable out property <string> tail-text: show-feed-name
                         ? (item.published-at != "" ? " · \{item.published-at}" : "")

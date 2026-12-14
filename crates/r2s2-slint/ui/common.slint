@@ -7,7 +7,11 @@ export global Sel {
     out property <color> text: text-on-accent(Palette.accent-background);
     // Secondary text: the text color at 70% alpha.
     out property <color> secondary: Palette.foreground.with-alpha(70%);
-    // The mark of a focused pane or splitter: the accent mixed half and half with the text color.
+    // The pane background, which the lists show through.
+    out property <color> pane: Palette.background;
+    // The selected row of a pane that is not focused: the text color at 12% over the pane background.
+    out property <color> unfocused: Palette.foreground.with-alpha(1).mix(Sel.pane.with-alpha(1), 0.12);
+    // The mark of a focused splitter: the accent mixed half and half with the text color.
     out property <color> focus: Palette.accent-background.mix(Palette.foreground, 0.5);
 }
 

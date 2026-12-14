@@ -54,7 +54,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   They do not move the pane focus.
 - An unfocused splitter shows a 1 pixel line in the text color at 50% alpha.
   A focused splitter shows a 3 pixel bar in the focus mark color in its place.
-  A focused pane shows a 2 pixel border in the same color.
+  No pane shows a border.
+  The focused pane shows its focus by the selected row, as the Sidebar and Article list sections say.
+  A focused pane with no selected row shows no focus.
   The focus mark is the accent mixed half and half with the text color.
   It meets 3:1 on the pane colors.
 - A splitter has the slider role.
@@ -240,8 +242,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A saved source that no longer exists restores nothing.
   A saved source whose header is hidden, because it is the only source, restores nothing either.
   When the restore selects nothing, the saved article is not restored either.
-- The selected row, a source row too, shows on the accent color.
-  Its title, its unread count and its chevron are in the selected-row text color.
+- The selected row, a source row too, shows on the accent color while the sidebar is the focused pane.
+  Its title, its unread count and its chevron are then in the selected-row text color.
+- While the article list is the focused pane, the selected row shows on gray.
+  Its title is in the text color, and its unread count and chevron are in the secondary text color.
 
 ### Article list
 
@@ -255,8 +259,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - An unread title is bold.
   A read title is regular, in the secondary text color.
   The second line is in the secondary text color too.
-- The selected row shows on the accent color.
-  Its title, its dot and its second line are in the selected-row text color.
+- The selected row shows on the accent color while the article list is the focused pane.
+  Its title, its dot and its second line are then in the selected-row text color.
+- While the sidebar is the focused pane, the selected row shows on gray.
+  Its title and its second line keep their normal colors, and its dot is on the accent.
 - A click on a row selects the article and marks it read.
 - A row whose title is cut off shows a tooltip with the full title.
 - The accessible label of a row is its title.
@@ -328,12 +334,19 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The theme follows the system setting.
 - The text of a selected row is black or white, by the lightness of the accent.
   It meets 4.5:1 in every style.
-  It applies to the title, the second line, the unread dot, the unread count and the chevron of a selected row, in every pane.
+  It applies to the title, the second line, the unread dot, the unread count and the chevron of the selected row of the focused pane.
+- The selected row of the other pane shows on gray.
+  The gray is the text color at 12% over the pane background, as an opaque color.
+  It differs from the pane background by at least 1.2:1.
+  Its title and its secondary text meet 4.5:1 on it, in fluent and cupertino, light and dark.
+  A toolbar button or a splitter with the keyboard focus does not change which pane is the focused pane.
 - Secondary text is the text color at 70% alpha.
   That covers dates, feed names, read titles, unread counts, header details and the empty-list texts.
 - The colors, the alpha values, the row and icon sizes and the contrast figures are in `docs/design/main-window-cleanup/README.md`.
   The code follows that page and its design B source.
-  The one exception is the Sidebar button, which has no mark under its icon.
+  Two things differ from design B.
+  The Sidebar button has no mark under its icon.
+  The pane focus shows by the selection color, in place of a border.
 
 ## Planned
 

@@ -558,19 +558,64 @@ mod tests {
         assert_eq!(wanted(&window), (220.0, 320.0));
     }
 
+    fn unfocused(window: &AppWindow) -> slint::Color {
+        window.global::<crate::Sel>().get_unfocused()
+    }
+
+    /// Selects one row in each pane, and gives the dot color of an unselected unread article, which is the accent.
+    fn select_one_row_in_each_pane(window: &AppWindow) -> String {
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![row_of(SidebarKind::Feed, 3, "Feed", 4)])));
+        window.set_selected_feed_id(3);
+        set_articles(window, vec![article_row(5, "Chosen", false), article_row(6, "Other", false)]);
+        window.set_selected_article_id(5);
+        hex(color_of(&list_items(window)[2], "dot-color"))
+    }
+
+    /// The fills of the selected row of the sidebar and of the article list.
+    fn selected_fills(window: &AppWindow) -> (String, String) {
+        let rows = list_items(window);
+        (hex(color_of(&rows[0], "fill-color")), hex(color_of(&rows[1], "fill-color")))
+    }
+
     #[test]
-    fn a_focused_pane_shows_the_focus_mark() {
+    fn no_pane_keeps_a_focus_mark_property() {
         let window = new_window();
         show(&window);
-        let mark = |name: &str| property(&find_by_type(&window, name), "focus-mark");
+        for focused in [0, 1] {
+            window.set_focused_panel(focused);
+            for name in ["FeedList", "ArticleList"] {
+                assert!(find_by_type(&window, name).testable_property_value("focus-mark").is_none(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_focused_pane_selects_on_the_accent_and_the_other_pane_on_gray() {
+        let window = new_window();
+        show(&window);
+        let accent = select_one_row_in_each_pane(&window);
+        let gray = hex(unfocused(&window));
+        assert_ne!(accent, gray);
 
         assert_eq!(window.get_focused_panel(), 1);
-        assert_eq!(mark("FeedList"), "#00000000");
-        assert_eq!(mark("ArticleList"), focus_mark(&window));
+        assert_eq!(selected_fills(&window), (gray.clone(), accent.clone()));
 
         window.set_focused_panel(0);
-        assert_eq!(mark("FeedList"), focus_mark(&window));
-        assert_eq!(mark("ArticleList"), "#00000000");
+        assert_eq!(selected_fills(&window), (accent, gray));
+    }
+
+    #[test]
+    fn left_and_right_arrow_swap_the_accent_and_the_gray() {
+        use slint::platform::Key;
+        let window = new_window();
+        show(&window);
+        let accent = select_one_row_in_each_pane(&window);
+        let gray = hex(unfocused(&window));
+
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(selected_fills(&window), (accent.clone(), gray.clone()));
+        press_key(&window, Key::RightArrow);
+        assert_eq!(selected_fills(&window), (gray, accent));
     }
 
     fn find_by_type(window: &AppWindow, type_name: &str) -> ElementHandle {
@@ -823,18 +868,33 @@ mod tests {
     }
 
     #[test]
+    fn a_focused_toolbar_button_leaves_the_accent_on_the_focused_pane() {
+        let window = new_window();
+        show(&window);
+        let accent = select_one_row_in_each_pane(&window);
+        let gray = hex(unfocused(&window));
+        window.set_focused_panel(0);
+
+        tab(&window, false);
+
+        assert_eq!(focus_holder(&window), "Sidebar");
+        assert_eq!(selected_fills(&window), (accent, gray));
+    }
+
+    #[test]
     fn a_click_on_a_pane_takes_the_focus_from_a_splitter() {
         let window = new_window();
+        let accent = select_one_row_in_each_pane(&window);
         show(&window);
         focus_splitter(&window, 0);
         assert_eq!(focus_holder(&window), "sidebar splitter");
+        assert_eq!(selected_fills(&window).1, accent, "the focused pane keeps the accent");
 
         click(&find_by_type(&window, "ArticleList"));
 
         assert_eq!(focus_holder(&window), "panes");
         assert_eq!(property(&splitters(&window)[0], "line-width"), "1");
-        let mark = property(&find_by_type(&window, "ArticleList"), "focus-mark");
-        assert_eq!(mark, focus_mark(&window));
+        assert_eq!(selected_fills(&window).1, accent);
     }
 
     fn hide_sidebar(window: &AppWindow) {
@@ -2059,12 +2119,64 @@ mod tests {
         set_articles(&window, vec![article_row(5, "Chosen", false), article_row(6, "Other", false), article_row(7, "Old", true)]);
         window.set_selected_article_id(5);
         show(&window);
+        window.set_focused_panel(1);
 
         let rows = list_items(&window);
         for name in ["title-color", "meta-color", "dot-color"] {
             assert_eq!(hex(color_of(&rows[0], name)), hex(sel_text(&window)), "selected {name}");
             assert_ne!(hex(color_of(&rows[1], name)), hex(sel_text(&window)), "unselected {name}");
         }
+    }
+
+    #[test]
+    fn a_selected_article_row_in_an_unfocused_pane_draws_the_normal_colors_on_gray() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(5, "Chosen", false), article_row(6, "Other", false), article_row(7, "Old", true)]);
+        window.set_selected_article_id(5);
+        show(&window);
+        window.set_focused_panel(0);
+
+        let rows = list_items(&window);
+        assert_eq!(hex(color_of(&rows[0], "fill-color")), hex(unfocused(&window)));
+        assert_eq!(hex(color_of(&rows[0], "title-color")), hex(color_of(&rows[1], "title-color")));
+        assert_eq!(hex(color_of(&rows[0], "meta-color")), hex(secondary(&window)));
+        assert_eq!(hex(color_of(&rows[0], "dot-color")), hex(color_of(&rows[1], "dot-color")));
+        assert_ne!(hex(color_of(&rows[0], "dot-color")), hex(sel_text(&window)));
+    }
+
+    /// The color of `top` drawn over the opaque `under`.
+    fn over(top: slint::Color, under: slint::Color) -> slint::Color {
+        let a = top.alpha() as f32 / 255.0;
+        let mix = |t: u8, u: u8| (t as f32 * a + u as f32 * (1.0 - a)).round() as u8;
+        slint::Color::from_rgb_u8(mix(top.red(), under.red()), mix(top.green(), under.green()), mix(top.blue(), under.blue()))
+    }
+
+    #[test]
+    fn the_unfocused_gray_differs_from_the_pane_background_by_at_least_1_2_to_1() {
+        let window = new_window();
+        show(&window);
+
+        let pane = window.global::<crate::Sel>().get_pane();
+        let ratio = contrast(unfocused(&window), over(pane, slint::Color::from_rgb_u8(255, 255, 255)));
+        assert!(ratio >= 1.2, "{ratio}:1");
+    }
+
+    #[test]
+    fn the_unfocused_selected_row_is_opaque_and_its_text_meets_4_5_to_1() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(5, "Chosen", false), article_row(6, "Other", false)]);
+        window.set_selected_article_id(5);
+        show(&window);
+        window.set_focused_panel(0);
+
+        let gray = unfocused(&window);
+        assert_eq!(gray.alpha(), 255);
+        let rows = list_items(&window);
+        let title = color_of(&rows[0], "title-color");
+        let meta = over(color_of(&rows[0], "meta-color"), gray);
+        let (title_ratio, meta_ratio) = (contrast(over(title, gray), gray), contrast(meta, gray));
+        assert!(title_ratio >= 4.5, "{title_ratio}:1");
+        assert!(meta_ratio >= 4.5, "{meta_ratio}:1");
     }
 
     #[test]
@@ -2091,6 +2203,7 @@ mod tests {
         window.set_selected_folder_id(2);
         window.set_selected_folder_source_id(1);
         show(&window);
+        window.set_focused_panel(0);
 
         let rows = list_items(&window);
         for name in ["title-color", "count-color", "chevron-color"] {
@@ -2098,6 +2211,29 @@ mod tests {
         }
         assert_eq!(hex(color_of(&rows[1], "count-color")), hex(secondary(&window)));
         assert_eq!(hex(color_of(&rows[1], "chevron-color")), hex(secondary(&window)));
+    }
+
+    #[test]
+    fn a_selected_sidebar_row_in_an_unfocused_pane_draws_the_normal_colors_on_gray() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            row_of(SidebarKind::Folder, 2, "Folder", 4),
+            row_of(SidebarKind::Feed, 3, "Feed", 4),
+        ])));
+        window.set_selected_folder_id(2);
+        window.set_selected_folder_source_id(1);
+        show(&window);
+        window.set_focused_panel(1);
+
+        let rows = list_items(&window);
+        assert_eq!(hex(color_of(&rows[0], "fill-color")), hex(unfocused(&window)));
+        assert_eq!(hex(color_of(&rows[0], "title-color")), hex(color_of(&rows[1], "title-color")));
+        for name in ["count-color", "chevron-color"] {
+            assert_eq!(hex(color_of(&rows[0], name)), hex(secondary(&window)), "{name}");
+        }
+        let gray = unfocused(&window);
+        let secondary_ratio = contrast(over(secondary(&window), gray), gray);
+        assert!(secondary_ratio >= 4.5, "{secondary_ratio}:1");
     }
 
     #[test]

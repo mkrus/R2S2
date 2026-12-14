@@ -33,19 +33,13 @@ export component FeedList {
         else { root.folder-toggled(item.id); }
     }
 
-    @testable out property <color> focus-mark: root.has-focus ? Sel.focus : transparent;
-
     VerticalLayout {
         PaneHeader {
             title: "Feeds";
             detail: root.header-detail;
         }
 
-        // Focus indicator
         Rectangle {
-            border-width: 2px;
-            border-color: root.focus-mark;
-
             if root.placeholder != "" : placeholder-text := Placeholder {
                 text: root.placeholder;
                 x: 16px;
@@ -61,10 +55,10 @@ export component FeedList {
                                                  (item.kind == SidebarKind.feed && item.id == root.selected-feed-id) ||
                                                  (item.kind == SidebarKind.source && item.id == root.selected-source-id);
 
-                    @testable out property <color> fill-color: is-selected ? Palette.accent-background : transparent;
-                    @testable out property <color> title-color: is-selected ? Sel.text : Palette.foreground;
-                    @testable out property <color> count-color: is-selected ? Sel.text : Sel.secondary;
-                    @testable out property <color> chevron-color: is-selected ? Sel.text : Sel.secondary;
+                    @testable out property <color> fill-color: !is-selected ? transparent : root.has-focus ? Palette.accent-background : Sel.unfocused;
+                    @testable out property <color> title-color: is-selected && root.has-focus ? Sel.text : Palette.foreground;
+                    @testable out property <color> count-color: is-selected && root.has-focus ? Sel.text : Sel.secondary;
+                    @testable out property <color> chevron-color: is-selected && root.has-focus ? Sel.text : Sel.secondary;
 
                     height: item.kind == SidebarKind.source ? 32px : item.kind == SidebarKind.folder ? 28px : 26px;
                     background: row.fill-color;
