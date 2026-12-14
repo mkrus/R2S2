@@ -35,28 +35,34 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A source header shows only when there are two or more sources.
 - Each row shows a title and, when it is above zero, an unread count.
 - A click on a folder row or a feed row selects it.
-  A click on a source row, or on the chevron of a source or a folder, expands or collapses it.
+  A click on a source row selects the source, and expands or collapses it.
+  A click on the chevron of a source or a folder only expands or collapses it.
 - The context menu of a row holds Remove Source, Rename Folder or Remove Feed, by row kind.
   The local source (id 1) has no context menu.
-- Feed rows and folder rows are selectable for accessibility.
-  Source rows are not.
+- Feed rows, folder rows and source rows are selectable for accessibility, and report their selected state.
 - Remove Source and Remove Feed in the context menu act at once, with no confirmation.
 - Removing a feed clears the feed, the article and the article view on screen when that feed is selected.
-  Removing a source clears the feed, folder and article selection on screen, for any source.
+  Removing a source clears the feed, folder, source and article selection on screen, for any source.
   Neither changes the saved selection keys.
 - Each source that has unfiled feeds lists its own "Unfiled" folder.
 - A selected "Unfiled" folder belongs to the source it is listed under.
   Selecting it shows the unfiled articles of that source.
   Mark All Read on it marks the unfiled articles of that source.
 - A sidebar row whose title is cut off shows a tooltip with the full title.
-- The app saves the selected feed, folder and article, and selects them again at the next start.
-  The saved keys are `selected_feed_id`, `selected_folder_id` and `selected_article_id`.
-- The selected row shows in the accent color.
+- The app saves the selected feed, folder, source and article.
+  The saved keys are `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
+  Selecting a feed, a folder or a source sets the keys of that selection, and gives the other keys their none value.
+  The none values are -1, and -2 for `selected_folder_id`.
+  Selecting any of them also clears `selected_article_id`.
+  The app selects a saved feed, folder and article again at the next start.
+  It does not restore a saved source.
+- The selected row, a source row too, shows in the accent color.
   The pane that has the keyboard focus shows a 2 pixel accent border.
 
 ### Article list
 
 - The list shows the articles of the selected feed or folder.
+  With a source selected, it shows every article of that source's feeds, as a folder does.
   A row is 56 pixels high and shows the title and the published date.
 - An unread title is bold.
   A read title is regular, in a dimmed color.
@@ -75,7 +81,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - N selects the next unread article.
   It looks in the article list first, then in the next feed or folder with unread articles.
-- L marks all articles of the selected feed or folder as read.
+- L marks all articles of the selected feed, folder or source as read.
+  With a source selected, that is every article of the feeds of that source.
 - Left Arrow and Right Arrow move the focus to the sidebar and to the article list.
 - Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the focused pane.
 
@@ -139,17 +146,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Source selection
 
-- **Not built**: A click on a source row selects the source, and still expands or collapses it.
-  The Sidebar line "A click on a source row, or on the chevron of a source or a folder, expands or collapses it" changes.
-  A click on the chevron only expands or collapses.
-- **Not built**: A selected source row shows in the accent color.
-  The Sidebar line "The selected row shows in the accent color" then covers source rows.
-  A source row is selectable for accessibility, and reports its selected state.
-  The Sidebar line "Feed rows and folder rows are selectable for accessibility. Source rows are not." changes.
-- **Not built**: With a source selected, the article list shows every article of that source's feeds, as a folder does.
-  The Article list line "The list shows the articles of the selected feed or folder" changes.
-- **Not built**: With a source selected, Mark All Read marks all articles of that source as read.
-- **Not built**: A source header shows only with two or more sources, so with one source no source can be selected.
 - **Not built**: Removing a source clears the selection only when the selection is that source, or one of its folders or feeds.
   It then also clears the saved keys: `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
   Removing a source that holds no part of the selection leaves the selection as it is.

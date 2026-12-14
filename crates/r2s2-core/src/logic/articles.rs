@@ -137,6 +137,9 @@ mod tests {
         fn get_articles_for_folder(&self, _: i64, _: i64) -> anyhow::Result<Vec<Article>> {
             Ok(vec![])
         }
+        fn get_articles_for_source(&self, _: i64) -> anyhow::Result<Vec<Article>> {
+            Ok(vec![])
+        }
         fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>> {
             Ok(*self.first_unread.get(&feed_id).unwrap_or(&None))
         }
@@ -153,6 +156,9 @@ mod tests {
             Ok(())
         }
         fn mark_all_read_unfiled_for_source(&self, _: i64) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn mark_all_read_source(&self, _: i64) -> anyhow::Result<()> {
             Ok(())
         }
         fn upsert_articles(&self, _: &[Article]) -> anyhow::Result<()> {

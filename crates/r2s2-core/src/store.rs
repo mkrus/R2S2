@@ -5,12 +5,14 @@ use crate::model::{Article, Feed, FeedlyCredentials, Folder, Source};
 pub trait ArticleStore {
     fn get_articles_for_feed(&self, feed_id: i64) -> anyhow::Result<Vec<Article>>;
     fn get_articles_for_folder(&self, folder_id: i64, source_id: i64) -> anyhow::Result<Vec<Article>>;
+    fn get_articles_for_source(&self, source_id: i64) -> anyhow::Result<Vec<Article>>;
     fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>>;
     fn unread_count_for_feed(&self, feed_id: i64) -> anyhow::Result<i32>;
     fn mark_read(&self, article_id: i64) -> anyhow::Result<()>;
     fn mark_all_read_feed(&self, feed_id: i64) -> anyhow::Result<()>;
     fn mark_all_read_folder(&self, folder_id: i64) -> anyhow::Result<()>;
     fn mark_all_read_unfiled_for_source(&self, source_id: i64) -> anyhow::Result<()>;
+    fn mark_all_read_source(&self, source_id: i64) -> anyhow::Result<()>;
     fn upsert_articles(&self, articles: &[Article]) -> anyhow::Result<()>;
 }
 
@@ -86,6 +88,9 @@ impl ArticleStore for SqliteStore {
     fn get_articles_for_folder(&self, folder_id: i64, source_id: i64) -> anyhow::Result<Vec<Article>> {
         self.get_articles_for_folder(folder_id, source_id)
     }
+    fn get_articles_for_source(&self, source_id: i64) -> anyhow::Result<Vec<Article>> {
+        self.get_articles_for_source(source_id)
+    }
     fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>> {
         self.first_unread_article(feed_id)
     }
@@ -103,6 +108,9 @@ impl ArticleStore for SqliteStore {
     }
     fn mark_all_read_unfiled_for_source(&self, source_id: i64) -> anyhow::Result<()> {
         self.mark_all_read_unfiled_for_source(source_id)
+    }
+    fn mark_all_read_source(&self, source_id: i64) -> anyhow::Result<()> {
+        self.mark_all_read_source(source_id)
     }
     fn upsert_articles(&self, articles: &[Article]) -> anyhow::Result<()> {
         self.upsert_articles(articles)

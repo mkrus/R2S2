@@ -313,6 +313,23 @@ pub fn get_articles_for_folder(
 const ARTICLE_COLUMNS_PREFIXED: &str =
     "a.id, a.feed_id, a.guid, a.title, a.link, a.summary, a.published_at, a.is_read, a.is_starred";
 
+pub fn get_articles_for_source(
+    conn: &Connection,
+    source_id: i64,
+) -> anyhow::Result<Vec<Article>> {
+    let sql = format!(
+        "SELECT {ARTICLE_COLUMNS_PREFIXED} FROM articles a
+         JOIN feeds f ON f.id = a.feed_id
+         WHERE f.source_id = ?1
+         ORDER BY a.is_read ASC, a.published_at DESC"
+    );
+    let mut stmt = conn.prepare(&sql).context("prepare get_articles_for_source")?;
+    let rows = stmt
+        .query_map(params![source_id], row_to_article)
+        .context("query articles for source")?;
+    rows.collect::<Result<_, _>>().context("collect articles")
+}
+
 pub fn upsert_articles(conn: &Connection, articles: &[Article]) -> anyhow::Result<()> {
     let mut insert = conn
         .prepare(
@@ -380,6 +397,16 @@ pub fn mark_all_read_unfiled_for_source(conn: &Connection, source_id: i64) -> an
         rusqlite::params![source_id],
     )
     .context("mark_all_read_unfiled_for_source")?;
+    Ok(())
+}
+
+pub fn mark_all_read_source(conn: &Connection, source_id: i64) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE articles SET is_read = 1
+         WHERE feed_id IN (SELECT id FROM feeds WHERE source_id = ?1)",
+        params![source_id],
+    )
+    .context("mark_all_read_source")?;
     Ok(())
 }
 
@@ -570,6 +597,63 @@ mod tests {
             .unwrap()
             .iter()
             .all(|a| a.is_read));
+    }
+
+    /// Two sources: the local one with a foldered and an unfiled feed, and a Feedly one.
+    /// Returns the Feedly source id and the two feed ids in the local source.
+    fn two_sources(db: &Connection) -> (i64, i64, i64) {
+        let creds = FeedlyCredentials {
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            token_expires_at: None,
+            feedly_user_id: "user".into(),
+        };
+        let feedly = insert_feedly_source(db, "Feedly", &creds).unwrap();
+        let folder_id = insert_folder(db, "Tech").unwrap();
+        let foldered = insert_feed(db, "https://a.com/rss", Some(folder_id)).unwrap();
+        let unfiled = insert_feed(db, "https://b.com/rss", None).unwrap();
+        let other = insert_feed_in_source(db, "https://c.com/rss", None, feedly).unwrap();
+        upsert_articles(db, &[make_article(foldered, "a1", false)]).unwrap();
+        upsert_articles(db, &[make_article(unfiled, "b1", false)]).unwrap();
+        upsert_articles(db, &[make_article(other, "c1", false)]).unwrap();
+        (feedly, foldered, unfiled)
+    }
+
+    #[test]
+    fn articles_for_source_lists_every_feed_of_the_source() {
+        let db = test_db();
+        let (feedly, foldered, unfiled) = two_sources(&db);
+
+        let local = get_articles_for_source(&db, 1).unwrap();
+        let mut feeds: Vec<i64> = local.iter().map(|a| a.feed_id).collect();
+        feeds.sort();
+        assert_eq!(feeds, [foldered, unfiled]);
+        assert_eq!(get_articles_for_source(&db, feedly).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn articles_for_source_lists_unread_first() {
+        let db = test_db();
+        let feed_id = insert_feed(&db, "https://a.com/rss", None).unwrap();
+        upsert_articles(&db, &[make_article(feed_id, "a", false), make_article(feed_id, "b", false)])
+            .unwrap();
+        let first = get_articles_for_source(&db, 1).unwrap()[0].id;
+        mark_read(&db, first).unwrap();
+
+        let result = get_articles_for_source(&db, 1).unwrap();
+        assert!(!result[0].is_read);
+        assert!(result[1].is_read);
+    }
+
+    #[test]
+    fn mark_all_read_source_stays_in_its_source() {
+        let db = test_db();
+        let (feedly, _, _) = two_sources(&db);
+
+        super::mark_all_read_source(&db, 1).unwrap();
+
+        assert!(get_articles_for_source(&db, 1).unwrap().iter().all(|a| a.is_read));
+        assert!(get_articles_for_source(&db, feedly).unwrap().iter().all(|a| !a.is_read));
     }
 
     #[test]

@@ -104,6 +104,10 @@ impl SqliteStore {
         queries::get_articles_for_folder(&self.conn, folder_id, source_id)
     }
 
+    pub fn get_articles_for_source(&self, source_id: i64) -> anyhow::Result<Vec<Article>> {
+        queries::get_articles_for_source(&self.conn, source_id)
+    }
+
     pub fn upsert_articles(&self, articles: &[Article]) -> anyhow::Result<()> {
         queries::upsert_articles(&self.conn, articles)
     }
@@ -118,6 +122,10 @@ impl SqliteStore {
 
     pub fn mark_all_read_folder(&self, folder_id: i64) -> anyhow::Result<()> {
         queries::mark_all_read_folder(&self.conn, folder_id)
+    }
+
+    pub fn mark_all_read_source(&self, source_id: i64) -> anyhow::Result<()> {
+        queries::mark_all_read_source(&self.conn, source_id)
     }
 
     pub fn mark_all_read_unfiled(&self) -> anyhow::Result<()> {

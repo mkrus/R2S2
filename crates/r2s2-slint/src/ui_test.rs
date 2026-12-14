@@ -28,7 +28,7 @@ mod tests {
     use super::*;
     use crate::{FeedListItem, SidebarKind};
     use slint::{ModelRc, VecModel};
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     #[test]
@@ -80,6 +80,73 @@ mod tests {
             .iter()
             .map(|row| row.accessible_item_selected())
             .collect();
+        assert_eq!(selected, [Some(false), Some(true)]);
+    }
+
+    fn source_row(id: i32) -> FeedListItem {
+        FeedListItem {
+            kind: SidebarKind::Source,
+            id,
+            source_id: id,
+            title: "Source".into(),
+            unread_count: 0,
+            is_expanded: true,
+            indent: 0,
+        }
+    }
+
+    type Calls = Rc<RefCell<Vec<(&'static str, i32)>>>;
+
+    /// Shows a window with one source row, and records its callbacks as "selected" and "toggled".
+    fn window_with_a_source_row() -> (AppWindow, Calls) {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![source_row(4)])));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        window.on_source_selected({
+            let calls = calls.clone();
+            move |id| calls.borrow_mut().push(("selected", id))
+        });
+        window.on_source_toggled({
+            let calls = calls.clone();
+            move |id| calls.borrow_mut().push(("toggled", id))
+        });
+        window.window().set_size(slint::PhysicalSize::new(1100, 700));
+        window.show().unwrap();
+        (window, calls)
+    }
+
+    #[test]
+    fn click_on_a_source_row_selects_and_toggles_it() {
+        let (window, calls) = window_with_a_source_row();
+
+        click(&find_by_id(&window, "FeedList::main-area"));
+
+        assert_eq!(*calls.borrow(), [("selected", 4), ("toggled", 4)]);
+    }
+
+    #[test]
+    fn click_on_the_chevron_of_a_source_row_only_toggles_it() {
+        let (window, calls) = window_with_a_source_row();
+
+        click(&find_by_id(&window, "FeedList::chevron"));
+
+        assert_eq!(*calls.borrow(), [("toggled", 4)]);
+    }
+
+    #[test]
+    fn a_selected_source_row_is_selectable_and_looks_selected() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![source_row(4), source_row(5)])));
+        window.set_selected_source_id(5);
+        window.window().set_size(slint::PhysicalSize::new(1100, 700));
+        window.show().unwrap();
+
+        let rows = i_slint_backend_testing::ElementQuery::from_root(&window)
+            .match_accessible_role(i_slint_backend_testing::AccessibleRole::ListItem)
+            .find_all();
+        let selectable: Vec<_> = rows.iter().map(|row| row.accessible_item_selectable()).collect();
+        let selected: Vec<_> = rows.iter().map(|row| row.accessible_item_selected()).collect();
+        assert_eq!(selectable, [Some(true), Some(true)]);
         assert_eq!(selected, [Some(false), Some(true)]);
     }
 }

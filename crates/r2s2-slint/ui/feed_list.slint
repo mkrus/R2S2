@@ -6,10 +6,12 @@ export component FeedList {
     in property <int> selected-feed-id: -1;
     in property <int> selected-folder-id: -2;
     in property <int> selected-folder-source-id: -1;
+    in property <int> selected-source-id: -1;
     in property <bool> has-focus: false;
 
     callback feed-selected(int);
     callback folder-selected(int, int);
+    callback source-selected(int);
     callback folder-toggled(int);
     callback source-toggled(int);
     callback remove-source(int);
@@ -36,7 +38,8 @@ export component FeedList {
         for item[index] in root.items : Rectangle {
             property <bool> is-selected: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id &&
                                           item.source-id == root.selected-folder-source-id) ||
-                                         (item.kind == SidebarKind.feed && item.id == root.selected-feed-id);
+                                         (item.kind == SidebarKind.feed && item.id == root.selected-feed-id) ||
+                                         (item.kind == SidebarKind.source && item.id == root.selected-source-id);
 
             height: item.kind == SidebarKind.source ? 38px : item.kind == SidebarKind.folder ? 34px : 28px;
             background: is-selected ? Palette.accent-background : transparent;
@@ -45,7 +48,7 @@ export component FeedList {
             accessible-label: item.title;
             accessible-description: item.unread-count > 0 ? "\{item.unread-count} unread" : "";
             accessible-item-index: index;
-            accessible-item-selectable: item.kind != SidebarKind.source;
+            accessible-item-selectable: true;
             accessible-item-selected: is-selected;
             accessible-expandable: item.kind != SidebarKind.feed;
             accessible-expanded: item.kind != SidebarKind.feed && item.is-expanded;
@@ -84,7 +87,7 @@ export component FeedList {
                     spacing: 0px;
 
                     // Chevron — rendered for source and folder rows.
-                    if item.kind == SidebarKind.source || item.kind == SidebarKind.folder : TouchArea {
+                    if item.kind == SidebarKind.source || item.kind == SidebarKind.folder : chevron := TouchArea {
                         width: 22px;
                         clicked => {
                             root.toggle(item);
@@ -99,11 +102,14 @@ export component FeedList {
                         }
                     }
 
-                    // Main content area — selects feed or folder; toggles source.
+                    // Main content area — selects a feed, folder or source; also toggles a source.
                     main-area := TouchArea {
                         horizontal-stretch: 1;
                         clicked => {
-                            if (item.kind == SidebarKind.source) { root.source-toggled(item.id); }
+                            if (item.kind == SidebarKind.source) {
+                                root.source-selected(item.id);
+                                root.source-toggled(item.id);
+                            }
                             else if (item.kind == SidebarKind.folder) { root.folder-selected(item.source-id, item.id); }
                             else { root.feed-selected(item.id); }
                         }
