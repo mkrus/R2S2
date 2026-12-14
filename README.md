@@ -66,4 +66,7 @@ The tests use an in-memory store and the Slint testing backend.
 They reach no real host, and they need no display.
 `AGENTS.md` holds the project rules.
 
+## License
+
+R2S2 is under the MIT license, in `LICENSE`.
 The toolbar icons come from [Lucide](https://lucide.dev), under the ISC license in `crates/r2s2-slint/ui/icons/lucide/LICENSE`.
