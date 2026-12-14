@@ -2,6 +2,7 @@ slint::include_modules!();
 
 mod app;
 mod rich_text;
+mod ui_state;
 #[cfg(test)]
 mod ui_test;
 

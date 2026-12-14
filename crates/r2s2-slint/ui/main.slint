@@ -13,6 +13,8 @@ export component AppWindow inherits Window {
     preferred-width: 1100px;
     preferred-height: 700px;
 
+    in property <bool> sync-running: false;
+
     // ── Panel widths (persisted in ui_state) ─────────────────────────────────
     in-out property <length> sidebar-width: 220px;
     in-out property <length> article-list-width: 320px;

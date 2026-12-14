@@ -85,6 +85,23 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The core accepts `SyncCommand::RefreshAll` and `SyncCommand::RefreshFeed(id)`.
   No part of the UI sends them.
 
+### Sync status
+
+- The sync loop sends two `UiUpdate` events.
+  `SyncStarted` goes out when a sync starts, and `SyncDone` when it is done.
+  A sync is each fetch run of the sync loop.
+  The runs are the first refresh at start, the timed refresh, Refresh All, Refresh Feed, and the fetch of a newly added feed (`SyncCommand::AddFeed`).
+  The Feedly login fetches nothing, so it is not a sync.
+  The sync state is "running" from the started event to the done event.
+  One loop run sends one started event and one done event, and the pairs never nest.
+  Each started event is followed by exactly one done event, on every path, errors included.
+  A run that fetches nothing sends the pair with no other update between.
+  Examples are a run with no feeds, a failed `get_feeds`, and a feed id that is not found.
+- The app keeps the sync state as `sync_running`, and copies it to the window property `sync-running`.
+  No part of the window reads that property yet.
+- A sync error stays in the log.
+  The window shows no error.
+
 ## Planned
 
 ### Actions
@@ -220,20 +237,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Sync status
 
-- **Not built**: The sync loop sends two new `UiUpdate` events, one when a sync starts and one when it is done.
-  A sync is each fetch run of the sync loop.
-  The runs are the first refresh at start, the timed refresh, Refresh All, Refresh Feed, and the fetch of a newly added feed (`SyncCommand::AddFeed`).
-  The Feedly login fetches nothing, so it is not a sync.
-  The sync state is "running" from the started event to the done event.
-  One loop run sends one started event and one done event, and the pairs never nest.
-  Each started event is followed by exactly one done event, on every path, errors included.
-  A run that fetches nothing sends the pair with no other update between.
-  Examples are a run with no feeds, a failed `get_feeds`, and a feed id that is not found.
 - **Not built**: While the sync state is running, the right end of the toolbar shows a busy indicator.
   It is a spinner with the accessible label "Sync running", and the text "Syncing…".
   Both go when the sync state is no longer running.
-- **Not built**: A sync error stays in the log.
-  The window shows no error.
 - **Not built**: Refresh All and Refresh Feed are disabled while the sync state is running.
   The Toolbar section gives their tooltip reason.
 

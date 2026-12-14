@@ -33,6 +33,11 @@ pub enum UiUpdate {
     SyncError { feed_id: i64, message: String },
     /// A new subscription source was added; sidebar should reload.
     SourceAdded { source_id: i64 },
+    /// A fetch run starts.
+    /// Each one is followed by exactly one `SyncDone`.
+    SyncStarted,
+    /// The fetch run that `SyncStarted` announced is over.
+    SyncDone,
 }
 
 const SYNC_INTERVAL: Duration = Duration::from_mins(15);
@@ -95,12 +100,12 @@ async fn run_sync<F: FeedFetcher + 'static>(
     let mut feedly_logins = JoinSet::new();
 
     // Kick off an initial sync immediately.
-    refresh_all(&store, &fetcher, &tx_ui).await;
+    synced(&tx_ui, refresh_all(&store, &fetcher, &tx_ui)).await;
 
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                refresh_all(&store, &fetcher, &tx_ui).await;
+                synced(&tx_ui, refresh_all(&store, &fetcher, &tx_ui)).await;
             }
             Some(login) = feedly_logins.join_next() => {
                 match login {
@@ -111,28 +116,34 @@ async fn run_sync<F: FeedFetcher + 'static>(
             cmd = rx_cmd.recv() => {
                 match cmd {
                     Some(SyncCommand::RefreshAll) => {
-                        refresh_all(&store, &fetcher, &tx_ui).await;
+                        synced(&tx_ui, refresh_all(&store, &fetcher, &tx_ui)).await;
                     }
                     Some(SyncCommand::RefreshFeed(id)) => {
-                        match store.get_feeds() {
-                            Ok(feeds) => match feeds.into_iter().find(|f| f.id == id) {
-                                Some(feed) => refresh_feed(&feed, &store, &*fetcher, &tx_ui).await,
-                                None => log::warn!("sync: RefreshFeed: no feed found with id {id}"),
-                            },
-                            Err(e) => log::error!("sync: RefreshFeed: get_feeds failed: {e}"),
-                        }
+                        synced(&tx_ui, async {
+                            match store.get_feeds() {
+                                Ok(feeds) => match feeds.into_iter().find(|f| f.id == id) {
+                                    Some(feed) => refresh_feed(&feed, &store, &*fetcher, &tx_ui).await,
+                                    None => log::warn!("sync: RefreshFeed: no feed found with id {id}"),
+                                },
+                                Err(e) => log::error!("sync: RefreshFeed: get_feeds failed: {e}"),
+                            }
+                        })
+                        .await;
                     }
                     Some(SyncCommand::AddFeed(url)) => {
-                        match store.get_feeds() {
-                            Ok(feeds) => {
-                                if let Some(feed) = feeds.into_iter().find(|f| f.url == url) {
-                                    refresh_feed(&feed, &store, &*fetcher, &tx_ui).await;
-                                } else {
-                                    log::warn!("sync: AddFeed: no feed found with url {url}");
+                        synced(&tx_ui, async {
+                            match store.get_feeds() {
+                                Ok(feeds) => {
+                                    if let Some(feed) = feeds.into_iter().find(|f| f.url == url) {
+                                        refresh_feed(&feed, &store, &*fetcher, &tx_ui).await;
+                                    } else {
+                                        log::warn!("sync: AddFeed: no feed found with url {url}");
+                                    }
                                 }
+                                Err(e) => log::error!("sync: AddFeed: get_feeds failed: {e}"),
                             }
-                            Err(e) => log::error!("sync: AddFeed: get_feeds failed: {e}"),
-                        }
+                        })
+                        .await;
                     }
                     Some(SyncCommand::ConnectFeedly { client_id, client_secret }) => {
                         log::info!("sync: starting Feedly OAuth2 flow");
@@ -146,6 +157,15 @@ async fn run_sync<F: FeedFetcher + 'static>(
             }
         }
     }
+}
+
+/// Run one fetch run between a `SyncStarted` and a `SyncDone`.
+/// Every path of `run` ends in the `SyncDone`, early returns included.
+async fn synced<T>(tx_ui: &tmpsc::UnboundedSender<UiUpdate>, run: impl Future<Output = T>) -> T {
+    send_or_log(tx_ui, UiUpdate::SyncStarted);
+    let out = run.await;
+    send_or_log(tx_ui, UiUpdate::SyncDone);
+    out
 }
 
 /// Fetch every feed, up to `PARALLEL_FETCHES` at the same time.
@@ -390,5 +410,188 @@ mod tests {
         assert_eq!(run.fetcher.most_in_flight.load(Ordering::SeqCst), PARALLEL_FETCHES);
         // Each result reaches the feed that it was fetched for.
         assert_eq!(run.titles, run.urls);
+    }
+
+    /// What the UI sees of a run: the two sync events, and any other update.
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Started,
+        Done,
+        Other,
+    }
+
+    /// A database file that goes away, with its `-wal` and `-shm` files, when the test ends.
+    struct TempDb(std::path::PathBuf);
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut name = self.0.clone().into_os_string();
+                name.push(suffix);
+                let _ = std::fs::remove_file(name);
+            }
+        }
+    }
+
+    struct FailingFetcher;
+
+    impl FeedFetcher for FailingFetcher {
+        async fn fetch(&self, _: &str, _: Option<&str>, _: Option<&str>) -> anyhow::Result<FetchResult> {
+            anyhow::bail!("no network")
+        }
+    }
+
+    /// Runs the sync loop for a minute of paused time, with the commands sent at once.
+    /// Returns what the UI saw.
+    async fn seen_with<F: FeedFetcher + 'static>(
+        store: SqliteStore,
+        fetcher: F,
+        commands: Vec<SyncCommand>,
+        minutes: u64,
+    ) -> Vec<Seen> {
+        let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel();
+        let (tx_ui, mut rx_ui) = tmpsc::unbounded_channel();
+        for command in commands {
+            tx_cmd.send(command).unwrap();
+        }
+        let sync = run_sync(store, Arc::new(fetcher), rx_cmd, tx_ui);
+        let stop = async move {
+            tokio::time::sleep(Duration::from_mins(minutes)).await;
+            drop(tx_cmd);
+        };
+        tokio::join!(sync, stop);
+
+        let mut seen = Vec::new();
+        while let Ok(update) = rx_ui.try_recv() {
+            seen.push(match update {
+                UiUpdate::SyncStarted => Seen::Started,
+                UiUpdate::SyncDone => Seen::Done,
+                _ => Seen::Other,
+            });
+        }
+        seen
+    }
+
+    fn store_with_feeds(feeds: usize) -> SqliteStore {
+        let store = SqliteStore::open_in_memory().unwrap();
+        for i in 0..feeds {
+            store.insert_feed(&format!("https://{i}.example/feed"), None).unwrap();
+        }
+        store
+    }
+
+    /// The runs, each as the number of other updates between its two events.
+    /// It fails when the events do not form whole pairs that never nest.
+    fn runs(seen: &[Seen]) -> Vec<usize> {
+        let mut runs = Vec::new();
+        let mut open: Option<usize> = None;
+        for event in seen {
+            match (event, &mut open) {
+                (Seen::Started, None) => open = Some(0),
+                (Seen::Other, Some(n)) => *n += 1,
+                (Seen::Done, Some(n)) => {
+                    runs.push(*n);
+                    open = None;
+                }
+                _ => panic!("events out of order: {seen:?}"),
+            }
+        }
+        assert_eq!(open, None, "a run was left open: {seen:?}");
+        runs
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_refresh_is_one_run() {
+        let seen = seen_with(store_with_feeds(1), CountingFetcher::default(), vec![], 1).await;
+        assert_eq!(seen.first(), Some(&Seen::Started));
+        assert_eq!(seen.last(), Some(&Seen::Done));
+        assert_eq!(runs(&seen).len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_timed_refresh_is_one_more_run() {
+        let seen = seen_with(store_with_feeds(1), CountingFetcher::default(), vec![], 16).await;
+        assert_eq!(runs(&seen).len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refresh_all_is_one_more_run() {
+        let commands = vec![SyncCommand::RefreshAll];
+        let seen = seen_with(store_with_feeds(2), CountingFetcher::default(), commands, 1).await;
+        assert_eq!(runs(&seen).len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refresh_feed_is_one_more_run() {
+        let store = store_with_feeds(2);
+        let id = store.get_feeds().unwrap()[0].id;
+        let commands = vec![SyncCommand::RefreshFeed(id)];
+        let seen = seen_with(store, CountingFetcher::default(), commands, 1).await;
+        assert_eq!(runs(&seen).len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn add_feed_is_one_more_run() {
+        let commands = vec![SyncCommand::AddFeed("https://0.example/feed".into())];
+        let seen = seen_with(store_with_feeds(1), CountingFetcher::default(), commands, 1).await;
+        assert_eq!(runs(&seen).len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_run_is_a_pair_in_a_row_of_commands() {
+        let store = store_with_feeds(1);
+        let id = store.get_feeds().unwrap()[0].id;
+        let commands = vec![
+            SyncCommand::RefreshAll,
+            SyncCommand::RefreshFeed(id),
+            SyncCommand::AddFeed("https://0.example/feed".into()),
+            SyncCommand::RefreshAll,
+        ];
+        let seen = seen_with(store, CountingFetcher::default(), commands, 1).await;
+        assert_eq!(runs(&seen).len(), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_with_no_feeds_sends_only_the_pair() {
+        let commands = vec![SyncCommand::RefreshAll];
+        let seen = seen_with(store_with_feeds(0), CountingFetcher::default(), commands, 1).await;
+        assert_eq!(seen, [Seen::Started, Seen::Done, Seen::Started, Seen::Done]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unknown_feed_id_or_url_sends_only_the_pair() {
+        let commands = vec![
+            SyncCommand::RefreshFeed(9999),
+            SyncCommand::AddFeed("https://nobody.example/feed".into()),
+        ];
+        let seen = seen_with(store_with_feeds(0), CountingFetcher::default(), commands, 1).await;
+        assert_eq!(seen.len(), 6);
+        assert_eq!(runs(&seen), [0, 0, 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_get_feeds_sends_only_the_pair() {
+        let db = TempDb(std::env::temp_dir().join(format!(
+            "r2s2-sync-test-failed-get-feeds-{}.db",
+            std::process::id()
+        )));
+        let path = &db.0;
+        let store = SqliteStore::open(path).unwrap();
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE feeds;")
+            .unwrap();
+        assert!(store.get_feeds().is_err());
+
+        let commands = vec![SyncCommand::RefreshAll, SyncCommand::RefreshFeed(1)];
+        let seen = seen_with(store, CountingFetcher::default(), commands, 1).await;
+
+        assert_eq!(runs(&seen), [0, 0, 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_fetch_still_ends_the_run() {
+        let seen = seen_with(store_with_feeds(2), FailingFetcher, vec![], 1).await;
+        assert_eq!(runs(&seen), [2]);
     }
 }

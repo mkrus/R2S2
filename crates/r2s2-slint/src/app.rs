@@ -14,11 +14,18 @@ use r2s2_core::model::{Article, Feed, Selection, SourceState, LOCAL_SOURCE_ID, U
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
 use crate::rich_text;
+use crate::ui_state;
 use crate::{AddFeedDialog, AppWindow, ArticleItem, FeedListItem, RenameFolderDialog, SidebarKind};
+
+/// Apply an update from the sync loop, then copy the app state to the window.
+fn apply_update_to_window(state: &mut AppState, update: UiUpdate, window: &AppWindow) {
+    state.apply_update(update);
+    ui_state::apply(window, &ui_state::ui_state(state));
+}
 
 // ── AppState ──────────────────────────────────────────────────────────────────
 
-struct AppState {
+pub(crate) struct AppState {
     store: SqliteStore,
     feed_model: Rc<VecModel<FeedListItem>>,
     article_model: Rc<VecModel<ArticleItem>>,
@@ -29,6 +36,8 @@ struct AppState {
     current_articles: Vec<Article>,
     current_article_link: Option<String>,
     selected: Selection,
+    /// True from `UiUpdate::SyncStarted` to `UiUpdate::SyncDone`.
+    pub(crate) sync_running: bool,
 }
 
 impl AppState {
@@ -167,6 +176,8 @@ impl AppState {
                 log::warn!("sync error for feed {feed_id}: {message}");
             }
             UiUpdate::SourceAdded { .. } => self.reload_sidebar(),
+            UiUpdate::SyncStarted => self.sync_running = true,
+            UiUpdate::SyncDone => self.sync_running = false,
         }
     }
 
@@ -460,6 +471,7 @@ pub fn run() -> anyhow::Result<()> {
         current_articles: Vec::new(),
         current_article_link: None,
         selected: Selection::None,
+        sync_running: false,
     }));
 
     state.borrow_mut().reload_sidebar();
@@ -925,9 +937,14 @@ pub fn run() -> anyhow::Result<()> {
     // Updates go through `AppState`, so the models on screen stay the ones it holds.
     slint::spawn_local({
         let state = state.clone();
+        let window_weak = window.as_weak();
         async move {
             while let Some(update) = rx_update.recv().await {
-                state.borrow_mut().apply_update(update);
+                let mut state = state.borrow_mut();
+                match window_weak.upgrade() {
+                    Some(window) => apply_update_to_window(&mut state, update, &window),
+                    None => state.apply_update(update),
+                }
             }
         }
     })?;
@@ -1000,6 +1017,7 @@ mod tests {
             current_articles: Vec::new(),
             current_article_link: None,
             selected: Selection::None,
+            sync_running: false,
         };
         state.reload_sidebar();
         state
@@ -1189,6 +1207,32 @@ mod tests {
         assert_eq!(step(Some(2), -1, 5), 1);
         assert_eq!(step(Some(0), -1, 5), 0);
         assert_eq!(step(Some(4), 1, 5), 4);
+    }
+
+    #[test]
+    fn sync_events_set_sync_running() {
+        let mut s = test_state();
+        assert!(!s.sync_running);
+
+        s.apply_update(UiUpdate::SyncStarted);
+        assert!(s.sync_running);
+        assert!(ui_state::ui_state(&s).sync_running);
+
+        s.apply_update(UiUpdate::SyncDone);
+        assert!(!s.sync_running);
+        assert!(!ui_state::ui_state(&s).sync_running);
+    }
+
+    #[test]
+    fn a_sync_update_reaches_the_window() {
+        let mut s = test_state();
+        let window = crate::ui_test::new_window();
+
+        apply_update_to_window(&mut s, UiUpdate::SyncStarted, &window);
+        assert!(window.get_sync_running());
+
+        apply_update_to_window(&mut s, UiUpdate::SyncDone, &window);
+        assert!(!window.get_sync_running());
     }
 
     #[test]
