@@ -110,9 +110,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Open in Browser is in the toolbar and in the Article menu only.
 - The Sidebar button is a normal button that toggles the sidebar.
   Its accessible name is always "Sidebar", with a checked state.
-  Its icon, and a mark under it, show the state without a fill color, as the design page draws it.
+  Its icon alone shows the state, with no fill color and no mark under it.
   The icon is `panel-left-close` while the sidebar shows, and `panel-left-open` while it hides.
-  The mark is a 3 pixel bar in the text color, and it shows only while the sidebar shows.
   Its tooltip is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
 - Each toolbar button has an accessible label with its name.
   An enabled button has a tooltip with its name.
@@ -334,6 +333,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   That covers dates, feed names, read titles, unread counts, header details and the empty-list texts.
 - The colors, the alpha values, the row and icon sizes and the contrast figures are in `docs/design/main-window-cleanup/README.md`.
   The code follows that page and its design B source.
+  The one exception is the Sidebar button, which has no mark under its icon.
 
 ## Planned
 

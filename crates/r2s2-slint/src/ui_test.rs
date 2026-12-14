@@ -1323,6 +1323,21 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_button_shows_its_state_by_its_icon_only() {
+        let window = new_window();
+        show(&window);
+        let parts = |name: &str| -> Vec<String> {
+            let tool = tool_button(&window, name).tool;
+            tool.query_descendants().find_all().iter().map(|e| e.type_name().unwrap_or_default().to_string()).collect()
+        };
+
+        for visible in [true, false] {
+            window.set_sidebar_visible(visible);
+            assert_eq!(parts("Sidebar"), parts("Add Feed"), "sidebar visible: {visible}");
+        }
+    }
+
+    #[test]
     fn each_button_label_is_the_name_in_its_tooltip() {
         let window = new_window();
         show(&window);
@@ -1448,25 +1463,18 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_button_is_named_sidebar_and_shows_the_state_by_glyph_and_bar() {
+    fn the_sidebar_button_is_named_sidebar_and_shows_the_state_by_its_glyph() {
         let window = new_window();
         show(&window);
         let button = tool_button(&window, "Sidebar");
         let toolbar = find_by_type(&window, "Toolbar");
         let glyph = || property(&toolbar, "sidebar-glyph");
-        let bar = || {
-            (property(&toolbar, "bar-visible"), property(&toolbar, "bar-height"))
-        };
-        let unfocused_line = property(&splitters(&window)[0], "line-color");
 
         assert_eq!(button.name(), "Sidebar");
         assert_eq!(button.button.accessible_checkable(), Some(true));
         assert_eq!(button.button.accessible_checked(), Some(true));
         assert_eq!(button.tip(), tip_of("Hide Sidebar", None));
         assert_eq!(glyph(), "panel-left-close");
-        assert_eq!(bar(), ("true".into(), "3".into()));
-        let bar_color = property(&toolbar, "bar-color");
-        assert_eq!(bar_color[..7], unfocused_line[..7], "the text color");
 
         click(&button.button);
 
@@ -1474,7 +1482,6 @@ mod tests {
         assert_eq!(button.button.accessible_checked(), Some(false));
         assert_eq!(button.tip(), tip_of("Show Sidebar", None));
         assert_eq!(glyph(), "panel-left-open");
-        assert_eq!(bar().0, "false");
         assert_eq!(tip_over(&window, "Sidebar"), Some(tip_of("Show Sidebar", None)));
     }
 

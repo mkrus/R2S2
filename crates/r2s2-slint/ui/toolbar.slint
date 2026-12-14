@@ -54,8 +54,6 @@ component ToolButton inherits Rectangle {
         }
     }
 
-    @children
-
     // The last child, so that it sees the pointer before the button.
     // The content is Text items, so that a test can read the tip that shows.
     Tooltip {
@@ -99,9 +97,6 @@ export component Toolbar inherits Rectangle {
     // A focused button became disabled.
     callback focus-released();
 
-    @testable out property <bool> bar-visible: bar.visible;
-    @testable out property <length> bar-height: bar.height;
-    @testable out property <brush> bar-color: bar.background;
     // The glyph of the sidebar button, by its Lucide name.
     property <string> glyph: root.sidebar-visible ? "panel-left-close" : "panel-left-open";
     @testable out property <string> sidebar-glyph: root.glyph;
@@ -117,7 +112,7 @@ export component Toolbar inherits Rectangle {
         spacing: 4px;
 
         // A normal button, so no accent fill.
-        // The glyph and a bar in the text color under the button show the state.
+        // The glyph alone shows the state.
         sidebar-button := ToolButton {
             icon: root.glyph == "panel-left-close" ? @image-url("icons/lucide/panel-left-close.svg") : @image-url("icons/lucide/panel-left-open.svg");
             name: "Sidebar";
@@ -126,17 +121,6 @@ export component Toolbar inherits Rectangle {
             checked: root.sidebar-visible;
             clicked => {
                 root.toggle-sidebar();
-            }
-
-            // Under the button, on the toolbar color.
-            bar := Rectangle {
-                visible: root.sidebar-visible;
-                y: parent.height + 1px;
-                x: 6px;
-                width: parent.width - 12px;
-                height: 3px;
-                border-radius: 1.5px;
-                background: Palette.foreground;
             }
         }
 
