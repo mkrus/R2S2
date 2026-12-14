@@ -1,0 +1,143 @@
+// The menu map as a static drawing: the native macOS menu bar cannot be screenshotted.
+import { Palette } from "std-widgets.slint";
+import { Hairline } from "common.slint";
+
+export struct Entry {
+    label: string,
+    keys: string,
+    enabled: bool,
+    sep-before: bool,
+    check: bool,
+}
+
+component Panel inherits Rectangle {
+    in property <string> title;
+    in property <[Entry]> entries;
+    width: 232px;
+    background: Palette.alternate-background;
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 6px;
+    VerticalLayout {
+        padding: 6px;
+        Text {
+            text: root.title;
+            font-size: 11px;
+            font-weight: 700;
+            color: Palette.foreground.with-alpha(70%);
+            height: 20px;
+        }
+
+        for e in root.entries : VerticalLayout {
+            if e.sep-before : Hairline { }
+            Rectangle {
+                height: 28px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text {
+                        text: (e.check ? "✓ " : "") + e.label;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        color: e.enabled ? Palette.foreground : Palette.foreground.with-alpha(55%);
+                    }
+
+                    Text {
+                        text: e.keys;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        color: e.enabled ? Palette.foreground.with-alpha(70%) : Palette.foreground.with-alpha(55%);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component MenuBarMock inherits Rectangle {
+    background: Palette.alternate-background;
+    height: 28px;
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 18px;
+        alignment: start;
+        for t in ["File", "Edit", "View", "Article"] : Text {
+            text: t;
+            font-size: 13px;
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+    }
+}
+
+export component MenuMap inherits Window {
+    // 0 a feed and an article selected, 1 a folder and an article selected, 2 nothing selected
+    in property <int> mode: 0;
+    in property <bool> with-sidebar: true;
+    preferred-width: 1000px;
+    preferred-height: 330px;
+    background: Palette.background;
+    VerticalLayout {
+        MenuBarMock { }
+        HorizontalLayout {
+            padding: 14px;
+            spacing: 14px;
+            alignment: start;
+            Panel {
+                title: "FILE";
+                entries: [
+                    { label: "Add Feed…", keys: "Ctrl+N", enabled: true },
+                    { label: "Import OPML…", keys: "Ctrl+Shift+O", enabled: true },
+                    { label: "Quit", keys: "Ctrl+Q", enabled: true, sep-before: true },
+                ];
+            }
+
+            Panel {
+                title: "EDIT (acts on the selected sidebar row)";
+                entries: [
+                    { label: "Rename Folder…", keys: "", enabled: root.mode == 1 },
+                    { label: "Remove Feed", keys: "", enabled: root.mode == 0 },
+                    { label: "Remove Source", keys: "", enabled: false },
+                ];
+            }
+
+            Panel {
+                title: "VIEW";
+                entries: root.with-sidebar ? [
+                    { label: "Hide Sidebar", keys: "Ctrl+Alt+S", enabled: true },
+                    { label: "Refresh All", keys: "Ctrl+R", enabled: true, sep-before: true },
+                    { label: "Refresh Feed", keys: "Ctrl+Shift+R", enabled: root.mode == 0 },
+                    { label: "Reset Pane Widths", keys: "Ctrl+0", enabled: true, sep-before: true },
+                ] : [
+                    { label: "Refresh All", keys: "Ctrl+R", enabled: true },
+                    { label: "Refresh Feed", keys: "Ctrl+Shift+R", enabled: root.mode == 0 },
+                    { label: "Reset Pane Widths", keys: "Ctrl+0", enabled: true, sep-before: true },
+                ];
+            }
+
+            Panel {
+                title: "ARTICLE";
+                entries: [
+                    { label: "Next Unread", keys: "N", enabled: true },
+                    { label: "Mark All Read", keys: "L", enabled: root.mode != 2 },
+                    { label: "Open in Browser", keys: "", enabled: root.mode != 2 },
+                ];
+            }
+        }
+    }
+}
+
+export component MenuActive inherits MenuMap { }
+
+export component MenuIdle inherits MenuMap {
+    mode: 2;
+}
+
+export component MenuFolder inherits MenuMap {
+    mode: 1;
+}
+
+export component MenuActiveNoSidebar inherits MenuMap {
+    with-sidebar: false;
+}

@@ -1,0 +1,183 @@
+// Design A: text toolbar, quiet panes.
+import { Palette, Button, Spinner } from "std-widgets.slint";
+import { SideList, ArtList, Reader, Sample, Split, ToolSep, MockTip } from "common.slint";
+
+export component DesignA inherits Window {
+    in property <bool> busy: false;
+    in property <bool> nothing-selected: false;
+    in property <bool> no-unread: false;
+    in property <bool> first-run: false;
+    in property <bool> one-source: false;
+    in property <bool> no-link: false;
+    in property <bool> show-tip: false;
+    // 0 none, 1 the splitter after the sidebar, 2 the splitter after the list
+    in property <int> focus-split: 0;
+    // 0 Refresh All, 1 Refresh Feed, 2 Mark All Read, 3 Next Unread, 4 Open in Browser
+    in property <int> tip-target: 0;
+    in-out property <length> sidebar-width: 220px;
+    in-out property <length> list-width: 320px;
+    preferred-width: 1100px;
+    preferred-height: 700px;
+    background: Palette.background;
+
+    // The article view keeps 290 px at least.
+    // The list gives way first, down to 160 px, then the sidebar, down to 140 px.
+    property <bool> busy-text: root.width >= 640px;
+    property <length> avail: root.width - 290px - 10px;
+    property <length> list-eff: max(160px, min(root.list-width, root.avail - root.sidebar-width));
+    property <length> side-eff: max(140px, min(root.sidebar-width, root.avail - root.list-eff));
+
+    VerticalLayout {
+        toolbar := Rectangle {
+            height: 48px;
+            background: Palette.alternate-background;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 14px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 6px;
+                Button {
+                    text: "Add Feed";
+                }
+
+                if root.width >= 680px : ToolSep { }
+
+                refresh-all := Button {
+                    text: "Refresh All";
+                    enabled: !root.busy;
+                    accessible-description: root.busy ? "A sync is running." : "";
+                }
+
+                refresh-feed := Button {
+                    text: "Refresh Feed";
+                    enabled: !root.busy && !root.nothing-selected;
+                    accessible-description: root.busy ? "A sync is running." : root.nothing-selected ? "Select a feed first." : "";
+                }
+
+                if root.width >= 680px : ToolSep { }
+
+                next-unread := Button {
+                    text: "Next Unread";
+                    enabled: !root.no-unread;
+                    accessible-description: root.no-unread ? "No unread articles." : "";
+                }
+
+                mark-read := Button {
+                    text: "Mark All Read";
+                    enabled: !root.nothing-selected;
+                    accessible-description: root.nothing-selected ? "Select a feed, folder or source first." : "";
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                if root.busy : HorizontalLayout {
+                    spacing: 6px;
+                    // The app uses an indeterminate Spinner, which stops when the sync ends.
+                    // A screenshot freezes it at one frame.
+                    Rectangle {
+                        Spinner {
+                            indeterminate: false;
+                            progress: 0.75;
+                            accessible-label: "Sync running";
+                        }
+
+                        // Overflow rule: below 640 px the text goes, and the spinner keeps the tooltip.
+                        if !root.busy-text : Tooltip {
+                            text: @markdown("Syncing…");
+                        }
+                    }
+
+                    if root.busy-text : Text {
+                        text: "Syncing…";
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        color: Palette.foreground.with-alpha(85%);
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Palette.border;
+            }
+        }
+
+        HorizontalLayout {
+            SideList {
+                width: root.side-eff;
+                rows: root.first-run ? [] : root.one-source ? Sample.sidebar-one : root.nothing-selected ? Sample.sidebar-empty : root.no-unread ? Sample.sidebar-read : Sample.sidebar;
+                empty-text: "No feeds yet. Use Add Feed or Import OPML.";
+            }
+
+            Split { label: "Resize sidebar"; value: root.side-eff; focused: root.focus-split == 1; }
+
+            ArtList {
+                width: root.list-eff;
+                rows: root.nothing-selected ? [] : root.no-unread ? Sample.articles-read : Sample.articles;
+                // Narrow rule: below 240 px the feed name drops and the meta line shows the date only.
+                show-feed: root.list-eff >= 240px;
+                has-focus: root.focus-split == 0;
+                empty-text: root.first-run ? "No articles yet." : "Select a feed, folder or source to see its articles.";
+            }
+
+            Split { label: "Resize article list"; value: root.list-eff; minimum: 160px; focused: root.focus-split == 2; }
+
+            Reader {
+                horizontal-stretch: 1;
+                open-button: true;
+                open-enabled: !root.no-link;
+                has-article: !root.nothing-selected;
+            }
+        }
+    }
+
+    if root.show-tip : MockTip {
+        x: root.tip-target == 4 ? root.side-eff + root.list-eff + 10px + 24px
+            : (root.tip-target == 0 ? refresh-all.absolute-position.x : root.tip-target == 1 ? refresh-feed.absolute-position.x : root.tip-target == 2 ? mark-read.absolute-position.x : next-unread.absolute-position.x) + 8px;
+        y: root.tip-target == 4 ? 168px : 48px;
+        reason: root.tip-target == 0 ? "A sync is running." : root.tip-target == 1 ? "Select a feed first." : root.tip-target == 2 ? "Select a feed, folder or source first." : root.tip-target == 3 ? "No unread articles." : "This article has no link.";
+    }
+}
+
+export component AMain inherits DesignA { }
+
+export component ABusy inherits DesignA {
+    busy: true;
+    show-tip: true;
+}
+
+export component AEmpty inherits DesignA {
+    nothing-selected: true;
+    show-tip: true;
+    tip-target: 1;
+}
+
+export component ANoUnread inherits DesignA {
+    no-unread: true;
+    show-tip: true;
+    tip-target: 3;
+}
+
+export component ANoLink inherits DesignA {
+    no-link: true;
+    show-tip: true;
+    tip-target: 4;
+}
+
+export component AFocus inherits DesignA {
+    focus-split: 1;
+}
+
+export component AFirst inherits DesignA {
+    first-run: true;
+    nothing-selected: true;
+    no-unread: true;
+}
+
+export component AOneSource inherits DesignA {
+    one-source: true;
+}

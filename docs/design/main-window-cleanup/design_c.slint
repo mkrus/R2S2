@@ -1,0 +1,247 @@
+// Design C: toolbar clusters aligned with the panes, comfortable rows.
+import { Palette, Button, Spinner } from "std-widgets.slint";
+import { SideList, ArtList, Reader, Sample, Split, MockTip, Hairline } from "common.slint";
+
+export component DesignC inherits Window {
+    in property <bool> busy: false;
+    in property <bool> nothing-selected: false;
+    in property <bool> no-unread: false;
+    in property <bool> first-run: false;
+    in property <bool> no-link: false;
+    in property <bool> show-tip: false;
+    // 0 none, 1 the splitter after the sidebar, 2 the splitter after the list
+    in property <int> focus-split: 0;
+    // 0 Refresh All, 1 Refresh Feed, 2 Mark All Read, 3 Next Unread, 4 Open in Browser
+    in property <int> tip-target: 0;
+    in-out property <length> sidebar-width: 220px;
+    in-out property <length> list-width: 320px;
+    preferred-width: 1100px;
+    preferred-height: 700px;
+    background: Palette.background;
+
+    // The article view keeps 290 px at least.
+    // The list gives way first, down to 160 px, then the sidebar, down to 140 px.
+    property <length> avail: root.width - 290px - 10px;
+    property <length> list-eff: max(160px, min(root.list-width, root.avail - root.sidebar-width));
+    property <length> side-eff: max(140px, min(root.sidebar-width, root.avail - root.list-eff));
+    property <length> view-w: root.width - root.side-eff - root.list-eff - 10px;
+    // Narrow-toolbar rule: a group drops its labels when its pane is narrow.
+    property <bool> list-labels: root.list-eff >= 300px;
+    property <bool> view-labels: root.view-w >= 200px;
+    // The busy text shows only when the view group has room, so the Open in Browser button keeps its shape.
+    property <bool> busy-text: root.view-w >= 360px;
+
+    VerticalLayout {
+        Rectangle {
+            height: 52px;
+            background: Palette.alternate-background;
+            HorizontalLayout {
+                // Over the sidebar.
+                Rectangle {
+                    width: root.side-eff + 5px;
+                    clip: true;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 4px;
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 2px;
+                        Button {
+                            icon: @image-url("icons/lucide/plus.svg");
+                            colorize-icon: true;
+                            accessible-label: "Add Feed";
+                        }
+
+                        refresh-all := Button {
+                            icon: @image-url("icons/lucide/refresh-cw.svg");
+                            colorize-icon: true;
+                            enabled: !root.busy;
+                            accessible-label: "Refresh All";
+                            accessible-description: root.busy ? "A sync is running." : "";
+                        }
+
+                        refresh-feed := Button {
+                            icon: @image-url("icons/lucide/list-restart.svg");
+                            colorize-icon: true;
+                            enabled: !root.busy && !root.nothing-selected;
+                            accessible-label: "Refresh Feed";
+                            accessible-description: root.busy ? "A sync is running." : root.nothing-selected ? "Select a feed first." : "";
+                        }
+                    }
+                }
+
+                // Over the article list.
+                Rectangle {
+                    width: root.list-eff + 5px;
+                    clip: true;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 4px;
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 4px;
+                        next-unread := Button {
+                            icon: @image-url("icons/lucide/skip-forward.svg");
+                            colorize-icon: true;
+                            text: root.list-labels ? "Next Unread" : "";
+                            enabled: !root.no-unread;
+                            accessible-label: "Next Unread";
+                            accessible-description: root.no-unread ? "No unread articles." : "";
+                        }
+
+                        mark-read := Button {
+                            icon: @image-url("icons/lucide/check-check.svg");
+                            colorize-icon: true;
+                            text: root.list-labels ? "Mark All Read" : "";
+                            enabled: !root.nothing-selected;
+                            accessible-label: "Mark All Read";
+                            accessible-description: root.nothing-selected ? "Select a feed, folder or source first." : "";
+                        }
+                    }
+                }
+
+                // Over the article view.
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 12px;
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 8px;
+                        open-btn := Button {
+                            icon: @image-url("icons/lucide/external-link.svg");
+                            colorize-icon: true;
+                            text: root.view-labels ? "Open in Browser" : "";
+                            enabled: !root.nothing-selected && !root.no-link;
+                            accessible-label: "Open in Browser";
+                            accessible-description: root.nothing-selected ? "Select an article first." : root.no-link ? "This article has no link." : "";
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+
+                        if root.busy : HorizontalLayout {
+                            spacing: 6px;
+                            // The app uses an indeterminate Spinner, which stops when the sync ends.
+                            // A screenshot freezes it at one frame.
+                            Rectangle {
+                                Spinner {
+                                    indeterminate: false;
+                                    progress: 0.75;
+                                    accessible-label: "Sync running";
+                                }
+
+                                // With the text dropped, the spinner shows it on hover.
+                                if !root.busy-text : Tooltip {
+                                    text: @markdown("Syncing…");
+                                }
+                            }
+
+                            if root.busy-text : Text {
+                                text: "Syncing…";
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                color: Palette.foreground.with-alpha(85%);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pane dividers continue into the toolbar.
+            Rectangle {
+                x: root.side-eff + 2px;
+                width: 1px;
+                background: Palette.foreground.with-alpha(50%);
+            }
+
+            Rectangle {
+                x: root.side-eff + 5px + root.list-eff + 2px;
+                width: 1px;
+                background: Palette.foreground.with-alpha(50%);
+            }
+
+            Hairline {
+                y: parent.height - 1px;
+            }
+        }
+
+        HorizontalLayout {
+            SideList {
+                width: root.side-eff;
+                rows: root.first-run ? [] : root.nothing-selected ? Sample.sidebar-empty : root.no-unread ? Sample.sidebar-read : Sample.sidebar;
+                empty-text: "No feeds yet. Use Add Feed or Import OPML.";
+                h-source: 42px;
+                h-folder: 38px;
+                h-feed: 34px;
+            }
+
+            Split { label: "Resize sidebar"; value: root.side-eff; focused: root.focus-split == 1; }
+
+            ArtList {
+                width: root.list-eff;
+                rows: root.nothing-selected ? [] : root.no-unread ? Sample.articles-read : Sample.articles;
+                row-height: 68px;
+                title-lines: 2;
+                title-size: 14px;
+                // Narrow rule: below 240 px the feed name drops and the meta line shows the date only.
+                show-feed: root.list-eff >= 240px;
+                dot: true;
+                has-focus: root.focus-split == 0;
+                empty-text: root.first-run ? "No articles yet." : "Select a feed, folder or source to see its articles.";
+            }
+
+            Split { label: "Resize article list"; value: root.list-eff; minimum: 160px; focused: root.focus-split == 2; }
+
+            Reader {
+                horizontal-stretch: 1;
+                has-article: !root.nothing-selected;
+            }
+        }
+    }
+
+    if root.show-tip : MockTip {
+        x: (root.tip-target == 0 ? refresh-all.absolute-position.x : root.tip-target == 1 ? refresh-feed.absolute-position.x : root.tip-target == 2 ? mark-read.absolute-position.x : root.tip-target == 3 ? next-unread.absolute-position.x : open-btn.absolute-position.x) - 4px;
+        y: 52px;
+        name: root.tip-target == 0 ? "Refresh All" : root.tip-target == 1 ? "Refresh Feed" : root.tip-target == 2 ? "Mark All Read" : root.tip-target == 3 ? "Next Unread" : "Open in Browser";
+        reason: root.tip-target == 0 ? "A sync is running." : root.tip-target == 1 ? "Select a feed first." : root.tip-target == 2 ? "Select a feed, folder or source first." : root.tip-target == 3 ? "No unread articles." : (root.no-link ? "This article has no link." : "Select an article first.");
+    }
+}
+
+export component CMain inherits DesignC { }
+
+export component CBusy inherits DesignC {
+    busy: true;
+    show-tip: true;
+}
+
+export component CEmpty inherits DesignC {
+    nothing-selected: true;
+    show-tip: true;
+    tip-target: 1;
+}
+
+export component CNoUnread inherits DesignC {
+    no-unread: true;
+    show-tip: true;
+    tip-target: 3;
+}
+
+export component CFocus inherits DesignC {
+    focus-split: 1;
+}
+
+export component CNoLink inherits DesignC {
+    no-link: true;
+    show-tip: true;
+    tip-target: 4;
+}
+
+export component CFirst inherits DesignC {
+    first-run: true;
+    nothing-selected: true;
+    no-unread: true;
+}

@@ -1,0 +1,56 @@
+// The removal confirmation, as a std-widgets Dialog.
+// Dialog puts the buttons in the platform's order.
+// Cancel is a StandardButton.
+// The real dialog adds an Escape KeyBinding that hides it, as the rename dialog does.
+import { Palette, Button, StandardButton } from "std-widgets.slint";
+
+component Confirm inherits Dialog {
+    in property <string> subject;
+    in property <string> detail;
+    title: "Remove";
+    // Cancel has the initial focus, so Enter does not remove.
+    forward-focus: cancel-button;
+    preferred-width: 380px;
+    preferred-height: 170px;
+    // Dialog takes its padding from the style metrics, which is 0 here, so the dialog sets it.
+    padding: 20px;
+    VerticalLayout {
+        padding: 0px;
+        spacing: 8px;
+        Text {
+            text: root.subject;
+            font-size: 14px;
+            font-weight: 700;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        Text {
+            text: root.detail;
+            font-size: 13px;
+            wrap: word-wrap;
+            color: Palette.foreground.with-alpha(85%);
+        }
+    }
+
+    cancel-button := StandardButton {
+        kind: cancel;
+    }
+
+    Button {
+        text: "Remove";
+        dialog-button-role: action;
+    }
+}
+
+export component ConfirmFeed inherits Confirm {
+    title: "Remove Feed";
+    subject: "Remove the feed “Hacker News”?";
+    detail: "Its articles are removed with it. This removes it from R2S2 only.";
+}
+
+export component ConfirmSource inherits Confirm {
+    title: "Remove Source";
+    subject: "Remove the source “Feedly”?";
+    detail: "Its feeds, its folders and their articles are removed with it. This removes it from R2S2 only; your Feedly account does not change.";
+}

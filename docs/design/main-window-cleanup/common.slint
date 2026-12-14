@@ -1,0 +1,449 @@
+// Shared pieces of the three main-window designs.
+// Sample data only: no part of this file touches the app or its database.
+import { Palette, Button, Spinner } from "std-widgets.slint";
+
+// Text color for a selected row.
+// Sel.text is light gray in the cupertino style (4.06:1 on its accent).
+// This picks black or white by the accent's lightness, so the pair stays above 4.5:1 in every style.
+export global Sel {
+    out property <color> accent: Palette.accent-background;
+    out property <color> text: root.accent.to-oklch().lightness > 0.58 ? #000000 : #ffffff;
+    // Focus mark: the accent mixed half and half with the text color, for 3:1 or more in every style.
+    out property <brush> focus: Palette.accent-background.mix(Palette.foreground, 0.5);
+}
+
+export enum Kind { source, folder, feed }
+
+export struct SideRow {
+    kind: Kind,
+    title: string,
+    unread: int,
+    expanded: bool,
+    indent: int,
+    selected: bool,
+}
+
+export struct ArtRow {
+    title: string,
+    feed: string,
+    date: string,
+    read: bool,
+    selected: bool,
+}
+
+export global Sample {
+    out property <[SideRow]> sidebar: [
+        { kind: Kind.source, title: "Local", unread: 0, expanded: true, indent: 0, selected: false },
+        { kind: Kind.folder, title: "Tech", unread: 55, expanded: true, indent: 1, selected: true },
+        { kind: Kind.feed, title: "Ars Technica", unread: 12, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Hacker News", unread: 41, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Rust Blog", unread: 2, expanded: false, indent: 2, selected: false },
+        { kind: Kind.folder, title: "News", unread: 8, expanded: false, indent: 1, selected: false },
+        { kind: Kind.folder, title: "Unfiled", unread: 0, expanded: true, indent: 1, selected: false },
+        { kind: Kind.feed, title: "Daring Fireball", unread: 0, expanded: false, indent: 2, selected: false },
+        { kind: Kind.source, title: "Feedly", unread: 0, expanded: true, indent: 0, selected: false },
+        { kind: Kind.folder, title: "Design", unread: 6, expanded: true, indent: 1, selected: false },
+        { kind: Kind.feed, title: "A List Apart", unread: 3, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Smashing Magazine", unread: 3, expanded: false, indent: 2, selected: false },
+    ];
+    out property <[SideRow]> sidebar-one: [
+        { kind: Kind.folder, title: "Tech", unread: 55, expanded: true, indent: 0, selected: true },
+        { kind: Kind.feed, title: "Ars Technica", unread: 12, expanded: false, indent: 1, selected: false },
+        { kind: Kind.feed, title: "Hacker News", unread: 41, expanded: false, indent: 1, selected: false },
+        { kind: Kind.feed, title: "Rust Blog", unread: 2, expanded: false, indent: 1, selected: false },
+        { kind: Kind.folder, title: "News", unread: 8, expanded: false, indent: 0, selected: false },
+        { kind: Kind.folder, title: "Unfiled", unread: 0, expanded: true, indent: 0, selected: false },
+        { kind: Kind.feed, title: "Daring Fireball", unread: 0, expanded: false, indent: 1, selected: false },
+    ];
+    out property <[SideRow]> sidebar-source: [
+        { kind: Kind.source, title: "Local", unread: 0, expanded: true, indent: 0, selected: false },
+        { kind: Kind.folder, title: "Tech", unread: 55, expanded: true, indent: 1, selected: false },
+        { kind: Kind.feed, title: "Ars Technica", unread: 12, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Hacker News", unread: 41, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Rust Blog", unread: 2, expanded: false, indent: 2, selected: false },
+        { kind: Kind.folder, title: "News", unread: 8, expanded: false, indent: 1, selected: false },
+        { kind: Kind.folder, title: "Unfiled", unread: 0, expanded: true, indent: 1, selected: false },
+        { kind: Kind.feed, title: "Daring Fireball", unread: 0, expanded: false, indent: 2, selected: false },
+        { kind: Kind.source, title: "Feedly", unread: 6, expanded: true, indent: 0, selected: true },
+        { kind: Kind.folder, title: "Design", unread: 6, expanded: true, indent: 1, selected: false },
+        { kind: Kind.feed, title: "A List Apart", unread: 3, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Smashing Magazine", unread: 3, expanded: false, indent: 2, selected: false },
+    ];
+    out property <[ArtRow]> articles-source: [
+        { title: "Designing for the long tail of screen sizes", feed: "A List Apart", date: "Today, 07:30", read: false, selected: false },
+        { title: "Variable fonts, five years later", feed: "Smashing Magazine", date: "Today, 06:55", read: false, selected: false },
+        { title: "Color contrast you can measure", feed: "A List Apart", date: "Yesterday, 15:10", read: false, selected: false },
+        { title: "A calmer approach to motion in interfaces", feed: "Smashing Magazine", date: "Yesterday, 09:45", read: true, selected: false },
+        { title: "Content first, always", feed: "A List Apart", date: "Mon, 12:00", read: true, selected: false },
+        { title: "What a design system costs to keep", feed: "Smashing Magazine", date: "Sun, 18:20", read: true, selected: false },
+    ];
+    out property <[SideRow]> sidebar-read: [
+        { kind: Kind.source, title: "Local", unread: 0, expanded: true, indent: 0, selected: false },
+        { kind: Kind.folder, title: "Tech", unread: 0, expanded: true, indent: 1, selected: true },
+        { kind: Kind.feed, title: "Ars Technica", unread: 0, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Hacker News", unread: 0, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Rust Blog", unread: 0, expanded: false, indent: 2, selected: false },
+        { kind: Kind.folder, title: "News", unread: 0, expanded: false, indent: 1, selected: false },
+        { kind: Kind.folder, title: "Unfiled", unread: 0, expanded: true, indent: 1, selected: false },
+        { kind: Kind.feed, title: "Daring Fireball", unread: 0, expanded: false, indent: 2, selected: false },
+        { kind: Kind.source, title: "Feedly", unread: 0, expanded: true, indent: 0, selected: false },
+        { kind: Kind.folder, title: "Design", unread: 0, expanded: true, indent: 1, selected: false },
+        { kind: Kind.feed, title: "A List Apart", unread: 0, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Smashing Magazine", unread: 0, expanded: false, indent: 2, selected: false },
+    ];
+    out property <[SideRow]> sidebar-empty: [
+        { kind: Kind.source, title: "Local", unread: 0, expanded: true, indent: 0, selected: false },
+        { kind: Kind.folder, title: "Tech", unread: 55, expanded: true, indent: 1, selected: false },
+        { kind: Kind.feed, title: "Ars Technica", unread: 12, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Hacker News", unread: 41, expanded: false, indent: 2, selected: false },
+        { kind: Kind.feed, title: "Rust Blog", unread: 2, expanded: false, indent: 2, selected: false },
+        { kind: Kind.folder, title: "News", unread: 8, expanded: false, indent: 1, selected: false },
+        { kind: Kind.source, title: "Feedly", unread: 0, expanded: true, indent: 0, selected: false },
+        { kind: Kind.folder, title: "Design", unread: 6, expanded: true, indent: 1, selected: false },
+    ];
+    out property <[ArtRow]> articles: [
+        { title: "Rust 1.94 released: let-chains in more places", feed: "Rust Blog", date: "Today, 09:12", read: false, selected: false },
+        { title: "Why the new Linux scheduler matters for desktop users", feed: "Ars Technica", date: "Today, 08:40", read: false, selected: false },
+        { title: "Show HN: A tiny RSS reader that runs in 2 MB of RAM", feed: "Hacker News", date: "Yesterday, 18:20", read: false, selected: true },
+        { title: "Slint 1.20 brings tooltips and selectable styled text", feed: "Slint Blog", date: "Yesterday, 11:05", read: true, selected: false },
+        { title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere", feed: "Ars Technica", date: "Mon, 16:48", read: true, selected: false },
+        { title: "Ask HN: What do you use to keep up with blogs?", feed: "Hacker News", date: "Mon, 09:31", read: false, selected: false },
+        { title: "Notes on a faster SQLite for small apps", feed: "Hacker News", date: "Sun, 21:02", read: true, selected: false },
+        { title: "The case for boring technology, ten years on", feed: "Ars Technica", date: "Sun, 14:15", read: true, selected: false },
+        { title: "Cargo adds a build timings overview", feed: "Rust Blog", date: "Sat, 10:00", read: true, selected: false },
+        { title: "What changed in Wayland this year", feed: "Ars Technica", date: "Fri, 17:30", read: true, selected: false },
+    ];
+    out property <[ArtRow]> articles-read: [
+        { title: "Rust 1.94 released: let-chains in more places", feed: "Rust Blog", date: "Today, 09:12", read: true, selected: false },
+        { title: "Why the new Linux scheduler matters for desktop users", feed: "Ars Technica", date: "Today, 08:40", read: true, selected: false },
+        { title: "Show HN: A tiny RSS reader that runs in 2 MB of RAM", feed: "Hacker News", date: "Yesterday, 18:20", read: true, selected: true },
+        { title: "Slint 1.20 brings tooltips and selectable styled text", feed: "Slint Blog", date: "Yesterday, 11:05", read: true, selected: false },
+        { title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere", feed: "Ars Technica", date: "Mon, 16:48", read: true, selected: false },
+        { title: "Ask HN: What do you use to keep up with blogs?", feed: "Hacker News", date: "Mon, 09:31", read: true, selected: false },
+        { title: "Notes on a faster SQLite for small apps", feed: "Hacker News", date: "Sun, 21:02", read: true, selected: false },
+        { title: "The case for boring technology, ten years on", feed: "Ars Technica", date: "Sun, 14:15", read: true, selected: false },
+        { title: "Cargo adds a build timings overview", feed: "Rust Blog", date: "Sat, 10:00", read: true, selected: false },
+        { title: "What changed in Wayland this year", feed: "Ars Technica", date: "Fri, 17:30", read: true, selected: false },
+    ];
+}
+
+// A Lucide icon, drawn in a theme color.
+export component Icon inherits Image {
+    in property <brush> tint: Palette.foreground;
+    colorize: tint;
+    image-fit: contain;
+    accessible-role: none;
+}
+
+export component VSep inherits Rectangle {
+    width: 1px;
+    background: Palette.border;
+}
+
+// A thin divider between toolbar groups.
+export component ToolSep inherits Rectangle {
+    width: 13px;
+    Rectangle {
+        width: 1px;
+        height: 22px;
+        background: Palette.border;
+    }
+}
+
+export component Hairline inherits Rectangle {
+    height: 1px;
+    background: Palette.border;
+}
+
+// Static stand-in for a hover tooltip: a screenshot cannot hover.
+export component MockTip inherits Rectangle {
+    in property <string> name;
+    in property <string> reason;
+    background: Palette.alternate-background;
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 4px;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: #00000040;
+    drop-shadow-offset-y: 2px;
+    width: max(tip-text.preferred-width, 120px) + 20px;
+    height: tip-text.preferred-height + 14px;
+    tip-text := VerticalLayout {
+        x: 10px;
+        y: 7px;
+        width: parent.width - 20px;
+        spacing: 2px;
+        if root.name != "" : Text {
+            text: root.name;
+            font-size: 12px;
+            font-weight: 700;
+            color: Palette.foreground;
+        }
+        if root.reason != "" : Text {
+            text: root.reason;
+            font-size: 12px;
+            color: Palette.foreground.with-alpha(85%);
+        }
+    }
+}
+
+// The sidebar rows. Row heights and indent are set by the design.
+export component SideList inherits Rectangle {
+    in property <[SideRow]> rows;
+    in property <length> h-source: 38px;
+    in property <length> h-folder: 34px;
+    in property <length> h-feed: 28px;
+    in property <bool> has-focus: false;
+    in property <string> empty-text: "";
+    background: Palette.alternate-background;
+    clip: true;
+
+    if root.rows.length == 0 : Text {
+        text: root.empty-text;
+        wrap: word-wrap;
+        font-size: 13px;
+        color: Palette.foreground.with-alpha(70%);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width - 32px;
+    }
+
+    VerticalLayout {
+        alignment: start;
+        for r in root.rows : Rectangle {
+            height: r.kind == Kind.source ? root.h-source : r.kind == Kind.folder ? root.h-folder : root.h-feed;
+            background: r.selected ? Palette.accent-background : transparent;
+            HorizontalLayout {
+                padding-left: 4px + r.indent * 10px;
+                padding-right: 10px;
+                // 24 x 24 minimum target for the chevron (WCAG 2.2, 2.5.8).
+                Rectangle {
+                    width: 24px;
+                    if r.kind != Kind.feed : Icon {
+                        width: 14px;
+                        height: 14px;
+                        source: r.expanded ? @image-url("icons/lucide/chevron-down.svg") : @image-url("icons/lucide/chevron-right.svg");
+                        tint: r.selected ? Sel.text : Palette.foreground.with-alpha(70%);
+                    }
+                }
+
+                Text {
+                    text: r.title;
+                    font-size: 13px;
+                    font-weight: r.kind == Kind.source ? 800 : r.kind == Kind.folder ? 700 : 400;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    color: r.selected ? Sel.text : Palette.foreground;
+                }
+
+                // The count keeps its width and an 8 px gap; only the title is cut.
+                Rectangle {
+                    width: r.unread > 0 ? count.preferred-width + 8px : 0px;
+                    count := Text {
+                        x: 8px;
+                        visible: r.unread > 0;
+                        text: "\{r.unread}";
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        color: r.selected ? Sel.text : Palette.foreground.with-alpha(70%);
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        border-width: root.has-focus ? 2px : 0px;
+        border-color: Sel.focus;
+    }
+}
+
+// The article rows.
+// title-lines: 1 or 2 lines of title.
+// show-feed: put the feed name in the meta line.
+// dot: show an unread dot.
+export component ArtList inherits Rectangle {
+    in property <[ArtRow]> rows;
+    in property <length> row-height: 56px;
+    in property <int> title-lines: 1;
+    in property <length> title-size: 13px;
+    in property <bool> show-feed: false;
+    in property <bool> dot: false;
+    in property <bool> has-focus: false;
+    in property <string> empty-text: "";
+    background: Palette.background;
+    clip: true;
+
+    if root.rows.length == 0 : Text {
+        text: root.empty-text;
+        wrap: word-wrap;
+        font-size: 13px;
+        color: Palette.foreground.with-alpha(70%);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width - 32px;
+    }
+
+    VerticalLayout {
+        alignment: start;
+        for r in root.rows : Rectangle {
+            height: root.row-height;
+            background: r.selected ? Palette.accent-background : transparent;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                if root.dot : VerticalLayout {
+                    alignment: start;
+                    padding-top: 12px;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: r.read ? transparent : (r.selected ? Sel.text : Palette.accent-background);
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    // The title keeps its own lines, up to title-lines, and the meta line follows it.
+                    Rectangle {
+                        clip: true;
+                        height: min(title-text.preferred-height, root.title-lines * (root.title-size + 5px));
+                        title-text := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: r.title;
+                            wrap: root.title-lines == 1 ? no-wrap : word-wrap;
+                            overflow: elide;
+                            font-size: root.title-size;
+                            font-weight: r.read ? 400 : 700;
+                            color: r.selected ? Sel.text
+                                : (r.read ? Palette.foreground.with-alpha(70%) : Palette.foreground);
+                        }
+                    }
+
+                    Text {
+                        text: root.show-feed ? "\{r.feed} · \{r.date}" : r.date;
+                        font-size: 12px;
+                        overflow: elide;
+                        color: r.selected ? Sel.text : Palette.foreground.with-alpha(70%);
+                    }
+                }
+            }
+
+            Hairline {
+                y: parent.height - 1px;
+            }
+        }
+    }
+
+    Rectangle {
+        border-width: root.has-focus ? 2px : 0px;
+        border-color: Sel.focus;
+    }
+}
+
+// The article view. Body column is capped at 680 px for line length.
+export component Reader inherits Rectangle {
+    in property <bool> has-article: true;
+    in property <bool> open-button: false;
+    in property <bool> open-enabled: true;
+    in property <string> meta: "Hacker News · Yesterday, 18:20";
+    background: Palette.background;
+    clip: true;
+
+    if !root.has-article : Text {
+        text: "Select an article";
+        font-size: 14px;
+        color: Palette.foreground.with-alpha(70%);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    if root.has-article : HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            max-width: 680px;
+            horizontal-stretch: 1;
+            alignment: start;
+            padding: 24px;
+            spacing: 10px;
+            Text {
+                text: "Show HN: A tiny RSS reader that runs in 2 MB of RAM";
+                font-size: 20px;
+                font-weight: 700;
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+
+            Text {
+                text: root.meta;
+                font-size: 12px;
+                color: Palette.foreground.with-alpha(70%);
+            }
+
+            if root.open-button : HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: "Open in Browser";
+                    enabled: root.open-enabled;
+                    accessible-description: root.open-enabled ? "" : "This article has no link.";
+                }
+            }
+
+            Hairline { }
+
+            Text {
+                text: "I wrote this reader because every other one I tried wanted a browser engine. It keeps feeds in a single file, fetches in the background, and never blocks the window while it parses.";
+                font-size: 15px;
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+
+            Text {
+                text: "The parser streams each feed and drops anything it does not show. A feed with a thousand items costs about as much memory as one with ten.";
+                font-size: 15px;
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+
+            Text {
+                text: "Sync runs on its own thread. The window only hears about it when a feed has changed, so a slow server never freezes the list you are reading.";
+                font-size: 15px;
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+        }
+    }
+}
+
+// A 5 px splitter like the app's.
+// A 5 px splitter that takes keyboard focus.
+// The line is the text color at 50% alpha: 3:1 or more against both pane colors, in light and dark.
+// Palette.border has 1.3:1 in dark, which is too low for a control that can be dragged.
+// With focus, the line is 3 px wide in the focus color (Sel.focus).
+// It reports the slider role, so a screen reader reads its label and width.
+export component Split inherits Rectangle {
+    in property <string> label: "Resize pane";
+    in property <length> value: 220px;
+    in property <length> minimum: 140px;
+    in property <length> maximum: 600px;
+    in property <bool> focused: false;
+    width: 5px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-orientation: horizontal;
+    accessible-value: "\{root.value / 1px}";
+    accessible-value-minimum: root.minimum / 1px;
+    accessible-value-maximum: root.maximum / 1px;
+    accessible-value-step: 16;
+    Rectangle {
+        x: root.focused ? 1px : 2px;
+        width: root.focused ? 3px : 1px;
+        background: root.focused ? Sel.focus : Palette.foreground.with-alpha(50%);
+    }
+}
