@@ -1368,49 +1368,13 @@ fn center_dialog_on_parent(
 }
 
 
-// ── Entry point ───────────────────────────────────────────────────────────────
+/// The id of the first unread article of the list, or of the top article when all are read.
+fn first_unread_or_top(articles: &[Article]) -> Option<i64> {
+    articles.iter().find(|a| !a.is_read).or(articles.first()).map(|a| a.id)
+}
 
-pub fn run() -> anyhow::Result<()> {
-    let path = db_path();
-    log::info!("database: {}", path.display());
-
-    let store = SqliteStore::open(&path)?;
-
-    let window_state = WindowState::load(&store)?;
-    let saved = SavedSelection::load(&store)?;
-
-    let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel::<SyncCommand>();
-
-    let feed_model: Rc<VecModel<FeedListItem>> = Rc::new(VecModel::default());
-    let article_model: Rc<VecModel<ArticleItem>> = Rc::new(VecModel::default());
-
-    let window = AppWindow::new()?;
-    // Before the first layout, which reads the shown widths and the colors.
-    connect_layout(&window);
-    connect_colors(&window);
-    restore_pane_widths(&window, &store)?;
-    restore_sidebar_visible(&window, &store)?;
-    window.set_feed_items(ModelRc::from(feed_model.clone()));
-    window.set_article_items(ModelRc::from(article_model.clone()));
-
-    let state = Rc::new(RefCell::new(AppState {
-        store,
-        feed_model,
-        article_model,
-        tx_cmd,
-        source_states: Vec::new(),
-        feed_unread: HashMap::new(),
-        current_articles: Vec::new(),
-        selected_article: None,
-        current_article_link: None,
-        selected: Selection::None,
-        sync_running: false,
-    }));
-
-    state.borrow_mut().reload_sidebar();
-
-    // ── Callbacks ─────────────────────────────────────────────────────────────
-
+/// Connect the sidebar rows, the toggles and the article selection.
+fn connect_selection(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.on_feed_selected({
         let state = state.clone();
         let window_weak = window.as_weak();
@@ -1476,12 +1440,6 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
-    // ── Remove feed ───────────────────────────────────────────────────────────
-
-    connect_removal(&window, &state);
-
-    // ── Source toggle ────────────────────────────────────────────────────
-
     window.on_source_toggled({
         let state = state.clone();
         move |id| {
@@ -1497,6 +1455,94 @@ pub fn run() -> anyhow::Result<()> {
             s.reload_sidebar();
         }
     });
+
+    window.on_article_selected({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |id| {
+            if let Some(win) = window_weak.upgrade() {
+                select_article_in_window(&state, &win, id);
+            }
+        }
+    });
+
+    window.on_open_first_article({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let Some(win) = window_weak.upgrade() else { return };
+            let id = first_unread_or_top(&state.borrow().current_articles);
+            if let Some(id) = id {
+                win.invoke_article_selected(id as i32);
+            }
+        }
+    });
+
+    window.on_navigate_sidebar({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |delta| {
+            let Some(win) = window_weak.upgrade() else { return };
+            let item = state.borrow().sidebar_step_target(delta);
+            match item {
+                Some(item) if item.kind == SidebarKind::Folder => {
+                    win.invoke_folder_selected(item.source_id, item.id);
+                }
+                Some(item) if item.kind == SidebarKind::Feed => win.invoke_feed_selected(item.id),
+                _ => {}
+            }
+        }
+    });
+}
+
+// ── Entry point ───────────────────────────────────────────────────────────────
+
+pub fn run() -> anyhow::Result<()> {
+    let path = db_path();
+    log::info!("database: {}", path.display());
+
+    let store = SqliteStore::open(&path)?;
+
+    let window_state = WindowState::load(&store)?;
+    let saved = SavedSelection::load(&store)?;
+
+    let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel::<SyncCommand>();
+
+    let feed_model: Rc<VecModel<FeedListItem>> = Rc::new(VecModel::default());
+    let article_model: Rc<VecModel<ArticleItem>> = Rc::new(VecModel::default());
+
+    let window = AppWindow::new()?;
+    // Before the first layout, which reads the shown widths and the colors.
+    connect_layout(&window);
+    connect_colors(&window);
+    restore_pane_widths(&window, &store)?;
+    restore_sidebar_visible(&window, &store)?;
+    window.set_feed_items(ModelRc::from(feed_model.clone()));
+    window.set_article_items(ModelRc::from(article_model.clone()));
+
+    let state = Rc::new(RefCell::new(AppState {
+        store,
+        feed_model,
+        article_model,
+        tx_cmd,
+        source_states: Vec::new(),
+        feed_unread: HashMap::new(),
+        current_articles: Vec::new(),
+        selected_article: None,
+        current_article_link: None,
+        selected: Selection::None,
+        sync_running: false,
+    }));
+
+    state.borrow_mut().reload_sidebar();
+
+    // ── Callbacks ─────────────────────────────────────────────────────────────
+
+    connect_selection(&window, &state);
+
+    // ── Remove feed ───────────────────────────────────────────────────────────
+
+    connect_removal(&window, &state);
 
     // ── Rename folder ─────────────────────────────────────────────────────────
 
@@ -1571,16 +1617,6 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
-    window.on_article_selected({
-        let state = state.clone();
-        let window_weak = window.as_weak();
-        move |id| {
-            if let Some(win) = window_weak.upgrade() {
-                select_article_in_window(&state, &win, id);
-            }
-        }
-    });
-
     window.on_navigate_article({
         let state = state.clone();
         let window_weak = window.as_weak();
@@ -1595,22 +1631,6 @@ pub fn run() -> anyhow::Result<()> {
             // Release the borrow before firing the shared on_article_selected logic.
             drop(s);
             win.invoke_article_selected(next_id as i32);
-        }
-    });
-
-    window.on_navigate_sidebar({
-        let state = state.clone();
-        let window_weak = window.as_weak();
-        move |delta| {
-            let Some(win) = window_weak.upgrade() else { return };
-            let item = state.borrow().sidebar_step_target(delta);
-            match item {
-                Some(item) if item.kind == SidebarKind::Folder => {
-                    win.invoke_folder_selected(item.source_id, item.id);
-                }
-                Some(item) if item.kind == SidebarKind::Feed => win.invoke_feed_selected(item.id),
-                _ => {}
-            }
         }
     });
 
@@ -4490,5 +4510,215 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ── Open the first unread article ────────────────────────────────────────
+
+    fn read_article(feed_id: i64, guid: &str, is_read: bool) -> Article {
+        Article { is_read, ..article(feed_id, guid) }
+    }
+
+    #[test]
+    fn the_first_unread_article_is_the_first_one_the_list_shows() {
+        let list = [read_article(1, "a", true), read_article(1, "b", false), read_article(1, "c", false)];
+        let list: Vec<_> = list.into_iter().enumerate().map(|(i, a)| Article { id: i as i64 + 10, ..a }).collect();
+        assert_eq!(first_unread_or_top(&list), Some(11));
+    }
+
+    #[test]
+    fn the_top_article_is_the_one_to_open_when_all_are_read() {
+        let list = [read_article(1, "a", true), read_article(1, "b", true)];
+        let list: Vec<_> = list.into_iter().enumerate().map(|(i, a)| Article { id: i as i64 + 10, ..a }).collect();
+        assert_eq!(first_unread_or_top(&list), Some(10));
+    }
+
+    #[test]
+    fn an_empty_list_has_no_article_to_open() {
+        assert_eq!(first_unread_or_top(&[]), None);
+    }
+
+    struct SidebarFixture {
+        state: Rc<RefCell<AppState>>,
+        window: AppWindow,
+        folder: i64,
+        feed: i64,
+        feedly: i64,
+        empty_feed: i64,
+    }
+
+    /// Two sources.
+    /// The local one has the folder "News" with a feed of two unread articles, and an empty feed.
+    fn sidebar_fixture() -> SidebarFixture {
+        let mut s = test_state();
+        let feedly = feedly_source(&s);
+        let folder = s.store.insert_folder("News").unwrap();
+        let feed = s.store.insert_feed("https://a.example/feed", Some(folder)).unwrap();
+        let empty_feed = s.store.insert_feed("https://c.example/feed", Some(folder)).unwrap();
+        let other = s.store.insert_feed_in_source("https://b.example/feed", None, feedly).unwrap();
+        s.store.upsert_articles(&[article(feed, "a1"), article(feed, "a2")]).unwrap();
+        s.store.upsert_articles(&[article(other, "b1")]).unwrap();
+        s.reload_sidebar();
+        let window = crate::ui_test::new_window();
+        window.set_feed_items(ModelRc::from(s.feed_model.clone()));
+        window.set_article_items(ModelRc::from(s.article_model.clone()));
+        let state = Rc::new(RefCell::new(s));
+        connect_selection(&window, &state);
+        ui_state::refresh(&window, &state.borrow());
+        crate::ui_test::show(&window);
+        SidebarFixture { state, window, folder, feed, feedly, empty_feed }
+    }
+
+    impl SidebarFixture {
+        fn row_of(&self, kind: SidebarKind, id: i64) -> usize {
+            let s = self.state.borrow();
+            s.feed_model.iter().position(|i| i.kind == kind && i.id == id as i32).unwrap()
+        }
+
+        fn click_row(&self, kind: SidebarKind, id: i64) {
+            let row = self.row_of(kind, id);
+            let areas = i_slint_backend_testing::ElementQuery::from_root(&self.window)
+                .match_id("FeedList::main-area")
+                .find_all();
+            crate::ui_test::click(&areas[row]);
+        }
+
+        fn click_chevron(&self, kind: SidebarKind, id: i64) {
+            let row = self.row_of(kind, id);
+            let before = self.state.borrow().feed_model.iter().take(row)
+                .filter(|i| i.kind != SidebarKind::Feed).count();
+            let chevrons = i_slint_backend_testing::ElementQuery::from_root(&self.window)
+                .match_id("FeedList::chevron")
+                .find_all();
+            crate::ui_test::click(&chevrons[before]);
+        }
+
+        fn unread_in(&self, feed: i64) -> usize {
+            self.state.borrow().store.get_articles_for_feed(feed).unwrap().iter().filter(|a| !a.is_read).count()
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_feed_row_opens_the_first_unread_article_and_marks_it_read() {
+        let f = sidebar_fixture();
+        f.click_row(SidebarKind::Feed, f.feed);
+
+        let top = f.state.borrow().current_articles[0].id;
+        assert_eq!(f.window.get_selected_article_id(), top as i32);
+        assert!(f.window.get_article_has_content());
+        assert_eq!(f.unread_in(f.feed), 1);
+    }
+
+    #[test]
+    fn a_click_on_a_folder_row_opens_the_first_unread_article_and_marks_it_read() {
+        let f = sidebar_fixture();
+        f.click_row(SidebarKind::Folder, f.folder);
+
+        let top = f.state.borrow().current_articles[0].id;
+        assert_eq!(f.window.get_selected_article_id(), top as i32);
+        assert_eq!(f.unread_in(f.feed), 1);
+    }
+
+    #[test]
+    fn a_click_on_a_source_row_opens_the_first_unread_article_and_marks_it_read() {
+        let f = sidebar_fixture();
+        f.click_row(SidebarKind::Source, LOCAL_SOURCE_ID);
+
+        let top = f.state.borrow().current_articles[0].id;
+        assert_eq!(f.window.get_selected_article_id(), top as i32);
+        assert_eq!(f.unread_in(f.feed), 1);
+    }
+
+    #[test]
+    fn a_click_opens_the_top_article_when_no_article_is_unread() {
+        let f = sidebar_fixture();
+        f.state.borrow().store.mark_all_read_feed(f.feed).unwrap();
+        f.click_row(SidebarKind::Feed, f.feed);
+
+        let top = f.state.borrow().current_articles[0].id;
+        assert_eq!(f.window.get_selected_article_id(), top as i32);
+        assert!(f.window.get_article_has_content());
+    }
+
+    #[test]
+    fn a_click_on_an_empty_list_opens_nothing() {
+        let f = sidebar_fixture();
+        f.click_row(SidebarKind::Feed, f.empty_feed);
+
+        assert!(f.state.borrow().current_articles.is_empty());
+        assert_eq!(f.window.get_selected_article_id(), -1);
+        assert!(!f.window.get_article_has_content());
+    }
+
+    #[test]
+    fn a_click_on_the_selected_row_opens_the_first_unread_article_again() {
+        let f = sidebar_fixture();
+        f.click_row(SidebarKind::Feed, f.feed);
+        let first = f.window.get_selected_article_id();
+
+        f.click_row(SidebarKind::Feed, f.feed);
+
+        let second = f.window.get_selected_article_id();
+        assert_ne!(first, -1);
+        assert_ne!(second, -1);
+        assert_ne!(second, first);
+        assert_eq!(f.unread_in(f.feed), 0);
+    }
+
+    #[test]
+    fn a_click_on_a_chevron_opens_nothing() {
+        let f = sidebar_fixture();
+        let expanded = |f: &SidebarFixture, kind, id| {
+            let row = f.row_of(kind, id);
+            f.state.borrow().feed_model.row_data(row).unwrap().is_expanded
+        };
+        assert!(expanded(&f, SidebarKind::Folder, f.folder));
+        f.click_chevron(SidebarKind::Folder, f.folder);
+        assert!(!expanded(&f, SidebarKind::Folder, f.folder));
+        assert!(expanded(&f, SidebarKind::Source, f.feedly));
+        f.click_chevron(SidebarKind::Source, f.feedly);
+        assert!(!expanded(&f, SidebarKind::Source, f.feedly));
+
+        assert_eq!(f.window.get_selected_article_id(), -1);
+        assert_eq!(f.unread_in(f.feed), 2);
+    }
+
+    #[test]
+    fn a_key_step_in_the_sidebar_opens_nothing_and_marks_nothing_read() {
+        let f = sidebar_fixture();
+        f.click_row(SidebarKind::Folder, f.folder);
+        f.window.set_selected_article_id(-1);
+        let unread = f.unread_in(f.feed);
+        f.window.set_focused_panel(0);
+
+        crate::ui_test::press_key(&f.window, "j");
+        assert_eq!(f.state.borrow().selected, Selection::Feed(f.feed));
+        crate::ui_test::press_key(&f.window, "k");
+        crate::ui_test::press_key(&f.window, "j");
+
+        assert_eq!(f.window.get_selected_article_id(), -1);
+        assert_eq!(f.unread_in(f.feed), unread);
+    }
+
+    #[test]
+    fn a_click_in_the_sidebar_keeps_the_sidebar_the_focused_pane() {
+        let f = sidebar_fixture();
+        assert_eq!(f.window.get_focused_panel(), 1);
+
+        f.click_row(SidebarKind::Feed, f.feed);
+
+        assert_eq!(f.window.get_focused_panel(), 0);
+        assert_ne!(f.window.get_selected_article_id(), -1);
+    }
+
+    #[test]
+    fn the_restore_at_start_opens_no_extra_article() {
+        let f = sidebar_fixture();
+        let saved = SavedSelection { feed: f.feed as i32, ..SavedSelection::NONE };
+
+        restore_saved_selection(&f.state, &f.window, &saved);
+
+        assert_eq!(f.state.borrow().selected, Selection::Feed(f.feed));
+        assert_eq!(f.window.get_selected_article_id(), -1);
+        assert_eq!(f.unread_in(f.feed), 2);
     }
 }

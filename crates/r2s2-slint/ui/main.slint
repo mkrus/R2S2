@@ -111,6 +111,7 @@ export component AppWindow inherits Window {
     callback source-selected(int);
     callback folder-toggled(int);
     callback source-toggled(int);
+    callback open-first-article();
     callback remove-source(int);
     callback rename-folder(int, string);
     callback remove-feed(int);
@@ -505,14 +506,17 @@ export component AppWindow inherits Window {
                         feed-selected(id) => {
                             root.click-pane(0);
                             root.feed-selected(id);
+                            root.open-first-article();
                         }
                         folder-selected(source, id) => {
                             root.click-pane(0);
                             root.folder-selected(source, id);
+                            root.open-first-article();
                         }
                         source-selected(id) => {
                             root.click-pane(0);
                             root.source-selected(id);
+                            root.open-first-article();
                         }
                         folder-toggled(id) => {
                             root.click-pane(0);

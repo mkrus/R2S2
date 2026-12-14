@@ -216,6 +216,16 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A click on a source row selects the source, and expands or collapses it.
   A click on the chevron of a source or a folder only expands or collapses it.
   The chevron is a 24 pixel click target.
+- A click on any row also opens an article of the list that it shows.
+  That article is the first unread article, in the order the list shows.
+  When no article of the list is unread, it is the top article.
+  An empty list opens nothing.
+  The article opens as a click on its row does: the view shows it, the list scrolls to it, the app saves `selected_article_id`, and the article becomes read.
+  A click on the selected row loads the list again, and opens the first unread article.
+  A click on a chevron opens no article.
+  A click makes the sidebar the focused pane, and the article that opens does not move the pane focus.
+- The key steps in the sidebar select the row and show its list.
+  They open no article, and they mark nothing read.
 - The context menu of a row holds Remove Source, Rename Folder… or Remove Feed, by row kind.
   The local source (id 1) has no context menu.
   For the "Unfiled" folder, Rename Folder… is shown disabled.
@@ -262,6 +272,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A saved source that no longer exists restores nothing.
   A saved source whose header is hidden, because it is the only source, restores nothing either.
   When the restore selects nothing, the saved article is not restored either.
+  The restore opens no article other than the saved one.
 - The selected row, a source row too, shows on the accent color while the sidebar is the focused pane.
   Its title, its unread count and its chevron are then in the selected-row text color.
 - While another pane is the focused pane, the selected row shows on gray.
@@ -332,6 +343,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the sidebar and in the article list.
   In the article view, J and K step to the next and the previous article, as in the list.
   In the article view, Up Arrow and Down Arrow scroll instead, as the Article view section says.
+  In the sidebar, a step only selects the row, as the Sidebar section says.
 - The app tracks the focused pane in its own property, not only in the keyboard focus.
   While a toolbar button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus, the article view included.
   While a toolbar button has focus, Left Arrow and Right Arrow move the pane focus.
