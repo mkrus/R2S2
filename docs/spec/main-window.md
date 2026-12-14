@@ -109,11 +109,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed and Remove Source.
 - View holds the sidebar item (Control+Alt+S), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
-- Article holds Next Unread, Mark All Read and Open in Browser.
+- Article holds Next Unread (N), Mark All Read (L) and Open in Browser.
+  N and L are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
+  Neither key fires while a text field of a dialog has focus.
 - Each action appears in one menu.
 - The sidebar item is one item with no check mark.
   Its title is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
-- Each shortcut uses `Control`, which Slint maps to Command on macOS.
+- Each shortcut uses `Control`, which Slint maps to Command on macOS, except N and L.
   No new shortcut takes a key that the Behavior > Keyboard section already uses.
 - Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled.
   So is the sidebar item.
@@ -415,8 +417,4 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-### Menus
-
-- **Not built**: The Article menu shows N on Next Unread and L on Mark All Read.
-  Each menu item has the same key as its key binding.
-  Neither key fires while a text field has focus.
+No rule is planned.

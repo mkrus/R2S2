@@ -40,6 +40,15 @@ Each gap below is known and open.
 - The sidebar slide honors the system reduced-motion setting on Windows only.
   Slint's winit backend reads that setting on Windows only, so on macOS and Linux the sidebar always slides.
 
+## Menus
+
+- On macOS, the menu bar shows only the r2s2 app menu while the Add Feed or Rename Folder dialog has focus.
+  Slint gives each window its own menu bar, and each dialog is a window with no `MenuBar`.
+  A native macOS app keeps its menus while a dialog is open, and disables the items that do not apply.
+- The owner check that N and L do not fire in a dialog text field ran on macOS only.
+  It passes because the Article menu is gone while a dialog has focus.
+  If Slint keeps the main menu while a dialog has focus, the check must run again.
+
 ## Feedly
 
 - The UI has no caller for the Feedly login.
