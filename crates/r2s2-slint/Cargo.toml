@@ -18,3 +18,6 @@ pulldown-cmark-to-cmark = "23"
 
 [build-dependencies]
 slint-build = "1.19"
+
+[dev-dependencies]
+i-slint-backend-testing = "1.19"

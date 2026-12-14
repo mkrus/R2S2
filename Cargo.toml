@@ -19,3 +19,4 @@ tokio     = "1"
 [patch.crates-io]
 slint       = { path = "/Users/Shared/Developer/slint/api/rs/slint" }
 slint-build = { path = "/Users/Shared/Developer/slint/api/rs/build" }
+i-slint-backend-testing = { path = "/Users/Shared/Developer/slint/internal/backends/testing" }

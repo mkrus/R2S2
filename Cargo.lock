@@ -3731,6 +3731,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "i-slint-backend-testing",
  "log",
  "open",
  "pulldown-cmark",
