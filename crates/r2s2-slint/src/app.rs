@@ -10,12 +10,15 @@ use tokio::sync::mpsc as tmpsc;
 use r2s2_core::db::SqliteStore;
 use r2s2_core::feed::fetcher::HttpFetcher;
 use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
-use r2s2_core::model::{Article, Feed, Selection, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
+use r2s2_core::model::{Article, Feed, Selection, SourceKind, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
 use crate::rich_text;
 use crate::ui_state;
-use crate::{AddFeedDialog, AppWindow, ArticleItem, FeedListItem, RenameFolderDialog, SidebarKind};
+use crate::{
+    AddFeedDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, FeedListItem, RenameFolderDialog,
+    SidebarKind,
+};
 
 /// Apply an update from the sync loop, then copy the app state to the window.
 fn apply_update_to_window(state: &mut AppState, update: UiUpdate, window: &AppWindow) {
@@ -597,26 +600,117 @@ fn remove_source_in_window(state: &RefCell<AppState>, window: &AppWindow, source
     }
 }
 
-/// Connect the removal callbacks of the window to the state.
-fn connect_removal(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+/// What a removal dialog removes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemovalKind {
+    Feed,
+    Source,
+}
+
+/// The title, the subject and the detail of the dialog that asks before a removal.
+/// The removal is local, so a Feedly item says that the account does not change.
+fn removal_text(
+    kind: RemovalKind,
+    name: &str,
+    source_kind: SourceKind,
+) -> (String, String, String) {
+    let (title, noun, goes) = match kind {
+        RemovalKind::Feed => ("Remove Feed", "feed", "Its articles are"),
+        RemovalKind::Source => ("Remove Source", "source", "Its feeds, its folders and their articles are"),
+    };
+    let subject = format!("Remove the {noun} “{name}”?");
+    let local = format!("{goes} removed with it. This removes it from R2S2 only");
+    let detail = if source_kind == SourceKind::Feedly {
+        format!("{local}; your Feedly account does not change.")
+    } else {
+        format!("{local}.")
+    };
+    (title.to_string(), subject, detail)
+}
+
+impl AppState {
+    /// The name and the source kind that the dialog shows for a feed or a source.
+    fn removal_target(&self, kind: RemovalKind, id: i64) -> Option<(String, SourceKind)> {
+        match kind {
+            RemovalKind::Source => self
+                .source_states
+                .iter()
+                .find(|ss| ss.source.id == id)
+                .map(|ss| (ss.source.name.clone(), ss.source.kind.clone())),
+            RemovalKind::Feed => self.source_states.iter().find_map(|ss| {
+                ss.folder_states
+                    .iter()
+                    .flat_map(|fs| &fs.feeds)
+                    .find(|f| f.id == id)
+                    .map(|f| (f.title.clone().unwrap_or_else(|| f.url.clone()), ss.source.kind.clone()))
+            }),
+        }
+    }
+}
+
+type RemovalDialogHolder = Rc<RefCell<Option<ConfirmRemoveDialog>>>;
+
+/// Show the dialog that asks before a removal.
+/// Its Remove button runs the removal.
+fn confirm_removal(
+    state: &Rc<RefCell<AppState>>,
+    window: &AppWindow,
+    holder: &RemovalDialogHolder,
+    kind: RemovalKind,
+    id: i32,
+) {
+    let Some((name, source_kind)) = state.borrow().removal_target(kind, i64::from(id)) else {
+        return;
+    };
+    let Ok(dialog) = ConfirmRemoveDialog::new() else { return };
+    let (title, subject, detail) = removal_text(kind, &name, source_kind);
+    dialog.set_heading(title.into());
+    dialog.set_subject(subject.into());
+    dialog.set_detail(detail.into());
+    dialog.on_accepted({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let Some(win) = window_weak.upgrade() else { return };
+            match kind {
+                RemovalKind::Feed => remove_feed_in_window(&state, &win, id),
+                RemovalKind::Source => remove_source_in_window(&state, &win, id),
+            }
+        }
+    });
+    dialog.show().ok();
+    center_dialog_on_parent(window, &dialog, 380.0, 170.0);
+    if let Some(old) = holder.borrow_mut().replace(dialog) {
+        old.hide().ok();
+    }
+}
+
+/// Connect the removal callbacks of the window to the confirmation dialog.
+/// The callbacks keep the holder alive.
+/// The returned handle lets tests reach the open dialog.
+fn connect_removal(window: &AppWindow, state: &Rc<RefCell<AppState>>) -> RemovalDialogHolder {
+    let holder: RemovalDialogHolder = Rc::new(RefCell::new(None));
     window.on_remove_feed({
         let state = state.clone();
+        let holder = holder.clone();
         let window_weak = window.as_weak();
         move |feed_id| {
             if let Some(win) = window_weak.upgrade() {
-                remove_feed_in_window(&state, &win, feed_id);
+                confirm_removal(&state, &win, &holder, RemovalKind::Feed, feed_id);
             }
         }
     });
     window.on_remove_source({
         let state = state.clone();
+        let holder = holder.clone();
         let window_weak = window.as_weak();
         move |source_id| {
             if let Some(win) = window_weak.upgrade() {
-                remove_source_in_window(&state, &win, source_id);
+                confirm_removal(&state, &win, &holder, RemovalKind::Source, source_id);
             }
         }
     });
+    holder
 }
 
 /// Set the selection properties of the window from a selection, and close the open article.
@@ -1949,13 +2043,12 @@ mod tests {
             (local_feed, source_ids(&s)[1])
         };
         let window = crate::ui_test::new_window();
-        connect_removal(&window, &state);
         state.borrow_mut().select_feed(local_feed);
         show_selection(&window, &Selection::Feed(local_feed));
         window.set_selected_article_id(5);
         window.set_article_has_content(true);
 
-        window.invoke_remove_source(feedly as i32);
+        remove_source_in_window(&state, &window, feedly as i32);
         assert_eq!(window.get_selected_feed_id(), local_feed as i32);
         assert_eq!(window.get_selected_article_id(), 5);
         assert!(window.get_article_has_content());
@@ -1969,7 +2062,7 @@ mod tests {
         };
         window.set_selected_article_id(5);
         window.set_article_has_content(true);
-        window.invoke_remove_source(feedly as i32);
+        remove_source_in_window(&state, &window, feedly as i32);
         assert_eq!(window.get_selected_source_id(), -1);
         assert_eq!(window.get_selected_article_id(), -1);
         assert!(!window.get_article_has_content());
@@ -2028,14 +2121,13 @@ mod tests {
         let state = Rc::new(RefCell::new(test_state()));
         let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
         let window = crate::ui_test::new_window();
-        connect_removal(&window, &state);
         state.borrow_mut().select_folder(1, UNFILED_FOLDER_ID);
         show_selection(&window, &Selection::Folder { source_id: 1, folder_id: UNFILED_FOLDER_ID });
         let open = state.borrow().current_articles[0].id as i32;
         window.set_selected_article_id(open);
         window.set_article_has_content(true);
 
-        window.invoke_remove_feed(local_feed as i32);
+        remove_feed_in_window(&state, &window, local_feed as i32);
 
         assert_eq!((window.get_selected_folder_id(), window.get_selected_folder_source_id()), (-2, -1));
         assert_eq!(window.get_selected_article_id(), -1);
@@ -2113,19 +2205,18 @@ mod tests {
         let state = Rc::new(RefCell::new(test_state()));
         let (folder_id, a, b) = folder_with_two_feeds(&mut state.borrow_mut());
         let window = crate::ui_test::new_window();
-        connect_removal(&window, &state);
         state.borrow_mut().select_folder(1, folder_id);
         show_selection(&window, &Selection::Folder { source_id: 1, folder_id });
         let b_article = state.borrow().current_articles.iter().find(|x| x.feed_id == b).unwrap().id;
         window.set_selected_article_id(b_article as i32);
         window.set_article_has_content(true);
 
-        window.invoke_remove_feed(a as i32);
+        remove_feed_in_window(&state, &window, a as i32);
         assert_eq!(window.get_selected_article_id(), b_article as i32);
         assert!(window.get_article_has_content());
         assert_eq!(window.get_selected_folder_id(), folder_id as i32);
 
-        window.invoke_remove_feed(b as i32);
+        remove_feed_in_window(&state, &window, b as i32);
         assert_eq!(window.get_selected_article_id(), -1);
         assert!(!window.get_article_has_content());
         assert_eq!(window.get_selected_folder_id(), folder_id as i32);
@@ -2136,12 +2227,11 @@ mod tests {
         let state = Rc::new(RefCell::new(test_state()));
         let (_, a, _) = folder_with_two_feeds(&mut state.borrow_mut());
         let window = crate::ui_test::new_window();
-        connect_removal(&window, &state);
         state.borrow_mut().select_feed(a);
         show_selection(&window, &Selection::Feed(a));
         window.set_article_has_content(true);
 
-        window.invoke_remove_feed(a as i32);
+        remove_feed_in_window(&state, &window, a as i32);
 
         assert_eq!(state.borrow().selected, Selection::None);
         assert_eq!(window.get_selected_feed_id(), -1);
@@ -2153,13 +2243,12 @@ mod tests {
         let state = Rc::new(RefCell::new(test_state()));
         let (local_feed, feedly_feed) = two_unfiled_sources(&mut state.borrow_mut());
         let window = crate::ui_test::new_window();
-        connect_removal(&window, &state);
         state.borrow_mut().select_feed(local_feed);
         show_selection(&window, &Selection::Feed(local_feed));
         window.set_selected_article_id(7);
         window.set_article_has_content(true);
 
-        window.invoke_remove_feed(feedly_feed as i32);
+        remove_feed_in_window(&state, &window, feedly_feed as i32);
 
         assert_eq!(state.borrow().selected, Selection::Feed(local_feed));
         assert_eq!(window.get_selected_feed_id(), local_feed as i32);
@@ -2544,5 +2633,192 @@ mod tests {
             .find(|item| item.kind == SidebarKind::Feed && item.id == feed_id as i32)
             .unwrap();
         assert_eq!(row.title, "A");
+    }
+
+    #[test]
+    fn removal_text_names_a_feed_and_says_the_removal_is_local() {
+        let (title, subject, detail) = removal_text(RemovalKind::Feed, "Example", SourceKind::Local);
+        assert_eq!(title, "Remove Feed");
+        assert_eq!(subject, "Remove the feed “Example”?");
+        assert_eq!(detail, "Its articles are removed with it. This removes it from R2S2 only.");
+    }
+
+    #[test]
+    fn removal_text_names_a_local_source_and_what_goes_with_it() {
+        let (title, subject, detail) = removal_text(RemovalKind::Source, "Mine", SourceKind::Local);
+        assert_eq!(title, "Remove Source");
+        assert_eq!(subject, "Remove the source “Mine”?");
+        assert_eq!(
+            detail,
+            "Its feeds, its folders and their articles are removed with it. This removes it from R2S2 only."
+        );
+    }
+
+    #[test]
+    fn removal_text_of_a_feedly_source_says_the_account_does_not_change() {
+        let (_, _, detail) = removal_text(RemovalKind::Source, "Feedly", SourceKind::Feedly);
+        assert_eq!(
+            detail,
+            "Its feeds, its folders and their articles are removed with it. This removes it from R2S2 only; your Feedly account does not change."
+        );
+    }
+
+    /// Two sources with a feed each, and a removal dialog open for the Feedly feed.
+    /// Returns the Feedly feed id.
+    fn open_removal_dialog_for_the_feedly_feed(
+    ) -> (Rc<RefCell<AppState>>, AppWindow, RemovalDialogHolder, i64) {
+        let state = Rc::new(RefCell::new(test_state()));
+        let (_, feedly_feed) = two_unfiled_sources(&mut state.borrow_mut());
+        let window = crate::ui_test::new_window();
+        let holder = connect_removal(&window, &state);
+        window.invoke_remove_feed(feedly_feed as i32);
+        holder
+            .borrow()
+            .as_ref()
+            .expect("the dialog opens")
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        (state, window, holder, feedly_feed)
+    }
+
+    fn feed_exists(state: &Rc<RefCell<AppState>>, feed_id: i64) -> bool {
+        state.borrow().store.get_feeds().unwrap().iter().any(|f| f.id == feed_id)
+    }
+
+    fn click_dialog_button(dialog: &ConfirmRemoveDialog, label: &str) {
+        i_slint_backend_testing::ElementQuery::from_root(dialog)
+            .match_accessible_label(label)
+            .find_first()
+            .unwrap_or_else(|| panic!("no button {label}"))
+            .invoke_accessible_default_action();
+    }
+
+    #[test]
+    fn the_context_menu_opens_the_dialog_and_removes_nothing() {
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+
+        let holder = holder.borrow();
+        let dialog = holder.as_ref().expect("the dialog opens");
+        assert!(dialog.window().is_visible());
+        assert_eq!(dialog.get_heading(), "Remove Feed");
+        assert!(dialog.get_detail().contains("your Feedly account does not change."));
+        assert!(feed_exists(&state, feed));
+    }
+
+    #[test]
+    fn a_second_removal_hides_the_first_dialog() {
+        let (state, window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+        let first = holder.borrow().as_ref().unwrap().clone_strong();
+
+        window.invoke_remove_feed(feed as i32);
+
+        assert!(!first.window().is_visible());
+        assert!(holder.borrow().as_ref().unwrap().window().is_visible());
+        assert!(feed_exists(&state, feed));
+    }
+
+    #[test]
+    fn cancel_has_the_initial_focus() {
+        let (_state, _window, holder, _) = open_removal_dialog_for_the_feedly_feed();
+
+        let holder = holder.borrow();
+        let dialog = holder.as_ref().unwrap();
+        assert!(dialog.get_cancel_has_focus());
+    }
+
+    #[test]
+    fn cancel_removes_nothing_and_closes_the_dialog() {
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+
+        let holder = holder.borrow();
+        let dialog = holder.as_ref().unwrap();
+        click_dialog_button(dialog, "Cancel");
+
+        assert!(!dialog.window().is_visible());
+        assert!(feed_exists(&state, feed));
+    }
+
+    #[test]
+    fn escape_removes_nothing_and_closes_the_dialog() {
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+
+        let holder = holder.borrow();
+        let dialog = holder.as_ref().unwrap();
+        dialog.window().dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: slint::platform::Key::Escape.into(),
+        });
+
+        assert!(!dialog.window().is_visible());
+        assert!(feed_exists(&state, feed));
+    }
+
+    #[test]
+    fn enter_with_the_initial_focus_removes_nothing() {
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+
+        let holder = holder.borrow();
+        let dialog = holder.as_ref().unwrap();
+        for event in [
+            slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Return.into() },
+            slint::platform::WindowEvent::KeyReleased { text: slint::platform::Key::Return.into() },
+        ] {
+            dialog.window().dispatch_event(event);
+        }
+
+        assert!(!dialog.window().is_visible());
+        assert!(feed_exists(&state, feed));
+    }
+
+    #[test]
+    fn escape_cancels_while_the_remove_button_has_the_focus() {
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+
+        let holder = holder.borrow();
+        let dialog = holder.as_ref().unwrap();
+        let press = |key: slint::platform::Key| {
+            dialog.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.into() });
+            dialog.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key.into() });
+        };
+        press(slint::platform::Key::Tab);
+        assert!(!dialog.get_cancel_has_focus());
+        press(slint::platform::Key::Escape);
+
+        assert!(!dialog.window().is_visible());
+        assert!(feed_exists(&state, feed));
+    }
+
+    #[test]
+    fn remove_removes_the_feed_and_closes_the_dialog() {
+        let (state, _window, holder, feed) = open_removal_dialog_for_the_feedly_feed();
+
+        let holder = holder.borrow();
+        let dialog = holder.as_ref().unwrap();
+        click_dialog_button(dialog, "Remove");
+
+        assert!(!dialog.window().is_visible());
+        assert!(!feed_exists(&state, feed));
+    }
+
+    #[test]
+    fn the_dialog_removes_the_source_it_was_opened_for() {
+        let state = Rc::new(RefCell::new(test_state()));
+        two_unfiled_sources(&mut state.borrow_mut());
+        let feedly = source_ids(&state.borrow())[1];
+        let window = crate::ui_test::new_window();
+        let holder = connect_removal(&window, &state);
+
+        window.invoke_remove_source(feedly as i32);
+        {
+            let holder = holder.borrow();
+            let dialog = holder.as_ref().expect("the dialog opens");
+            assert_eq!(dialog.get_heading(), "Remove Source");
+            assert_eq!(dialog.get_subject(), "Remove the source “Feedly”?");
+            click_dialog_button(dialog, "Cancel");
+        }
+        assert_eq!(source_ids(&state.borrow()).len(), 2);
+
+        window.invoke_remove_source(feedly as i32);
+        click_dialog_button(holder.borrow().as_ref().unwrap(), "Remove");
+        assert_eq!(source_ids(&state.borrow()), [LOCAL_SOURCE_ID]);
     }
 }

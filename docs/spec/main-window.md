@@ -40,7 +40,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The context menu of a row holds Remove Source, Rename Folder or Remove Feed, by row kind.
   The local source (id 1) has no context menu.
 - Feed rows, folder rows and source rows are selectable for accessibility, and report their selected state.
-- Remove Source and Remove Feed in the context menu act at once, with no confirmation.
+- Remove Source and Remove Feed in the context menu ask first, in a dialog that names the item and has Remove and Cancel buttons.
 - Removing a feed clears the feed, the article and the article view on screen when that feed is selected.
   When a folder or a source is selected, the article list reloads.
   It then no longer shows the articles of the removed feed.

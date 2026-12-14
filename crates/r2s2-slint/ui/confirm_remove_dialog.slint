@@ -1,0 +1,87 @@
+import { Button, Palette, StandardButton } from "std-widgets.slint";
+
+// Dialog takes its buttons as direct children, so each button sits in its own key scope.
+// This lets Escape reach the dialog from whichever button has the focus.
+component EscapeScope inherits FocusScope {
+    callback escaped();
+
+    KeyBinding {
+        keys: @keys(Escape);
+        activated => {
+            root.escaped();
+        }
+    }
+}
+
+export component ConfirmRemoveDialog inherits Dialog {
+    title: root.heading;
+    preferred-width: 380px;
+    preferred-height: 170px;
+    min-width: 320px;
+
+    callback accepted();
+
+    in property <string> heading: "Remove";
+    in property <string> subject: "";
+    in property <string> detail: "";
+    out property <bool> cancel-has-focus: cancel-button.has-focus;
+
+    forward-focus: cancel-scope;
+    // Dialog takes no padding from the style metrics.
+    padding: 20px;
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 8px;
+
+        Text {
+            text: root.subject;
+            font-size: 14px;
+            font-weight: 700;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        Text {
+            text: root.detail;
+            font-size: 13px;
+            wrap: word-wrap;
+            color: Palette.foreground.with-alpha(85%);
+        }
+    }
+
+    cancel-scope := EscapeScope {
+        dialog-button-role: reject;
+        forward-focus: cancel-button;
+        escaped => {
+            root.hide();
+        }
+
+        HorizontalLayout {
+            cancel-button := StandardButton {
+                kind: cancel;
+                clicked => {
+                    root.hide();
+                }
+            }
+        }
+    }
+
+    EscapeScope {
+        dialog-button-role: action;
+        forward-focus: remove-button;
+        escaped => {
+            root.hide();
+        }
+
+        HorizontalLayout {
+            remove-button := Button {
+                text: "Remove";
+                clicked => {
+                    root.accepted();
+                    root.hide();
+                }
+            }
+        }
+    }
+}
