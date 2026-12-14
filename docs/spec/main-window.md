@@ -192,6 +192,18 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Remove Source is also disabled for the local source (id 1), as the context menu is.
   Rename Folder is also disabled for the synthetic "Unfiled" folder (id -1), in the menus and the context menu.
 - Mark All Read is disabled only when nothing is selected.
+- Mark All Read marks the articles of the selection as read.
+  It then selects the next sidebar row of the same kind with unread articles: a folder after a folder, a source after a source, a feed after a feed.
+  The "Unfiled" folder is a folder.
+  The search starts after the selected row, follows the sidebar rows in order, and wraps at the end.
+  It looks only at the rows the sidebar lists, so a feed in a collapsed folder or source is not a candidate.
+  When the sidebar does not list the selected row, such as a feed in a collapsed folder, the search starts at the top.
+  The new row is selected as a click on it selects it, and its first unread article opens.
+  The sidebar scrolls to the new row.
+  When no other row of that kind has unread articles, the selection stays, and the list shows its articles as read.
+  The menu item, the toolbar button and L all do this.
+  It can select a row that a hidden sidebar holds.
+  The pane focus does not change.
 - Open in Browser is disabled when no article with a link is selected.
   Closing the article, by any path, disables it.
 - Refresh All sends `SyncCommand::RefreshAll`.
@@ -329,6 +341,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It does nothing while Next Unread is disabled.
 - L runs Mark All Read: it marks all articles of the selected feed, folder or source as read.
   With a source selected, that is every article of the feeds of that source.
+  It then jumps to the next row of the same kind with unread articles.
   It does nothing while Mark All Read is disabled.
 - Right Arrow moves the focused pane one step to the right, while no splitter has focus.
   From the sidebar it goes to the article list.

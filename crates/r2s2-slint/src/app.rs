@@ -322,12 +322,29 @@ impl AppState {
     /// The next feed or folder row with unread articles, after the selected row.
     /// The search wraps, and skips source rows.
     fn next_unread_row(&self) -> Option<usize> {
+        self.next_unread_row_where(|kind| kind != SidebarKind::Source)
+    }
+
+    /// The next row of the kind of the selection with unread articles, after the selected row.
+    /// The "Unfiled" folder is a folder.
+    /// The search wraps.
+    fn next_unread_row_of_selection_kind(&self) -> Option<usize> {
+        let kind = match self.selected {
+            Selection::None => return None,
+            Selection::Source(_) => SidebarKind::Source,
+            Selection::Folder { .. } => SidebarKind::Folder,
+            Selection::Feed(_) => SidebarKind::Feed,
+        };
+        self.next_unread_row_where(|k| k == kind)
+    }
+
+    fn next_unread_row_where(&self, wanted: impl Fn(SidebarKind) -> bool) -> Option<usize> {
         let count = self.feed_model.row_count();
         let start = self.selected_row().map_or(0, |row| row + 1);
         (0..count).map(|offset| (start + offset) % count).find(|&i| {
             self.feed_model
                 .row_data(i)
-                .is_some_and(|item| item.unread_count > 0 && item.kind != SidebarKind::Source)
+                .is_some_and(|item| item.unread_count > 0 && wanted(item.kind))
         })
     }
 
@@ -355,7 +372,8 @@ impl AppState {
 
     /// Mark every article of the selected feed, folder or source as read.
     /// The "Unfiled" folder marks the unfiled articles of its own source.
-    fn mark_all_read(&mut self) {
+    /// Returns false when nothing is selected or the store fails.
+    fn mark_all_read(&mut self) -> bool {
         let result = match self.selected {
             Selection::Feed(id) => self.store.mark_all_read_feed(id),
             Selection::Folder { folder_id, source_id } if folder_id == UNFILED_FOLDER_ID => {
@@ -363,11 +381,11 @@ impl AppState {
             }
             Selection::Folder { folder_id, .. } => self.store.mark_all_read_folder(folder_id),
             Selection::Source(id) => self.store.mark_all_read_source(id),
-            Selection::None => return,
+            Selection::None => return false,
         };
         if let Err(e) = result {
             log::warn!("mark_all_read: {e}");
-            return;
+            return false;
         }
         // Update in-memory article list and model.
         for a in self.current_articles.iter_mut() { a.is_read = true; }
@@ -381,6 +399,7 @@ impl AppState {
         }
         // Zero out unread counts in the sidebar.
         self.reload_sidebar();
+        true
     }
 
     fn selection_shows_feed(&self, feed_id: i64) -> bool {
@@ -1024,6 +1043,37 @@ fn connect_quit(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+/// Connect Mark All Read.
+/// It then selects the next row of the same kind with unread articles, and opens its first unread article.
+/// It selects through the window callbacks, so a hidden sidebar does not matter.
+fn connect_mark_all_read(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_mark_all_read({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let Some(win) = window_weak.upgrade() else { return };
+            let next = {
+                let mut s = state.borrow_mut();
+                let marked = s.mark_all_read();
+                ui_state::refresh(&win, &s);
+                if !marked {
+                    return;
+                }
+                s.next_unread_row_of_selection_kind()
+                    .and_then(|row| s.feed_model.row_data(row))
+                    .map(|item| (item.kind, item.source_id, item.id))
+            };
+            let Some((kind, source_id, id)) = next else { return };
+            match kind {
+                SidebarKind::Folder => win.invoke_folder_selected(source_id, id),
+                SidebarKind::Source => win.invoke_source_selected(id),
+                SidebarKind::Feed => win.invoke_feed_selected(id),
+            }
+            win.invoke_open_first_article();
+        }
+    });
+}
+
 /// Connect Next Unread.
 /// It selects through the window callbacks, so a hidden sidebar does not matter.
 fn connect_next_unread(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -1634,17 +1684,7 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
-    window.on_mark_all_read({
-        let state = state.clone();
-        let window_weak = window.as_weak();
-        move || {
-            let mut s = state.borrow_mut();
-            s.mark_all_read();
-            if let Some(win) = window_weak.upgrade() {
-                ui_state::refresh(&win, &s);
-            }
-        }
-    });
+    connect_mark_all_read(&window, &state);
 
     connect_next_unread(&window, &state);
 
@@ -4720,5 +4760,208 @@ mod tests {
         assert_eq!(f.state.borrow().selected, Selection::Feed(f.feed));
         assert_eq!(f.window.get_selected_article_id(), -1);
         assert_eq!(f.unread_in(f.feed), 2);
+    }
+
+    // ── Mark All Read jumps to the next unread row ───────────────────────────
+
+    struct JumpFixture {
+        f: SidebarFixture,
+        news: i64,
+        tech: i64,
+        news_feed: i64,
+        tech_feed: i64,
+        feedly_feed: i64,
+        feedly: i64,
+    }
+
+    /// Local folders "News", "Empty" and "Tech", each with one feed, then a Feedly feed.
+    /// Each feed has unread articles, except the one in "Empty".
+    fn jump_fixture() -> JumpFixture {
+        let mut s = test_state();
+        let feedly = feedly_source(&s);
+        let news = s.store.insert_folder("News").unwrap();
+        let empty = s.store.insert_folder("Empty").unwrap();
+        let tech = s.store.insert_folder("Tech").unwrap();
+        let news_feed = s.store.insert_feed("https://n.example/feed", Some(news)).unwrap();
+        let empty_feed = s.store.insert_feed("https://e.example/feed", Some(empty)).unwrap();
+        let tech_feed = s.store.insert_feed("https://t.example/feed", Some(tech)).unwrap();
+        let feedly_feed = s.store.insert_feed_in_source("https://f.example/feed", None, feedly).unwrap();
+        s.store.upsert_articles(&[article(news_feed, "n1"), article(news_feed, "n2")]).unwrap();
+        s.store.upsert_articles(&[article(empty_feed, "e1")]).unwrap();
+        s.store.mark_all_read_feed(empty_feed).unwrap();
+        s.store.upsert_articles(&[article(tech_feed, "t1"), article(tech_feed, "t2")]).unwrap();
+        s.store.upsert_articles(&[article(feedly_feed, "f1")]).unwrap();
+        s.reload_sidebar();
+        let window = crate::ui_test::new_window();
+        window.set_feed_items(ModelRc::from(s.feed_model.clone()));
+        window.set_article_items(ModelRc::from(s.article_model.clone()));
+        let state = Rc::new(RefCell::new(s));
+        connect_selection(&window, &state);
+        connect_mark_all_read(&window, &state);
+        ui_state::refresh(&window, &state.borrow());
+        crate::ui_test::show(&window);
+        let f = SidebarFixture { state, window, folder: news, feed: news_feed, feedly, empty_feed };
+        JumpFixture { f, news, tech, news_feed, tech_feed, feedly_feed, feedly }
+    }
+
+    impl JumpFixture {
+        fn selected(&self) -> Selection {
+            self.f.state.borrow().selected.clone()
+        }
+
+        fn mark_all_read(&self) {
+            self.f.window.invoke_mark_all_read();
+        }
+    }
+
+    #[test]
+    fn mark_all_read_in_a_folder_jumps_to_the_next_folder_with_unread_articles() {
+        let j = jump_fixture();
+        j.f.window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, j.news as i32);
+
+        j.mark_all_read();
+
+        assert_eq!(j.selected(), Selection::Folder { source_id: LOCAL_SOURCE_ID, folder_id: j.tech });
+    }
+
+    #[test]
+    fn mark_all_read_in_a_folder_jumps_to_an_unfiled_folder() {
+        let j = jump_fixture();
+        j.f.window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, j.tech as i32);
+
+        j.mark_all_read();
+
+        assert_eq!(j.selected(), Selection::Folder { source_id: j.feedly, folder_id: UNFILED_FOLDER_ID });
+    }
+
+    #[test]
+    fn mark_all_read_in_a_folder_wraps_past_the_end() {
+        let j = jump_fixture();
+        j.f.window.invoke_folder_selected(j.feedly as i32, UNFILED_FOLDER_ID as i32);
+
+        j.mark_all_read();
+
+        assert_eq!(j.selected(), Selection::Folder { source_id: LOCAL_SOURCE_ID, folder_id: j.news });
+    }
+
+    #[test]
+    fn mark_all_read_in_a_source_jumps_to_the_next_source_with_unread_articles() {
+        let j = jump_fixture();
+        j.f.window.invoke_source_selected(LOCAL_SOURCE_ID as i32);
+
+        j.mark_all_read();
+
+        assert_eq!(j.selected(), Selection::Source(j.feedly));
+    }
+
+    #[test]
+    fn mark_all_read_in_a_feed_jumps_to_the_next_feed_with_unread_articles() {
+        let j = jump_fixture();
+        j.f.window.invoke_feed_selected(j.news_feed as i32);
+
+        j.mark_all_read();
+
+        assert_eq!(j.selected(), Selection::Feed(j.tech_feed));
+    }
+
+    #[test]
+    fn mark_all_read_in_a_feed_wraps_past_the_end() {
+        let j = jump_fixture();
+        j.f.window.invoke_feed_selected(j.feedly_feed as i32);
+
+        j.mark_all_read();
+
+        assert_eq!(j.selected(), Selection::Feed(j.news_feed));
+    }
+
+    #[test]
+    fn mark_all_read_keeps_the_selection_when_no_other_row_of_its_kind_is_unread() {
+        let j = jump_fixture();
+        for feed in [j.news_feed, j.tech_feed] {
+            j.f.state.borrow().store.mark_all_read_feed(feed).unwrap();
+        }
+        j.f.state.borrow_mut().reload_sidebar();
+        j.f.window.invoke_feed_selected(j.feedly_feed as i32);
+
+        j.mark_all_read();
+
+        assert_eq!(j.selected(), Selection::Feed(j.feedly_feed));
+        assert_eq!(j.f.unread_in(j.feedly_feed), 0);
+        assert!(j.f.state.borrow().current_articles.iter().all(|a| a.is_read));
+        assert_eq!(j.f.window.get_selected_article_id(), -1);
+    }
+
+    #[test]
+    fn mark_all_read_opens_the_first_unread_article_of_the_new_row() {
+        let j = jump_fixture();
+        j.f.window.invoke_feed_selected(j.news_feed as i32);
+
+        j.mark_all_read();
+
+        let first = j.f.state.borrow().current_articles[0].id;
+        assert_eq!(j.f.window.get_selected_article_id(), first as i32);
+        assert_eq!(j.f.unread_in(j.tech_feed), 1);
+        assert_eq!(j.f.unread_in(j.news_feed), 0);
+    }
+
+    #[test]
+    fn mark_all_read_skips_a_feed_in_a_collapsed_folder() {
+        let j = jump_fixture();
+        j.f.state.borrow().store.set_folder_expanded(j.tech, false).unwrap();
+        j.f.state.borrow_mut().reload_sidebar();
+        j.f.window.invoke_feed_selected(j.news_feed as i32);
+
+        j.mark_all_read();
+
+        assert_eq!(j.selected(), Selection::Feed(j.feedly_feed));
+    }
+
+    #[test]
+    fn mark_all_read_on_a_feed_that_its_collapsed_folder_hides_searches_from_the_top() {
+        let j = jump_fixture();
+        j.f.window.invoke_feed_selected(j.tech_feed as i32);
+        j.f.state.borrow().store.set_folder_expanded(j.tech, false).unwrap();
+        j.f.state.borrow_mut().reload_sidebar();
+
+        j.mark_all_read();
+
+        assert_eq!(j.selected(), Selection::Feed(j.news_feed));
+    }
+
+    #[test]
+    fn the_mark_all_read_menu_item_and_the_l_key_jump_too() {
+        let j = jump_fixture();
+        j.f.window.invoke_feed_selected(j.news_feed as i32);
+        crate::ui_test::click_menu_item(&j.f.window, "Article", "Mark All Read");
+        assert_eq!(j.selected(), Selection::Feed(j.tech_feed));
+
+        j.f.window.set_focused_panel(0);
+        crate::ui_test::press_key(&j.f.window, "l");
+        assert_eq!(j.selected(), Selection::Feed(j.feedly_feed));
+    }
+
+    #[test]
+    fn mark_all_read_with_nothing_selected_does_nothing() {
+        let j = jump_fixture();
+
+        j.mark_all_read();
+
+        assert_eq!(j.selected(), Selection::None);
+        assert_eq!(j.f.unread_in(j.news_feed), 2);
+    }
+
+    #[test]
+    fn the_jump_after_mark_all_read_keeps_the_pane_focus() {
+        let j = jump_fixture();
+        j.f.window.invoke_feed_selected(j.news_feed as i32);
+        for panel in [0, 1] {
+            j.f.window.set_focused_panel(panel);
+            let before = j.selected();
+
+            j.mark_all_read();
+
+            assert_ne!(j.selected(), before);
+            assert_eq!(j.f.window.get_focused_panel(), panel);
+        }
     }
 }
