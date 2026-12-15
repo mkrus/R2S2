@@ -447,8 +447,23 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: Each feed has one icon, stored in the database with the feed.
   The sync loop fetches it from the site of the feed.
   The app uses no outside favicon service.
+- **Not built**: The site link of a feed is its first usable link with `rel="alternate"` or with no `rel`.
+  When it has none, the site link is the first usable link.
+  A usable link has an `href` that is not empty after white space is trimmed.
+  The `href` must resolve to an absolute `http` or `https` URL.
+  Only usable links count, for the alternate rule and for the first-link fallback.
+  The `rel` value is one value, compared without regard to case, as Atom defines it.
+- **Not built**: A relative site link resolves against its in-scope absolute `xml:base`, from the link or its nearest ancestor that has one.
+  With none, it resolves against the final feed URL, after redirects.
+  A relative `xml:base` with no absolute base above it is not used.
+  The core passes no base URI to the parser.
+  The fetch stores the result as `site_url`.
+  This changes the stored `site_url` of some feeds at the next fetch that gives a 200.
+  A 304 keeps the stored `site_url`.
+  A 200 with no usable link keeps the stored `site_url` too.
 - **Not built**: The home page of a feed is its `site_url`.
-  A feed with no `site_url` uses the scheme and host of its feed URL, such as `https://example.com/` for `https://example.com/feed.xml`.
+  A stored `site_url` that is not an absolute `http` or `https` URL counts as no site link.
+  A feed with no site link uses the origin of its feed URL: scheme, host and port, such as `https://example.com/` for `https://example.com/feed.xml`.
   The core reads the first 1 MB of the home page, within 10 seconds, and parses the part it read.
   That holds after a cap, a timeout or an error, so a cap hit on the home page is not a failure.
   A home page answer that is not a success status counts as a fetch error.
@@ -456,6 +471,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: The core tries these candidates in order, and takes the first that works.
   They are the declared `apple-touch-icon` links, the declared `rel=icon` links, `/favicon.ico`, and the image of the feed.
   The image of the feed is Atom `<icon>` first, because it is square, then Atom `<logo>` or RSS `<image>`.
+  A declared `apple-touch-icon-precomposed` link counts as an `apple-touch-icon` link.
+  It ranks with those links, by size and page order.
+  A link whose `rel` holds both `icon` and `apple-touch-icon` is one candidate, and counts as `apple-touch-icon`.
+  The same URL declared twice counts once, at its best place.
   A relative icon URL resolves against the URL of the page that declares it, after redirects.
   A home page that cannot be read still leads to `/favicon.ico` and the image of the feed.
   `/favicon.ico` uses the origin of the final home page URL, after redirects.
@@ -465,6 +484,17 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Links with no declared size come after the sized ones, in page order.
   A link with `sizes="any"` ranks with the links that declare no size.
   An ICO file uses its largest entry.
+- **Not built**: One icon attempt tries at most the 8 best declared links, in the ranking order, then `/favicon.ico` and the image of the feed.
+  The 8 count after these links are dropped:
+  - duplicates;
+  - links with an empty `href`;
+  - links that do not resolve to a URL;
+  - links that are not `http` or `https`.
+  A URL counts once in the whole walk.
+  `/favicon.ico` and the image of the feed are skipped when the walk already tried the same URL.
+  The 60 seconds start when the attempt gets one of the 4 slots, and include the home page.
+  A request still running at 60 seconds is cut off.
+  The attempt then counts as failed, so the retry waits 7 days.
 - **Not built**: A candidate fails on a fetch error, a cap hit, an unaccepted format, an image wider or taller than 1024 pixels, or a decode error.
   A failed candidate moves to the next one.
   A failed fetch keeps the old icon.
@@ -473,10 +503,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Any feed with no attempt time gets an icon attempt at its next sync.
   That covers existing, imported and added feeds.
   It tries again 7 days after the last attempt, so a site with no icon is tried once per 7 days.
+  An attempt time in the future counts as due, so a clock set back does not stop icon attempts.
   Refresh Feed also tries the icon of that one feed again, and ignores the 7-day wait.
   Refresh All, the refresh at start and the 15-minute refresh keep the 7-day wait.
 - **Not built**: The icon attempt for a feed follows that feed's article fetch in the same sync, and does not block the article sync.
-  After a fresh download (200), it uses the parsed site link and the parsed feed image.
+  After a fresh download (200), it uses the `site_url` as stored after that 200, and the parsed feed image.
+  That `site_url` is the new usable link, else the kept one.
   After "not modified" (304), it uses the stored site link, or the origin of the feed URL when there is none.
   It has no feed image candidate then.
   After a failed article fetch, there is no icon attempt and no attempt time is recorded.
@@ -594,9 +626,32 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   That list drops "read titles".
   The summary is gray, in the secondary text color.
   A long title takes all 3 lines, and a short title leaves the rest to the summary.
-  A text that does not fit ends in an ellipsis.
-  The summary is the stored plain-text summary of the article, from its start.
-  An article with an empty summary shows the title alone.
+  A title that does not fit ends in an ellipsis.
+  The summary is the stored text of the article, the same text the article view shows, from its start, with its Markdown removed.
+  A summary that does not fit in the lines that the title leaves ends in an ellipsis.
+  When the title takes all 3 lines, the row shows no summary.
+  An article whose stripped summary is empty shows the title alone.
+- **Not built**: The stored text of an article is its feed content first, else its entry summary.
+  A text longer than 4 KB is cut at the last line break within its first 4 KB.
+  With no line break there, the cut is at a character boundary.
+  The row reads that text as Markdown, with the parser options of the article view, plus tables.
+  Text that the cut leaves open shows as the parser gives it.
+  In that rare case, a mark or part of a URL can show.
+  The text of a heading, a list item, a quote, emphasis, inline code and a code block stays.
+  A link whose text is the same as its target is dropped whole, as an autolink is.
+  Other links keep their text, even when it looks like a URL.
+  Their target goes.
+  An autolink (`<https://…>`) is dropped.
+  An image is dropped with its alt text.
+  A link that holds only an image has no text left, so it shows nothing.
+  A rule (`---`) is dropped.
+  In raw HTML, inline tags go and the text between them stays.
+  A `<br>` is a line break.
+  An HTML block goes whole.
+  A table keeps its cell text, and its pipes and separator row go.
+  Each block boundary, line break, table cell and table row becomes one space.
+  Runs of white space collapse to one space.
+  The no-break space (U+00A0) counts as white space.
 - **Not built**: The feed name, the time or date, and the summary are the text of the row below its title.
   This replaces the Behavior > Article list line "Its second line shows the feed name and the date."
   It changes the Behavior > Appearance line that lists "the second line" among the text of a selected row.
