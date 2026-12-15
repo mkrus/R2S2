@@ -2016,7 +2016,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_rows_are_32_28_and_26_pixels_high() {
+    fn the_sidebar_rows_are_32_32_and_32_pixels_high() {
         let window = new_window();
         window.set_feed_items(ModelRc::new(VecModel::from(vec![
             row_of(SidebarKind::Source, 1, "Source", 0),
@@ -2027,7 +2027,60 @@ mod tests {
 
         let heights: Vec<f32> = list_items(&window).iter().map(|row| row.size().height).collect();
 
-        assert_eq!(heights, [32.0, 28.0, 26.0]);
+        assert_eq!(heights, [32.0, 32.0, 32.0]);
+    }
+
+    #[test]
+    fn a_selected_sidebar_row_is_a_rounded_rectangle_inset_6_and_30_high_so_rows_are_2_pixels_apart() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            row_of(SidebarKind::Folder, 2, "Folder", 0),
+            row_of(SidebarKind::Feed, 3, "Feed", 0),
+        ])));
+        window.set_selected_folder_id(2);
+        window.set_selected_folder_source_id(1);
+        window.set_selected_feed_id(3);
+        show(&window);
+
+        let rows = list_items(&window);
+        let selections = by_id(&window, "FeedList::selection");
+        assert_eq!(selections.len(), 2);
+        for (row, selection) in rows.iter().zip(&selections) {
+            let (row_at, at) = (row.absolute_position(), selection.absolute_position());
+            assert_eq!((at.x - row_at.x, at.y - row_at.y), (6.0, 1.0));
+            assert_eq!(size_of(selection), (row.size().width - 12.0, 30.0));
+            assert_eq!(property(selection, "radius"), "6");
+        }
+        let (first, second) = (selections[0].absolute_position().y, selections[1].absolute_position().y);
+        assert_eq!(second - (first + 30.0), 2.0, "rows are 2 pixels apart");
+    }
+
+    fn pointer_click(window: &AppWindow, x: f32, y: f32) {
+        use slint::platform::{PointerEventButton::Left, WindowEvent};
+        let position = slint::LogicalPosition::new(x, y);
+        let w = window.window();
+        w.dispatch_event(WindowEvent::PointerMoved { position });
+        w.dispatch_event(WindowEvent::PointerPressed { position, button: Left });
+        w.dispatch_event(WindowEvent::PointerReleased { position, button: Left });
+    }
+
+    #[test]
+    fn the_sidebar_list_starts_6_pixels_below_the_header_and_the_space_does_not_scroll() {
+        let window = new_window();
+        let rows: Vec<_> = (0..40).map(|id| row_of(SidebarKind::Feed, id, "Feed", 0)).collect();
+        window.set_feed_items(ModelRc::new(VecModel::from(rows)));
+        show(&window);
+        let header = by_type(&window, "PaneHeader").remove(0);
+        let header_end = header.absolute_position().y + header.size().height;
+
+        let first = || list_items(&window).remove(0).absolute_position().y;
+        assert_eq!(first(), header_end + 6.0, "the first row");
+
+        window.invoke_show_sidebar_row(39);
+        assert!(first() < header_end, "the rows scroll up under the header");
+        let list = find_by_type(&window, "ListView");
+        assert_eq!(list.absolute_position().y, header_end + 6.0, "the list stays 6 pixels below the header");
+        assert!(first() < list.absolute_position().y, "a scrolled row is clipped at the list, not at the header");
     }
 
     #[test]
@@ -2203,7 +2256,7 @@ mod tests {
         assert_eq!(count.absolute_position().x - title_end, 8.0, "an 8 pixel gap");
         let row_end = row.absolute_position().x + row.size().width;
         assert!(count.absolute_position().x + count.size().width <= row_end, "the count stays inside the row");
-        assert_eq!(row_end - (count.absolute_position().x + count.size().width), 8.0, "the row's right padding");
+        assert_eq!(row_end - (count.absolute_position().x + count.size().width), 12.0, "the row's right padding");
         assert!(title.size().width > 0.0 && title_end < count.absolute_position().x, "the title is cut to fit");
     }
 
@@ -2220,7 +2273,7 @@ mod tests {
         assert_eq!(counts[0].size().width, 0.0);
         assert_eq!(
             title.absolute_position().x + title.size().width,
-            row.absolute_position().x + row.size().width - 8.0,
+            row.absolute_position().x + row.size().width - 12.0,
             "the title runs to the right padding"
         );
     }
@@ -2236,7 +2289,7 @@ mod tests {
 
         let chevrons = by_id(&window, "FeedList::chevron");
         assert_eq!(chevrons.len(), 2);
-        for (chevron, row_height) in chevrons.iter().zip([32.0, 28.0]) {
+        for (chevron, row_height) in chevrons.iter().zip([32.0, 32.0]) {
             assert_eq!((chevron.size().width, chevron.size().height), (24.0, row_height));
         }
         let icons = by_id(&window, "FeedList::chevron-icon");
@@ -3020,5 +3073,171 @@ mod tests {
         show(&window);
 
         assert_eq!(by_id(&window, "FeedList::feed-icon").len(), 0);
+    }
+
+    /// The sidebar rows of one source (levels 0 and 1) or of several (levels 1 and 2).
+    fn nested_rows(several: bool) -> Vec<FeedListItem> {
+        let (folder, feed) = if several { (1, 2) } else { (0, 1) };
+        let mut rows = Vec::new();
+        if several {
+            rows.push(row_of(SidebarKind::Source, 1, "Source", 0));
+        }
+        rows.push(FeedListItem { indent: folder, ..row_of(SidebarKind::Folder, 2, "Folder", 0) });
+        rows.push(feed_row_with(3, feed, None));
+        rows
+    }
+
+    fn window_with_nested_rows(several: bool) -> AppWindow {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(nested_rows(several))));
+        show(&window);
+        window
+    }
+
+    /// The x of an element from the pane edge, which is the left edge of the first row.
+    fn x_in_pane(window: &AppWindow, element: &ElementHandle) -> f32 {
+        element.absolute_position().x - list_items(window)[0].absolute_position().x
+    }
+
+    #[test]
+    fn the_sidebar_content_starts_8_pixels_from_the_edge_and_each_level_adds_12() {
+        for several in [false, true] {
+            let window = window_with_nested_rows(several);
+            let folder_level = if several { 1.0 } else { 0.0 };
+
+            let chevrons = by_id(&window, "FeedList::chevron");
+            let expected: Vec<f32> = if several { vec![8.0, 20.0] } else { vec![8.0] };
+            let at: Vec<f32> = chevrons.iter().map(|chevron| x_in_pane(&window, chevron)).collect();
+            assert_eq!(at, expected, "chevron slots, several: {several}");
+
+            let folder_icon = x_in_pane(&window, &find_by_id(&window, "FeedList::folder-icon"));
+            assert_eq!(folder_icon, 8.0 + folder_level * 12.0 + 28.0, "several: {several}");
+            let feed_icon = x_in_pane(&window, &find_by_id(&window, "FeedList::feed-icon"));
+            assert_eq!(feed_icon, folder_icon + 10.0, "10 pixels right of the folder icon, several: {several}");
+        }
+    }
+
+    #[test]
+    fn the_nested_sidebar_rows_are_32_pixels_with_a_chevron_on_each_header_and_one_icon_per_kind() {
+        for (several, rows) in [(false, 2), (true, 3)] {
+            let window = window_with_nested_rows(several);
+
+            let heights: Vec<f32> = list_items(&window).iter().map(|row| row.size().height).collect();
+            assert_eq!(heights, vec![32.0; rows], "several: {several}");
+            assert_eq!(by_id(&window, "FeedList::chevron").len(), rows - 1, "a feed has no chevron slot");
+            assert_eq!(by_id(&window, "FeedList::folder-icon").len(), 1);
+            assert_eq!(by_id(&window, "FeedList::feed-icon").len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_click_in_the_left_strip_of_a_row_selects_it() {
+        for several in [false, true] {
+            for kind in [SidebarKind::Feed, SidebarKind::Folder, SidebarKind::Source] {
+                if kind == SidebarKind::Source && !several {
+                    continue;
+                }
+                let window = window_with_nested_rows(several);
+                let selected = Rc::new(RefCell::new(Vec::new()));
+                window.on_feed_selected({
+                    let selected = selected.clone();
+                    move |id| selected.borrow_mut().push(("feed", id))
+                });
+                window.on_folder_selected({
+                    let selected = selected.clone();
+                    move |_, id| selected.borrow_mut().push(("folder", id))
+                });
+                window.on_source_selected({
+                    let selected = selected.clone();
+                    move |id| selected.borrow_mut().push(("source", id))
+                });
+                let rows = list_items(&window);
+                let row = &rows[nested_rows(several).iter().position(|item| item.kind == kind).unwrap()];
+                let at = row.absolute_position();
+
+                pointer_click(&window, at.x + 4.0, at.y + 16.0);
+
+                let expected = match kind {
+                    SidebarKind::Feed => ("feed", 3),
+                    SidebarKind::Folder => ("folder", 2),
+                    SidebarKind::Source => ("source", 1),
+                };
+                assert_eq!(*selected.borrow(), [expected], "{kind:?}, several: {several}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_in_the_left_strip_of_a_row_does_not_toggle_it() {
+        let window = window_with_nested_rows(true);
+        let toggled = Rc::new(Cell::new(false));
+        window.on_folder_toggled({
+            let toggled = toggled.clone();
+            move |_| toggled.set(true)
+        });
+        let at = list_items(&window)[1].absolute_position();
+
+        pointer_click(&window, at.x + 10.0, at.y + 16.0);
+
+        assert!(!toggled.get());
+    }
+
+    #[test]
+    fn a_folder_and_the_unfiled_row_show_a_folder_icon_and_a_source_row_shows_none() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            row_of(SidebarKind::Source, 1, "Source", 0),
+            row_of(SidebarKind::Folder, 2, "Folder", 0),
+            row_of(SidebarKind::Folder, -1, "Unfiled", 0),
+            row_of(SidebarKind::Feed, 3, "Feed", 0),
+        ])));
+        show(&window);
+
+        let icons = by_id(&window, "FeedList::folder-icon");
+        assert_eq!(icons.len(), 2);
+        for icon in &icons {
+            assert_eq!(size_of(icon), (20.0, 20.0));
+            assert_eq!(icon.accessible_role(), Some(i_slint_backend_testing::AccessibleRole::None));
+        }
+        let rows = list_items(&window);
+        let icon_rows: Vec<f32> = icons.iter().map(|icon| icon.absolute_position().y).collect();
+        let row_ys: Vec<f32> = [1, 2].iter().map(|i| rows[*i].absolute_position().y + 6.0).collect();
+        assert_eq!(icon_rows, row_ys, "centered in a 32 pixel row");
+    }
+
+    #[test]
+    fn the_folder_icon_follows_the_chevron_color_in_the_four_states() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            row_of(SidebarKind::Folder, 2, "Folder", 0),
+            row_of(SidebarKind::Folder, 4, "Other", 0),
+        ])));
+        window.set_selected_folder_id(2);
+        window.set_selected_folder_source_id(1);
+        show(&window);
+        let rows = list_items(&window);
+
+        for (focus, row, selected_text) in [(0, 0, true), (1, 0, false), (0, 1, false), (1, 1, false)] {
+            window.set_focused_panel(focus);
+            let (chevron, icon) = (color_of(&rows[row], "chevron-color"), color_of(&rows[row], "folder-icon-color"));
+            assert_eq!(hex(icon), hex(chevron), "pane {focus}, row {row}");
+            let expected = if selected_text { sel_text(&window) } else { secondary(&window) };
+            assert_eq!(hex(icon), hex(expected), "pane {focus}, row {row}");
+        }
+    }
+
+    #[test]
+    fn folder_and_feed_rows_have_one_font_weight_and_a_source_row_keeps_its_own() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            row_of(SidebarKind::Source, 1, "Source", 0),
+            row_of(SidebarKind::Folder, 2, "Folder", 0),
+            row_of(SidebarKind::Feed, 3, "Feed", 0),
+        ])));
+        show(&window);
+
+        let weights: Vec<String> = list_items(&window).iter().map(|row| property(row, "title-weight")).collect();
+
+        assert_eq!(weights, ["800", "400", "400"]);
     }
 }

@@ -97,8 +97,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The count is the unread articles in the list shown.
   It is the same number as the count of the selected row in the sidebar.
   The article view has no header.
-- Sidebar rows and article rows are compact.
-  An unread count keeps its width, and only the title is cut.
+- Article rows are compact.
+- In the sidebar, an unread count keeps its width, and only the title is cut.
 - With nothing selected, the list shows "Select a feed, folder or source to see its articles."
   With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."
   With no feeds, the list shows "No articles yet."
@@ -229,6 +229,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The sidebar lists sources, folders and feeds as one flat list.
   A source header shows only when there are two or more sources.
 - Each row shows a title and, when it is above zero, an unread count.
+  A feed row shows the icon of its feed before the title.
+  A folder row, "Unfiled" included, shows a folder icon before the title.
+  A source header row has no icon.
+  These rules hold with one source and with two or more.
 - A click on a folder row or a feed row selects it.
   A click on a source row selects the source, and expands or collapses it.
   A click on the chevron of a source or a folder only expands or collapses it.
@@ -266,6 +270,24 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - A selected "Unfiled" folder belongs to the source it is listed under.
   Selecting it shows the unfiled articles of that source.
   Mark All Read on it marks the unfiled articles of that source.
+- A feed row has no chevron slot.
+  A folder row and a source row keep their 24 pixel chevron slot, which is the click target of the chevron.
+  Each folder level indents 12 pixels.
+  The row content starts 8 pixels from the pane edge, which is the 6 pixel selection inset plus 2.
+  The icon of a folder at level L is at 8 + L × 12 + 28 pixels.
+  The 28 pixels are the 24 pixel chevron slot and a 4 pixel gap.
+  A feed icon sits 10 pixels right of the icon of its folder.
+  With several sources, folders and feeds are at levels 1 and 2.
+  With one source, they are at levels 0 and 1.
+  The right padding of a row is 12 pixels.
+- A click in the strip of 8 + L × 12 pixels left of the row content selects the row, as a click on its title does.
+- The folder icon follows the chevron in every state.
+- Source, folder and feed rows are 32 pixels apart, and the list starts 6 pixels below the header.
+  The 6 pixels do not scroll.
+  The selected row is a rounded rectangle, 30 pixels high with a radius of 6, inset 6 pixels from the left and right edges of the pane.
+  So the selected rows of two neighbours are 2 pixels apart.
+  Folder rows and feed rows have one font weight.
+  The icon sizes are in the "Sizes" table, column A, of `docs/design/feed-icons/README.md`.
 - A sidebar row whose title is cut off shows a tooltip with the full title.
 - The app saves the selected source, feed or folder with its source, and the selected article.
   The saved keys are `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
@@ -291,9 +313,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   When the restore selects nothing, the saved article is not restored either.
   The restore opens no article other than the saved one.
 - The selected row, a source row too, shows on the accent color while the sidebar is the focused pane.
-  Its title, its unread count and its chevron are then in the selected-row text color.
+  Its title, its unread count, its chevron and its folder icon are then in the selected-row text color.
+  The icon of a feed row keeps its own colors.
 - While another pane is the focused pane, the selected row shows on gray.
-  Its title is in the text color, and its unread count and chevron are in the secondary text color.
+  Its title is in the text color, and its unread count, chevron and folder icon are in the secondary text color.
 
 ### Article list
 
@@ -436,7 +459,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The theme follows the system setting.
 - The text of a selected row is black or white, by the lightness of the accent.
   It meets 4.5:1 in every style.
-  It applies to the title, the second line, the unread dot, the unread count and the chevron of the selected row of the focused pane.
+  It applies to the title, the second line, the unread dot, the unread count, the chevron and the folder icon of the selected row of the focused pane.
 - The selected row of a pane that is not the focused pane shows on gray.
   The gray is the text color at 12% over the pane background, as an opaque color.
   It differs from the pane background by at least 1.2:1.
@@ -444,7 +467,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A toolbar button or a splitter with the keyboard focus does not change which pane is the focused pane.
 - Secondary text is the text color at 70% alpha.
   That covers dates, feed names, read titles, unread counts, header details and the empty-list texts.
-- The colors, the alpha values, the row and icon sizes and the contrast figures are in `docs/design/main-window-cleanup/README.md`.
+- The sidebar row and icon sizes are in `docs/design/feed-icons/README.md`.
+  The colors, the alpha values, the article row and icon sizes and the contrast figures are in `docs/design/main-window-cleanup/README.md`.
   The code follows that page and its design B source.
   Two things differ from design B.
   The Sidebar button has no mark under its icon.
@@ -568,36 +592,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   They are the "Sizes" table, column A, and the "Chosen" section, with the looks above.
   The "Sizes" column A wins over any value read from a render.
 
-### Sidebar rows
-
-- **Not built**: A feed row shows the icon of its feed before the title.
-  A folder row, "Unfiled" included, shows a folder icon before the title.
-  A source header row has no icon.
-  The rules hold with one source and with two or more.
-  This changes the Behavior > Sidebar line "Each row shows a title and, when it is above zero, an unread count."
-- **Not built**: A feed row has no chevron slot.
-  A folder row and a source row keep their 24 pixel chevron slot.
-  Each folder level indents 12 pixels.
-  The row content starts 8 pixels from the pane edge, which is the 6 pixel selection inset plus 2.
-  The icon of a folder at level L is at 8 + L x 12 + 28 pixels.
-  The 28 pixels are the 24 pixel chevron slot and a 4 pixel gap.
-  A feed icon sits 10 pixels right of the icon of its folder.
-  The source of these numbers is `docs/design/feed-icons/common.slint`, component `SideRows`.
-  With several sources, folders and feeds are at levels 1 and 2.
-  With one source, they are at levels 0 and 1.
-- **Not built**: The folder icon follows the chevron in every state.
-  A feed icon keeps its own colors.
-  This changes two Behavior > Sidebar lines.
-  They are "Its title, its unread count and its chevron are then in the selected-row text color." and "Its title is in the text color, and its unread count and chevron are in the secondary text color."
-  Both gain the folder icon.
-- **Not built**: Sidebar rows are tall enough to fit the icons.
-  The selected row is a rounded rectangle, inset from the edges of the pane.
-  Folder rows and feed rows have one font weight.
-  The row heights and the icon sizes are in the design record named in the Feed icons section.
-  This changes the row heights and the font weights of the sidebar rows.
-  It also changes the Behavior > Layout line "Sidebar rows and article rows are compact", for the sidebar rows.
-  The row colors for a focused and an unfocused pane stay as the Sidebar and Appearance sections say.
-
 ### Article list rows
 
 - **Not built**: An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder or a source.
@@ -608,9 +602,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The exact height, the icon size, and the gutter and dot sizes are in the design record named in the Feed icons section.
   A test can check them then.
   This changes the Behavior > Article list line "A row is 48 pixels high."
-  It also changes the Behavior > Layout line "Sidebar rows and article rows are compact."
-  The Behavior > Appearance line sends the row and icon sizes to `docs/design/main-window-cleanup/README.md`.
-  That line does not apply to the sidebar rows and the article rows.
+  It also changes the Behavior > Layout line "Article rows are compact."
+  The Behavior > Appearance line sends the article row and icon sizes to `docs/design/main-window-cleanup/README.md`.
+  That line does not apply to the article rows.
   Their sizes are in the design record named in the Feed icons section.
 - **Not built**: The top line of an article row shows the feed name at the left, and the time or date at the right.
   Every view has this one row layout, a single feed included.

@@ -5085,4 +5085,33 @@ mod tests {
         assert!(!sidebar_feed_row(&s, bad).has_icon);
         assert!(!sidebar_feed_row(&s, plain).has_icon);
     }
+
+    fn levels(s: &AppState) -> Vec<(SidebarKind, i32)> {
+        s.feed_model.iter().map(|item| (item.kind, item.indent)).collect()
+    }
+
+    #[test]
+    fn the_sidebar_levels_are_0_and_1_with_one_source_and_1_and_2_with_several() {
+        let mut s = test_state();
+        s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.reload_sidebar();
+        assert_eq!(levels(&s), [(SidebarKind::Folder, 0), (SidebarKind::Feed, 1)], "no source header");
+
+        let second = second_source(&s);
+        s.store.insert_feed_in_source("https://b.example/feed", None, second).unwrap();
+        s.reload_sidebar();
+        assert_eq!(
+            levels(&s),
+            [
+                (SidebarKind::Source, 0),
+                (SidebarKind::Folder, 1),
+                (SidebarKind::Feed, 2),
+                (SidebarKind::Source, 0),
+                (SidebarKind::Folder, 1),
+                (SidebarKind::Feed, 2),
+            ]
+        );
+        let unfiled = unfiled_rows(&s);
+        assert_eq!(unfiled.iter().map(|row| row.indent).collect::<Vec<_>>(), [1, 1]);
+    }
 }

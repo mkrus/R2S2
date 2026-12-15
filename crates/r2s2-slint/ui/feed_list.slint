@@ -47,100 +47,118 @@ export component FeedList {
                 width: parent.width - 32px;
             }
 
-            list := ListView {
-                accessible-item-count: root.items.length;
+            // The 6 pixels above the first row are outside the scroll area.
+            VerticalLayout {
+                padding-top: 6px;
 
-                for item[index] in root.items : row := Rectangle {
-                    property <bool> is-selected: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id &&
-                                                  item.source-id == root.selected-folder-source-id) ||
-                                                 (item.kind == SidebarKind.feed && item.id == root.selected-feed-id) ||
-                                                 (item.kind == SidebarKind.source && item.id == root.selected-source-id);
+                list := ListView {
+                    accessible-item-count: root.items.length;
 
-                    @testable out property <color> fill-color: !is-selected ? transparent : root.has-focus ? Palette.accent-background : Sel.unfocused;
-                    @testable out property <color> title-color: is-selected && root.has-focus ? Sel.text : Palette.foreground;
-                    @testable out property <color> count-color: is-selected && root.has-focus ? Sel.text : Sel.secondary;
-                    @testable out property <color> chevron-color: is-selected && root.has-focus ? Sel.text : Sel.secondary;
+                    for item[index] in root.items : row := Rectangle {
+                        property <bool> is-selected: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id &&
+                                                      item.source-id == root.selected-folder-source-id) ||
+                                                     (item.kind == SidebarKind.feed && item.id == root.selected-feed-id) ||
+                                                     (item.kind == SidebarKind.source && item.id == root.selected-source-id);
+                        // The content starts 8 pixels from the pane edge, and each level adds 12.
+                        property <length> content-x: 8px + (item.kind == SidebarKind.feed ? (item.indent - 1) * 12px + 38px : item.indent * 12px);
 
-                    height: item.kind == SidebarKind.source ? 32px : item.kind == SidebarKind.folder ? 28px : 26px;
-                    background: row.fill-color;
+                        @testable out property <color> fill-color: !is-selected ? transparent : root.has-focus ? Palette.accent-background : Sel.unfocused;
+                        @testable out property <color> title-color: is-selected && root.has-focus ? Sel.text : Palette.foreground;
+                        @testable out property <color> count-color: is-selected && root.has-focus ? Sel.text : Sel.secondary;
+                        @testable out property <color> chevron-color: is-selected && root.has-focus ? Sel.text : Sel.secondary;
+                        @testable out property <color> folder-icon-color: row.chevron-color;
+                        @testable out property <int> title-weight: item.kind == SidebarKind.source ? 800 : 400;
 
-                    accessible-role: list-item;
-                    accessible-label: item.title;
-                    accessible-description: item.unread-count > 0 ? "\{item.unread-count} unread" : "";
-                    accessible-item-index: index;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: is-selected;
-                    accessible-expandable: item.kind != SidebarKind.feed;
-                    accessible-expanded: item.kind != SidebarKind.feed && item.is-expanded;
-                    accessible-action-default => {
-                        main-area.clicked();
-                    }
-                    accessible-action-expand => {
-                        if (item.kind != SidebarKind.feed && !item.is-expanded) { root.toggle(item); }
-                    }
+                        height: 32px;
 
-                    // The local source (id 1) can't be removed, so its row has no menu.
-                    ContextMenuArea {
-                        enabled: !(item.kind == SidebarKind.source && item.id == 1);
-                        Menu {
-                            if item.kind == SidebarKind.source : MenuItem {
-                                title: "Remove Source";
-                                activated => {
-                                    root.remove-source(item.id);
-                                }
-                            }
-                            if item.kind == SidebarKind.folder : MenuItem {
-                                title: "Rename Folder…";
-                                // Id -1 is the Unfiled folder.
-                                enabled: item.id != -1;
-                                activated => {
-                                    root.rename-folder(item.id, item.title);
-                                }
-                            }
-                            if item.kind == SidebarKind.feed : MenuItem {
-                                title: "Remove Feed";
-                                activated => {
-                                    root.remove-feed(item.id);
-                                }
-                            }
+                        accessible-role: list-item;
+                        accessible-label: item.title;
+                        accessible-description: item.unread-count > 0 ? "\{item.unread-count} unread" : "";
+                        accessible-item-index: index;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: is-selected;
+                        accessible-expandable: item.kind != SidebarKind.feed;
+                        accessible-expanded: item.kind != SidebarKind.feed && item.is-expanded;
+                        accessible-action-default => {
+                            main-area.clicked();
+                        }
+                        accessible-action-expand => {
+                            if (item.kind != SidebarKind.feed && !item.is-expanded) { root.toggle(item); }
                         }
 
-                        HorizontalLayout {
-                            spacing: 0px;
+                        // The selection is inset from the pane edges and 2 pixels shorter than the row pitch.
+                        selection := Rectangle {
+                            @testable out property <length> radius: self.border-radius;
+                            x: 6px;
+                            y: 1px;
+                            width: parent.width - 12px;
+                            height: parent.height - 2px;
+                            border-radius: 6px;
+                            background: row.fill-color;
+                        }
 
-                            // Chevron — rendered for source and folder rows.
-                            if item.kind == SidebarKind.source || item.kind == SidebarKind.folder : chevron := TouchArea {
-                                width: 24px;
-                                clicked => {
-                                    root.toggle(item);
+                        // The local source (id 1) can't be removed, so its row has no menu.
+                        ContextMenuArea {
+                            enabled: !(item.kind == SidebarKind.source && item.id == 1);
+                            Menu {
+                                if item.kind == SidebarKind.source : MenuItem {
+                                    title: "Remove Source";
+                                    activated => {
+                                        root.remove-source(item.id);
+                                    }
                                 }
-                                chevron-icon := Image {
-                                    accessible-role: none;
-                                    source: item.is-expanded ? @image-url("icons/lucide/chevron-down.svg") : @image-url("icons/lucide/chevron-right.svg");
-                                    colorize: row.chevron-color;
-                                    image-fit: contain;
-                                    width: 14px;
-                                    height: 14px;
-                                    x: (parent.width - self.width) / 2;
-                                    y: (parent.height - self.height) / 2;
+                                if item.kind == SidebarKind.folder : MenuItem {
+                                    title: "Rename Folder…";
+                                    // Id -1 is the Unfiled folder.
+                                    enabled: item.id != -1;
+                                    activated => {
+                                        root.rename-folder(item.id, item.title);
+                                    }
+                                }
+                                if item.kind == SidebarKind.feed : MenuItem {
+                                    title: "Remove Feed";
+                                    activated => {
+                                        root.remove-feed(item.id);
+                                    }
                                 }
                             }
 
-                            // Main content area — selects a feed, folder or source; also toggles a source.
-                            main-area := TouchArea {
-                                horizontal-stretch: 1;
-                                clicked => {
-                                    if (item.kind == SidebarKind.source) {
-                                        root.source-selected(item.id);
-                                        root.source-toggled(item.id);
+                            Rectangle {
+                                // Selects a feed, folder or source, and also toggles a source.
+                                // It covers the whole row, the strip left of the chevron included.
+                                main-area := TouchArea {
+                                    clicked => {
+                                        if (item.kind == SidebarKind.source) {
+                                            root.source-selected(item.id);
+                                            root.source-toggled(item.id);
+                                        }
+                                        else if (item.kind == SidebarKind.folder) { root.folder-selected(item.source-id, item.id); }
+                                        else { root.feed-selected(item.id); }
                                     }
-                                    else if (item.kind == SidebarKind.folder) { root.folder-selected(item.source-id, item.id); }
-                                    else { root.feed-selected(item.id); }
                                 }
+
                                 HorizontalLayout {
-                                    // The feed icon is at 8 + (level - 1) × 12 + 38.
-                                    padding-left: item.kind == SidebarKind.feed ? 8px + (item.indent - 1) * 12px + 38px : item.kind == SidebarKind.folder ? item.indent * 16px + 2px : 2px;
-                                    padding-right: 8px;
+                                    padding-left: row.content-x;
+                                    padding-right: 12px;
+                                    spacing: 0px;
+
+                                    // The chevron slot and the 4 pixel gap after it. The chevron is drawn below.
+                                    if item.kind != SidebarKind.feed : Rectangle {
+                                        width: 28px;
+                                    }
+                                    if item.kind == SidebarKind.folder : Rectangle {
+                                        width: 24px;
+                                        folder-icon := Image {
+                                            accessible-role: none;
+                                            source: @image-url("icons/lucide/folder.svg");
+                                            colorize: row.folder-icon-color;
+                                            image-fit: contain;
+                                            width: 20px;
+                                            height: 20px;
+                                            x: 0px;
+                                            y: (parent.height - self.height) / 2;
+                                        }
+                                    }
                                     // The icon and its 4 pixel gap to the title.
                                     if item.kind == SidebarKind.feed : Rectangle {
                                         width: 24px;
@@ -159,7 +177,7 @@ export component FeedList {
                                     title := Text {
                                         accessible-role: none;
                                         text: item.title;
-                                        font-weight: item.kind == SidebarKind.source ? 800 : item.kind == SidebarKind.folder ? 700 : 400;
+                                        font-weight: row.title-weight;
                                         font-size: item.kind == SidebarKind.source ? 14px : 13px;
                                         horizontal-stretch: 1;
                                         vertical-alignment: center;
@@ -180,14 +198,33 @@ export component FeedList {
                                         }
                                     }
                                 }
+
+                                // A source or folder row only. A feed row has no chevron slot.
+                                if item.kind != SidebarKind.feed : chevron := TouchArea {
+                                    x: row.content-x;
+                                    width: 24px;
+                                    clicked => {
+                                        root.toggle(item);
+                                    }
+                                    chevron-icon := Image {
+                                        accessible-role: none;
+                                        source: item.is-expanded ? @image-url("icons/lucide/chevron-down.svg") : @image-url("icons/lucide/chevron-right.svg");
+                                        colorize: row.chevron-color;
+                                        image-fit: contain;
+                                        width: 14px;
+                                        height: 14px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                }
                             }
                         }
-                    }
 
-                    // The last child, so that it sees the pointer before the touch areas.
-                    // It shows the full title when the row is too narrow for it.
-                    if title.preferred-width > title.width : Tooltip {
-                        text: @markdown("\{item.title}");
+                        // The last child, so that it sees the pointer before the touch areas.
+                        // It shows the full title when the row is too narrow for it.
+                        if title.preferred-width > title.width : Tooltip {
+                            text: @markdown("\{item.title}");
+                        }
                     }
                 }
             }
