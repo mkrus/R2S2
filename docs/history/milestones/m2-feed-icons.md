@@ -994,3 +994,287 @@ The owner answered the four questions of the first draft:
 
 The last three are spec lines now.
 Step 4 moves the Markdown rule, step 5 the site link rule, and step 8 the precomposed lines with the candidate rule.
+
+## Timeline
+
+The chart ends when the milestone landed on master, at 15:06 UTC on 2026-12-15.
+
+```mermaid
+gantt
+    dateFormat YYYY-MM-DD HH:mm:ss
+    axisFormat %m-%d %H:%M
+    section Clarify
+    4m 55s Clarify :t1, 2026-12-14 21:44:22, 2026-12-14 21:49:17
+    59s spec-flow clarification :a1, 2026-12-14 21:44:35, 2026-12-14 21:45:34
+    section Specify
+    3m 16s Specify :t2, 2026-12-14 21:49:17, 2026-12-14 21:52:33
+    43s spec-flow specification :a2, 2026-12-14 21:49:35, 2026-12-14 21:50:18
+    16s spec-flow specification :a3, 2026-12-14 21:52:13, 2026-12-14 21:52:29
+    section Review the spec (10 rounds over 2 commits cap reached each)
+    12m 46s Review the spec round 1 :t3, 2026-12-14 21:52:34, 2026-12-14 22:05:20
+    12m 16s Review the spec round 6 :t4, 2026-12-15 07:58:07, 2026-12-15 08:10:23
+    55s spec-flow code-review-strict :a4, 2026-12-14 21:52:43, 2026-12-14 21:53:38
+    24s spec-flow specification :a5, 2026-12-14 21:54:59, 2026-12-14 21:55:23
+    53s spec-flow code-review-strict :a6, 2026-12-14 21:55:34, 2026-12-14 21:56:27
+    18s spec-flow specification :a7, 2026-12-14 21:57:41, 2026-12-14 21:57:59
+    1m 6s spec-flow code-review-strict :a8, 2026-12-14 21:58:09, 2026-12-14 21:59:15
+    23s spec-flow specification :a9, 2026-12-14 22:01:01, 2026-12-14 22:01:24
+    57s spec-flow code-review-strict :a10, 2026-12-14 22:01:36, 2026-12-14 22:02:33
+    28s spec-flow specification :a11, 2026-12-14 22:02:57, 2026-12-14 22:03:25
+    51s spec-flow code-review-strict :a12, 2026-12-14 22:03:40, 2026-12-14 22:04:31
+    12s spec-flow specification :a13, 2026-12-14 22:04:53, 2026-12-14 22:05:05
+    4s spec-flow specification :a14, 2026-12-14 22:05:13, 2026-12-14 22:05:17
+    31s spec-flow specification :a27, 2026-12-15 07:58:18, 2026-12-15 07:58:49
+    1m 12s spec-flow code-review-strict :a28, 2026-12-15 07:59:01, 2026-12-15 08:00:13
+    15s spec-flow specification :a29, 2026-12-15 08:00:28, 2026-12-15 08:00:43
+    1m 21s spec-flow code-review-strict :a30, 2026-12-15 08:00:52, 2026-12-15 08:02:13
+    12s spec-flow specification :a31, 2026-12-15 08:02:27, 2026-12-15 08:02:39
+    2m 13s spec-flow code-review-strict :a32, 2026-12-15 08:02:48, 2026-12-15 08:05:01
+    12s spec-flow specification :a33, 2026-12-15 08:05:15, 2026-12-15 08:05:27
+    5s spec-flow specification :a34, 2026-12-15 08:05:41, 2026-12-15 08:05:46
+    1m 40s spec-flow code-review-strict :a35, 2026-12-15 08:05:57, 2026-12-15 08:07:37
+    15s spec-flow specification :a36, 2026-12-15 08:07:49, 2026-12-15 08:08:04
+    1m 51s spec-flow code-review-strict :a37, 2026-12-15 08:08:13, 2026-12-15 08:10:04
+    8s spec-flow specification :a38, 2026-12-15 08:10:09, 2026-12-15 08:10:17
+    section Design the UI
+    8m 16s Design the UI :t5, 2026-12-15 07:01:55, 2026-12-15 07:10:11
+    7m 54s spec-flow ui-design :a15, 2026-12-15 07:02:13, 2026-12-15 07:10:07
+    section Review the designs (5 rounds cap reached)
+    28m 25s Review the designs round 1 :t6, 2026-12-15 07:10:12, 2026-12-15 07:38:37
+    2m 30s spec-flow ui-design-review :a16, 2026-12-15 07:10:20, 2026-12-15 07:12:50
+    4m 3s spec-flow ui-design :a17, 2026-12-15 07:13:22, 2026-12-15 07:17:25
+    1m 41s spec-flow ui-design-review :a18, 2026-12-15 07:17:36, 2026-12-15 07:19:17
+    2m 15s spec-flow ui-design :a19, 2026-12-15 07:19:48, 2026-12-15 07:22:03
+    2m 11s spec-flow ui-design-review :a20, 2026-12-15 07:22:13, 2026-12-15 07:24:24
+    3m 46s spec-flow ui-design :a21, 2026-12-15 07:24:45, 2026-12-15 07:28:31
+    3m 4s spec-flow ui-design-review :a22, 2026-12-15 07:28:41, 2026-12-15 07:31:45
+    2m 0s spec-flow ui-design :a23, 2026-12-15 07:32:09, 2026-12-15 07:34:09
+    2m 39s spec-flow ui-design-review :a24, 2026-12-15 07:34:19, 2026-12-15 07:36:58
+    1m 17s spec-flow ui-design :a25, 2026-12-15 07:37:12, 2026-12-15 07:38:29
+    section Plan
+    14m 36s Plan :t7, 2026-12-15 08:10:23, 2026-12-15 08:24:59
+    10m 24s spec-flow planning :a39, 2026-12-15 08:10:41, 2026-12-15 08:21:05
+    37s spec-flow planning :a40, 2026-12-15 08:23:49, 2026-12-15 08:24:26
+    16s spec-flow specification :a41, 2026-12-15 08:24:40, 2026-12-15 08:24:56
+    section Review the plan (5 rounds cap reached last fixes checked by coordinator)
+    2h 6m 56s Review the plan round 1 :t8, 2026-12-15 08:25:00, 2026-12-15 10:31:56
+    6m 40s spec-flow code-review-strict :a42, 2026-12-15 08:25:11, 2026-12-15 08:31:51
+    1m 7s spec-flow code-review-strict :a43, 2026-12-15 08:25:11, 2026-12-15 08:26:18
+    18s spec-flow specification :a44, 2026-12-15 08:26:36, 2026-12-15 08:26:54
+    2m 13s spec-flow planning :a45, 2026-12-15 08:32:28, 2026-12-15 08:34:41
+    50s spec-flow code-review-strict :a46, 2026-12-15 08:34:59, 2026-12-15 08:35:49
+    5m 52s spec-flow code-review-strict :a47, 2026-12-15 08:34:59, 2026-12-15 08:40:51
+    18s spec-flow specification :a48, 2026-12-15 08:59:29, 2026-12-15 08:59:47
+    6s spec-flow specification :a49, 2026-12-15 08:59:55, 2026-12-15 09:00:01
+    2m 42s spec-flow planning :a50, 2026-12-15 09:00:16, 2026-12-15 09:02:58
+    1m 26s spec-flow code-review-strict :a51, 2026-12-15 09:03:16, 2026-12-15 09:04:42
+    5m 37s spec-flow code-review-strict :a52, 2026-12-15 09:03:16, 2026-12-15 09:08:53
+    19s spec-flow specification :a53, 2026-12-15 09:09:23, 2026-12-15 09:09:42
+    1m 35s spec-flow planning :a54, 2026-12-15 09:09:56, 2026-12-15 09:11:31
+    1m 17s spec-flow code-review-strict :a55, 2026-12-15 09:11:55, 2026-12-15 09:13:12
+    4m 11s spec-flow code-review-strict :a56, 2026-12-15 09:11:55, 2026-12-15 09:16:06
+    15s spec-flow specification :a57, 2026-12-15 10:16:07, 2026-12-15 10:16:22
+    2m 17s spec-flow planning :a58, 2026-12-15 10:16:32, 2026-12-15 10:18:49
+    7m 43s spec-flow code-review-strict :a59, 2026-12-15 10:19:05, 2026-12-15 10:26:48
+    1m 35s spec-flow code-review-strict :a60, 2026-12-15 10:19:05, 2026-12-15 10:20:40
+    15s spec-flow specification :a61, 2026-12-15 10:27:26, 2026-12-15 10:27:41
+    3m 18s spec-flow planning :a62, 2026-12-15 10:28:01, 2026-12-15 10:31:19
+    11s spec-flow planning :a63, 2026-12-15 10:31:40, 2026-12-15 10:31:51
+    section Hand over
+    16s Hand over :t9, 2026-12-15 10:31:57, 2026-12-15 10:32:13
+    section Fix the stale test trap in the agent profile
+    48s Fix the stale test trap in the agent profile :t10, 2026-12-15 10:36:06, 2026-12-15 10:36:54
+    19s spec-flow code-review-strict :a64, 2026-12-15 10:36:33, 2026-12-15 10:36:52
+    section Fix lost articles after a failed save
+    10m 42s Fix lost articles after a failed save :t11, 2026-12-15 10:36:55, 2026-12-15 10:47:37
+    13s spec-flow specification :a65, 2026-12-15 10:36:59, 2026-12-15 10:37:12
+    33s spec-flow code-review-strict :a66, 2026-12-15 10:37:18, 2026-12-15 10:37:51
+    10s spec-flow specification :a67, 2026-12-15 10:38:07, 2026-12-15 10:38:17
+    43s spec-flow code-review-strict :a68, 2026-12-15 10:38:23, 2026-12-15 10:39:06
+    8s spec-flow specification :a69, 2026-12-15 10:39:18, 2026-12-15 10:39:26
+    54s spec-flow code-review-strict :a70, 2026-12-15 10:39:32, 2026-12-15 10:40:26
+    8s spec-flow specification :a71, 2026-12-15 10:40:31, 2026-12-15 10:40:39
+    55s spec-flow code-review-strict :a72, 2026-12-15 10:40:46, 2026-12-15 10:41:41
+    10s spec-flow specification :a73, 2026-12-15 10:41:48, 2026-12-15 10:41:58
+    38s spec-flow code-review-strict :a74, 2026-12-15 10:42:04, 2026-12-15 10:42:42
+    6s spec-flow specification :a75, 2026-12-15 10:42:50, 2026-12-15 10:42:56
+    3m 30s spec-flow coding :a76, 2026-12-15 10:43:29, 2026-12-15 10:46:59
+    29s spec-flow code-review-strict :a77, 2026-12-15 10:47:04, 2026-12-15 10:47:33
+    section Build step 1 Raise the sidebar and window minimums
+    2m 27s Build step 1 Raise the sidebar and window minimums :t12, 2026-12-15 10:47:37, 2026-12-15 10:50:04
+    2m 18s spec-flow coding :a78, 2026-12-15 10:47:44, 2026-12-15 10:50:02
+    section Verify step 1 (gate passed owner check open window minimums)
+    0s Verify step 1 (gate passed owner check open window minimums) :t13, 2026-12-15 10:53:07, 2026-12-15 10:53:07
+    section Report step 1
+    0s Report step 1 :t14, 2026-12-15 10:53:08, 2026-12-15 10:53:08
+    section Build step 2 Store a feed icon and show it in the sidebar
+    7m 54s Build step 2 Store a feed icon and show it in the sidebar :t15, 2026-12-15 10:53:08, 2026-12-15 11:01:02
+    7m 26s spec-flow coding :a84, 2026-12-15 10:53:18, 2026-12-15 11:00:44
+    9s spec-flow documentation :a85, 2026-12-15 11:00:51, 2026-12-15 11:01:00
+    section Verify step 2 (gate passed no owner check yet)
+    0s Verify step 2 (gate passed no owner check yet) :t16, 2026-12-15 11:07:21, 2026-12-15 11:07:21
+    section Report step 2
+    0s Report step 2 :t17, 2026-12-15 11:07:22, 2026-12-15 11:07:22
+    section Build step 3 Give the sidebar rows the new look
+    5m 21s Build step 3 Give the sidebar rows the new look :t18, 2026-12-15 11:07:22, 2026-12-15 11:12:43
+    5m 11s spec-flow coding :a91, 2026-12-15 11:07:30, 2026-12-15 11:12:41
+    section Verify step 3 (gate passed owner check open sidebar look)
+    0s Verify step 3 (gate passed owner check open sidebar look) :t19, 2026-12-15 11:16:51, 2026-12-15 11:16:51
+    section Report step 3
+    0s Report step 3 :t20, 2026-12-15 11:16:51, 2026-12-15 11:16:51
+    section Build step 4 Show the new article rows
+    12m 30s Build step 4 Show the new article rows :t21, 2026-12-15 11:16:52, 2026-12-15 11:29:22
+    12m 16s spec-flow coding :a95, 2026-12-15 11:17:01, 2026-12-15 11:29:17
+    section Verify step 4 (gate passed owner check open article rows look)
+    0s Verify step 4 (gate passed owner check open article rows look) :t22, 2026-12-15 11:48:10, 2026-12-15 11:48:10
+    section Report step 4
+    0s Report step 4 :t23, 2026-12-15 11:48:10, 2026-12-15 11:48:10
+    section Build step 5 Choose the site link of a feed
+    2m 45s Build step 5 Choose the site link of a feed :t24, 2026-12-15 11:48:10, 2026-12-15 11:50:55
+    2m 33s spec-flow coding :a105, 2026-12-15 11:48:18, 2026-12-15 11:50:51
+    section Verify step 5 (gate passed no owner check JSON Feed question open)
+    0s Verify step 5 (gate passed no owner check JSON Feed question open) :t25, 2026-12-15 12:03:12, 2026-12-15 12:03:12
+    section Report step 5
+    0s Report step 5 :t26, 2026-12-15 12:03:12, 2026-12-15 12:03:12
+    section Build step 6 Add the icon fetcher
+    6m 20s Build step 6 Add the icon fetcher :t27, 2026-12-15 12:03:13, 2026-12-15 12:09:33
+    6m 3s spec-flow coding :a114, 2026-12-15 12:03:21, 2026-12-15 12:09:24
+    section Verify step 6 (gate passed no owner check)
+    0s Verify step 6 (gate passed no owner check) :t28, 2026-12-15 12:24:12, 2026-12-15 12:24:12
+    section Report step 6
+    0s Report step 6 :t29, 2026-12-15 12:24:12, 2026-12-15 12:24:12
+    section Build step 7 Fetch the favicon of each feed in the background
+    11m 2s Build step 7 Fetch the favicon of each feed in the background :t30, 2026-12-15 12:24:13, 2026-12-15 12:35:15
+    10m 48s spec-flow coding :a123, 2026-12-15 12:24:23, 2026-12-15 12:35:11
+    section Verify step 7 (gate passed do not run on a real database before step 8)
+    0s Verify step 7 (gate passed do not run on a real database before step 8) :t31, 2026-12-15 12:53:28, 2026-12-15 12:53:28
+    section Report step 7
+    0s Report step 7 :t32, 2026-12-15 12:53:29, 2026-12-15 12:53:29
+    section Build step 8 Find the icon of a feed on its home page
+    8m 45s Build step 8 Find the icon of a feed on its home page :t33, 2026-12-15 12:53:29, 2026-12-15 13:02:14
+    8m 30s spec-flow coding :a131, 2026-12-15 12:53:40, 2026-12-15 13:02:10
+    section Verify step 8 (gate passed owner check open real feeds and icon look)
+    0s Verify step 8 (gate passed owner check open real feeds and icon look) :t34, 2026-12-15 13:46:41, 2026-12-15 13:46:41
+    section Report step 8
+    0s Report step 8 :t35, 2026-12-15 13:46:41, 2026-12-15 13:46:41
+    section Build step 9 Docs
+    39s Build step 9 Docs :t36, 2026-12-15 13:46:42, 2026-12-15 13:47:21
+    27s spec-flow documentation :a142, 2026-12-15 13:46:52, 2026-12-15 13:47:19
+    section Report step 9
+    15s Report step 9 :t37, 2026-12-15 14:00:40, 2026-12-15 14:00:55
+    section Review fix 1 (clean in round 1)
+    0s Review fix 1 (clean in round 1) :t38, 2026-12-15 10:36:54, 2026-12-15 10:36:54
+    section Review fix 2 spec (5 rounds last fixes checked by coordinator)
+    0s Review fix 2 spec (5 rounds last fixes checked by coordinator) :t39, 2026-12-15 10:43:17, 2026-12-15 10:43:17
+    section Review fix 2 code (clean in round 1)
+    0s Review fix 2 code (clean in round 1) :t40, 2026-12-15 10:47:36, 2026-12-15 10:47:36
+    section Review step 1 (3 rounds round 3 accepted nothing)
+    0s Review step 1 (3 rounds round 3 accepted nothing) :t41, 2026-12-15 10:53:07, 2026-12-15 10:53:07
+    section Review step 2 (3 rounds round 3 accepted nothing)
+    0s Review step 2 (3 rounds round 3 accepted nothing) :t42, 2026-12-15 11:07:21, 2026-12-15 11:07:21
+    section Review step 3 (2 rounds round 2 accepted nothing)
+    0s Review step 3 (2 rounds round 2 accepted nothing) :t43, 2026-12-15 11:16:50, 2026-12-15 11:16:50
+    section Review step 4 (5 rounds last fixes checked by coordinator)
+    0s Review step 4 (5 rounds last fixes checked by coordinator) :t44, 2026-12-15 11:48:09, 2026-12-15 11:48:09
+    section Review step 5 (5 rounds last fixes made and checked by coordinator)
+    0s Review step 5 (5 rounds last fixes made and checked by coordinator) :t45, 2026-12-15 12:03:11, 2026-12-15 12:03:11
+    section Review step 6 (5 rounds last fix made and checked by coordinator)
+    0s Review step 6 (5 rounds last fix made and checked by coordinator) :t46, 2026-12-15 12:24:11, 2026-12-15 12:24:11
+    section Review step 7 (4 rounds round 4 accepted nothing)
+    0s Review step 7 (4 rounds round 4 accepted nothing) :t47, 2026-12-15 12:53:28, 2026-12-15 12:53:28
+    section Review step 8 (5 rounds last fixes checked by coordinator)
+    0s Review step 8 (5 rounds last fixes checked by coordinator) :t48, 2026-12-15 13:46:40, 2026-12-15 13:46:40
+    section Review step 9 (5 rounds last fixes made and checked by coordinator)
+    11m 9s Review step 9 round 1 :t49, 2026-12-15 13:49:31, 2026-12-15 14:00:40
+    1m 26s spec-flow code-review-strict :a145, 2026-12-15 13:49:45, 2026-12-15 13:51:11
+    21s spec-flow documentation :a146, 2026-12-15 13:51:36, 2026-12-15 13:51:57
+    2m 8s spec-flow code-review-strict :a147, 2026-12-15 13:52:04, 2026-12-15 13:54:12
+    9s spec-flow documentation :a148, 2026-12-15 13:54:22, 2026-12-15 13:54:31
+    1m 50s spec-flow code-review-strict :a149, 2026-12-15 13:54:38, 2026-12-15 13:56:28
+    17s spec-flow documentation :a150, 2026-12-15 13:56:43, 2026-12-15 13:57:00
+    2m 42s spec-flow code-review-strict :a151, 2026-12-15 13:57:07, 2026-12-15 13:59:49
+    section Build fix 3 Keep passwords out of the logs
+    1m 37s Build fix 3 Keep passwords out of the logs :t50, 2026-12-15 14:54:25, 2026-12-15 14:56:02
+    section Review fix 3 (4 rounds round 4 accepted nothing)
+    8m 38s Review fix 3 round 1 :t51, 2026-12-15 14:56:03, 2026-12-15 15:04:41
+    43s spec-flow code-review-strict :a153, 2026-12-15 14:56:06, 2026-12-15 14:56:49
+    1m 22s spec-flow coding :a154, 2026-12-15 14:57:13, 2026-12-15 14:58:35
+    1m 23s spec-flow code-review-strict :a155, 2026-12-15 14:58:44, 2026-12-15 15:00:07
+    1m 33s spec-flow code-review-strict :a156, 2026-12-15 15:00:46, 2026-12-15 15:02:19
+    58s spec-flow coding :a157, 2026-12-15 15:02:34, 2026-12-15 15:03:32
+    54s spec-flow code-review-strict :a158, 2026-12-15 15:03:38, 2026-12-15 15:04:32
+    section Report fix 3
+    0s Report fix 3 :t52, 2026-12-15 15:04:41, 2026-12-15 15:04:41
+    section Agents
+    12s spec-flow ui-design :a26, 2026-12-15 07:57:51, 2026-12-15 07:58:03
+    39s spec-flow code-review-strict :a79, 2026-12-15 10:50:08, 2026-12-15 10:50:47
+    15s spec-flow coding :a80, 2026-12-15 10:50:53, 2026-12-15 10:51:08
+    46s spec-flow code-review-strict :a81, 2026-12-15 10:51:12, 2026-12-15 10:51:58
+    18s spec-flow coding :a82, 2026-12-15 10:52:06, 2026-12-15 10:52:24
+    34s spec-flow code-review-strict :a83, 2026-12-15 10:52:28, 2026-12-15 10:53:02
+    1m 36s spec-flow code-review-strict :a86, 2026-12-15 11:01:08, 2026-12-15 11:02:44
+    52s spec-flow coding :a87, 2026-12-15 11:03:05, 2026-12-15 11:03:57
+    1m 4s spec-flow code-review-strict :a88, 2026-12-15 11:04:04, 2026-12-15 11:05:08
+    28s spec-flow coding :a89, 2026-12-15 11:05:16, 2026-12-15 11:05:44
+    1m 18s spec-flow code-review-strict :a90, 2026-12-15 11:05:50, 2026-12-15 11:07:08
+    1m 22s spec-flow code-review-strict :a92, 2026-12-15 11:12:47, 2026-12-15 11:14:09
+    53s spec-flow coding :a93, 2026-12-15 11:14:17, 2026-12-15 11:15:10
+    1m 18s spec-flow code-review-strict :a94, 2026-12-15 11:15:15, 2026-12-15 11:16:33
+    3m 20s spec-flow code-review-strict :a96, 2026-12-15 11:29:27, 2026-12-15 11:32:47
+    1m 24s spec-flow coding :a97, 2026-12-15 11:33:19, 2026-12-15 11:34:43
+    3m 14s spec-flow code-review-strict :a98, 2026-12-15 11:34:49, 2026-12-15 11:38:03
+    23s spec-flow coding :a99, 2026-12-15 11:38:19, 2026-12-15 11:38:42
+    2m 19s spec-flow code-review-strict :a100, 2026-12-15 11:38:51, 2026-12-15 11:41:10
+    2m 8s spec-flow code-review-strict :a101, 2026-12-15 11:41:26, 2026-12-15 11:43:34
+    23s spec-flow coding :a102, 2026-12-15 11:43:45, 2026-12-15 11:44:08
+    2m 42s spec-flow code-review-strict :a103, 2026-12-15 11:44:14, 2026-12-15 11:46:56
+    34s spec-flow coding :a104, 2026-12-15 11:47:28, 2026-12-15 11:48:02
+    1m 9s spec-flow code-review-strict :a106, 2026-12-15 11:51:00, 2026-12-15 11:52:09
+    37s spec-flow coding :a107, 2026-12-15 11:52:29, 2026-12-15 11:53:06
+    1m 34s spec-flow code-review-strict :a108, 2026-12-15 11:53:11, 2026-12-15 11:54:45
+    41s spec-flow coding :a109, 2026-12-15 11:55:17, 2026-12-15 11:55:58
+    1m 45s spec-flow code-review-strict :a110, 2026-12-15 11:56:05, 2026-12-15 11:57:50
+    1m 41s spec-flow code-review-strict :a111, 2026-12-15 11:58:08, 2026-12-15 11:59:49
+    17s spec-flow coding :a112, 2026-12-15 12:00:11, 2026-12-15 12:00:28
+    2m 14s spec-flow code-review-strict :a113, 2026-12-15 12:00:34, 2026-12-15 12:02:48
+    1m 33s spec-flow code-review-strict :a115, 2026-12-15 12:09:38, 2026-12-15 12:11:11
+    43s spec-flow coding :a116, 2026-12-15 12:11:26, 2026-12-15 12:12:09
+    1m 46s spec-flow code-review-strict :a117, 2026-12-15 12:12:18, 2026-12-15 12:14:04
+    1m 15s spec-flow coding :a118, 2026-12-15 12:14:24, 2026-12-15 12:15:39
+    59s spec-flow code-review-strict :a119, 2026-12-15 12:15:48, 2026-12-15 12:16:47
+    2m 32s spec-flow code-review-strict :a120, 2026-12-15 12:17:02, 2026-12-15 12:19:34
+    1m 14s spec-flow coding :a121, 2026-12-15 12:19:52, 2026-12-15 12:21:06
+    2m 39s spec-flow code-review-strict :a122, 2026-12-15 12:21:15, 2026-12-15 12:23:54
+    2m 43s spec-flow code-review-strict :a124, 2026-12-15 12:35:21, 2026-12-15 12:38:04
+    54s spec-flow coding :a125, 2026-12-15 12:38:14, 2026-12-15 12:39:08
+    5m 44s spec-flow code-review-strict :a126, 2026-12-15 12:39:14, 2026-12-15 12:44:58
+    58s spec-flow coding :a127, 2026-12-15 12:45:20, 2026-12-15 12:46:18
+    2m 5s spec-flow code-review-strict :a128, 2026-12-15 12:46:27, 2026-12-15 12:48:32
+    49s spec-flow coding :a129, 2026-12-15 12:48:47, 2026-12-15 12:49:36
+    3m 20s spec-flow code-review-strict :a130, 2026-12-15 12:49:45, 2026-12-15 12:53:05
+    3m 39s spec-flow code-review-strict :a132, 2026-12-15 13:02:21, 2026-12-15 13:06:00
+    1m 50s spec-flow coding :a133, 2026-12-15 13:06:24, 2026-12-15 13:08:14
+    3m 23s spec-flow code-review-strict :a134, 2026-12-15 13:08:25, 2026-12-15 13:11:48
+    3m 14s spec-flow coding :a135, 2026-12-15 13:12:37, 2026-12-15 13:15:51
+    13m 34s spec-flow code-review-strict :a136, 2026-12-15 13:16:01, 2026-12-15 13:29:35
+    1m 14s spec-flow coding :a137, 2026-12-15 13:30:00, 2026-12-15 13:31:14
+    4m 59s spec-flow code-review-strict :a138, 2026-12-15 13:31:23, 2026-12-15 13:36:22
+    1m 16s spec-flow coding :a139, 2026-12-15 13:36:32, 2026-12-15 13:37:48
+    6m 25s spec-flow code-review-strict :a140, 2026-12-15 13:37:57, 2026-12-15 13:44:22
+    1m 56s spec-flow coding :a141, 2026-12-15 13:44:31, 2026-12-15 13:46:27
+    1m 6s spec-flow code-review-strict :a143, 2026-12-15 13:47:25, 2026-12-15 13:48:31
+    31s spec-flow documentation :a144, 2026-12-15 13:48:44, 2026-12-15 13:49:15
+    1m 34s spec-flow coding :a152, 2026-12-15 14:54:25, 2026-12-15 14:55:59
+```
+
+**Busy time** (model and tool time, not wall clock time):
+
+- Orchestrator: 56m 20s
+- Working: 2h 19m 42s
+- Review: 2h 45m 42s
+- Total: 6h 1m 44s
+
+It counts everything in the span of this chart, later sessions and other work included.
+A wait at a permission prompt counts as busy time.
+
+Unfinished work: a turn or an agent run has no end, so the figures can leave out part of that work.
