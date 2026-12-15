@@ -83,6 +83,11 @@ pub trait FeedFetcher: Send + Sync {
 pub struct IconRequest {
     pub feed_url: String,
     pub site_url: Option<String>,
+    /// The images of the feed element, as absolute `http` or `https` URLs.
+    /// The feed fetch resolves them against the final feed URL and drops the others.
+    /// `candidates` also drops any URL that is not absolute.
+    /// A 304 gives none.
+    pub feed_images: Vec<String>,
 }
 
 /// The kind of the last failure of an icon attempt.

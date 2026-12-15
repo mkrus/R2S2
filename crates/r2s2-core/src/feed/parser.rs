@@ -13,6 +13,10 @@ pub struct ParsedFeed {
     pub site_url: Option<String>,
     /// The links of the feed element, in feed order.
     pub links: Vec<FeedLink>,
+    /// The images of the feed element: Atom `icon`, then `logo` or RSS `image`.
+    /// Empty URIs are left out.
+    /// `HttpFetcher::fetch` makes them absolute `http` or `https` URLs and drops the others.
+    pub image_urls: Vec<String>,
 }
 
 /// A link of the feed element, as the parser gives it.
@@ -23,21 +27,41 @@ pub struct FeedLink {
     pub rel: Option<String>,
 }
 
+/// The URL with no user name and no password.
+pub(crate) fn without_user_info(url: &Url) -> Url {
+    let mut url = url.clone();
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url
+}
+
+/// A URL text for the log, with no user name and no password.
+pub(crate) fn redacted(text: &str) -> String {
+    Url::parse(text).map_or_else(|_| "<invalid url>".to_string(), |url| without_user_info(&url).into())
+}
+
+/// Resolve `href` against `base` to an absolute `http` or `https` URL.
+/// The URL takes no user name or password from `base`.
+/// An `href` that is empty after white space is trimmed gives none.
+fn resolve_http(base: &Url, href: &str) -> Option<Url> {
+    let href = href.trim();
+    let url = without_user_info(base).join(href).ok()?;
+    (!href.is_empty() && matches!(url.scheme(), "http" | "https")).then_some(url)
+}
+
+/// The feed images that resolve against `base` to a usable URL, in order.
+pub(crate) fn resolve_images(images: &[String], base: &Url) -> Vec<String> {
+    images.iter().filter_map(|image| resolve_http(base, image)).map(String::from).collect()
+}
+
 /// Pick the site link: the first usable link with `rel="alternate"` or no `rel`,
 /// else the first usable link.
 /// A usable link resolves against `base` to an absolute `http` or `https` URL.
 /// A link that resolves against `base` takes no user name or password from it.
 pub fn site_link(links: &[FeedLink], base: &Url) -> Option<String> {
-    let mut base = base.clone();
-    let _ = base.set_username("");
-    let _ = base.set_password(None);
     let usable: Vec<(&FeedLink, Url)> = links
         .iter()
-        .filter_map(|l| {
-            let href = l.href.trim();
-            let url = base.join(href).ok()?;
-            (!href.is_empty() && matches!(url.scheme(), "http" | "https")).then_some((l, url))
-        })
+        .filter_map(|l| Some((l, resolve_http(base, &l.href)?)))
         .collect();
     let is_alternate = |l: &FeedLink| l.rel.as_deref().is_none_or(|r| r.eq_ignore_ascii_case("alternate"));
     let (_, url) = usable.iter().find(|(l, _)| is_alternate(l)).or(usable.first())?;
@@ -53,6 +77,12 @@ pub fn parse_feed(bytes: &[u8], feed_id: i64) -> anyhow::Result<ParsedFeed> {
 
     let title = feed.title.map(|t| t.content).filter(|s| !s.is_empty());
     let links = feed.links.into_iter().map(|l| FeedLink { href: l.href, rel: l.rel }).collect();
+    let image_urls = [feed.icon, feed.logo]
+        .into_iter()
+        .flatten()
+        .map(|image| image.uri.trim().to_string())
+        .filter(|uri| !uri.is_empty())
+        .collect();
 
     let articles = feed
         .entries
@@ -60,7 +90,7 @@ pub fn parse_feed(bytes: &[u8], feed_id: i64) -> anyhow::Result<ParsedFeed> {
         .map(|entry| entry_to_article(entry, feed_id))
         .collect();
 
-    Ok(ParsedFeed { articles, title, site_url: None, links })
+    Ok(ParsedFeed { articles, title, site_url: None, links, image_urls })
 }
 
 fn entry_to_article(entry: feed_rs::model::Entry, feed_id: i64) -> Article {
@@ -279,6 +309,23 @@ mod tests {
     }
 
     #[test]
+    fn a_feed_image_resolved_against_the_base_takes_no_user_info_from_it() {
+        let base = Url::parse("https://u:p@feeds.example/dir/feed.xml").unwrap();
+        let images = ["img/a.png".to_string(), "  /b.png ".into(), "".into(), "mailto:a@b.example".into(), "https://c.example/c.png".into()];
+        assert_eq!(
+            resolve_images(&images, &base),
+            ["https://feeds.example/dir/img/a.png", "https://feeds.example/b.png", "https://c.example/c.png"]
+        );
+    }
+
+    #[test]
+    fn a_url_for_the_log_has_no_user_info() {
+        assert_eq!(redacted("https://u:p@h.example/f.xml?a=1"), "https://h.example/f.xml?a=1");
+        assert_eq!(redacted("not a url"), "<invalid url>");
+        assert_eq!(redacted("http://u:p@[bad"), "<invalid url>");
+    }
+
+    #[test]
     fn a_relative_xml_base_with_no_absolute_base_is_not_used() {
         let xml = br#"<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xml:base="sub/">
@@ -297,6 +344,63 @@ mod tests {
         let parsed = parse_feed(rss, 1).unwrap();
         assert_eq!(parsed.articles[0].guid, "ba93af52d1f2ad6adc184b7865eca5a1");
         assert_eq!(parsed.articles[0].link.as_deref(), Some("/posts/1"));
+    }
+
+    #[test]
+    fn the_atom_icon_comes_before_the_atom_logo() {
+        let xml = atom_with_links(r#"<logo>https://a.example/logo.png</logo><icon>https://a.example/icon.png</icon>"#);
+        let parsed = parse_feed(&xml, 1).unwrap();
+        assert_eq!(parsed.image_urls, ["https://a.example/icon.png", "https://a.example/logo.png"]);
+        let xml = atom_with_links(r#"<logo>https://a.example/logo.png</logo>"#);
+        assert_eq!(parse_feed(&xml, 1).unwrap().image_urls, ["https://a.example/logo.png"]);
+        assert!(parse_feed(&atom_with_links(""), 1).unwrap().image_urls.is_empty());
+    }
+
+    #[test]
+    fn an_atom_image_with_an_empty_uri_is_left_out() {
+        let xml = atom_with_links("<icon>  </icon><logo>https://a.example/logo.png</logo>");
+        assert_eq!(parse_feed(&xml, 1).unwrap().image_urls, ["https://a.example/logo.png"]);
+    }
+
+    #[test]
+    fn a_relative_atom_image_stays_as_written_without_an_absolute_xml_base() {
+        let xml = atom_with_links(r#"<icon>img/icon.png</icon>"#);
+        assert_eq!(parse_feed(&xml, 1).unwrap().image_urls, ["img/icon.png"]);
+        let xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://b.example/root/"><title>T</title><id>x</id><icon>icon.png</icon></feed>"#;
+        assert_eq!(parse_feed(xml, 1).unwrap().image_urls, ["https://b.example/root/icon.png"]);
+    }
+
+    const RSS_091_IMAGE: &str = r#"<rss version="0.91"><channel><title>T</title><link>https://a.example/</link><description>d</description>
+<image>{image}</image></channel></rss>"#;
+
+    const RSS_10_IMAGE: &str = r#"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/">
+<channel rdf:about="https://a.example/"><title>T</title><link>https://a.example/</link><description>d</description>
+<image rdf:resource="https://a.example/logo.png"/></channel>
+<image rdf:about="https://a.example/logo.png">{image}</image>
+<item rdf:about="https://a.example/1"><title>I</title><link>https://a.example/1</link></item></rdf:RDF>"#;
+
+    const RSS_20_IMAGE: &str = r#"<rss version="2.0"><channel><title>T</title><image>{image}</image></channel></rss>"#;
+
+    #[test]
+    fn an_rss_image_url_is_read_in_rss_2_0_0_91_and_1_0() {
+        let image = "<url>https://a.example/rss.png</url><title>T</title><link>https://a.example/</link>";
+        for (name, template) in [("2.0", RSS_20_IMAGE), ("0.91", RSS_091_IMAGE), ("1.0", RSS_10_IMAGE)] {
+            let xml = template.replace("{image}", image);
+            let parsed = parse_feed(xml.as_bytes(), 1).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(parsed.image_urls, ["https://a.example/rss.png"], "{name}");
+        }
+    }
+
+    #[test]
+    fn an_rss_image_with_no_url_gives_no_image_in_rss_2_0_0_91_and_1_0() {
+        let image = "<title>T</title><link>https://a.example/</link><url></url>";
+        for (name, template) in [("2.0", RSS_20_IMAGE), ("0.91", RSS_091_IMAGE), ("1.0", RSS_10_IMAGE)] {
+            let xml = template.replace("{image}", image);
+            let parsed = parse_feed(xml.as_bytes(), 1).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(parsed.image_urls.is_empty(), "{name}: {:?}", parsed.image_urls);
+        }
     }
 
     #[test]

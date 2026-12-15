@@ -537,6 +537,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - A relative site link resolves against its in-scope absolute `xml:base`, from the link or its nearest ancestor that has one.
   With none, it resolves against the final feed URL, after redirects.
   A link that resolves against the final feed URL takes no user name or password from it.
+  A relative feed image resolves the same way: against the final feed URL, with no user name or password from it.
   A relative `xml:base` with no absolute base above it is not used.
   The core passes no base URI to the parser.
   The fetch stores the result as `site_url`.
@@ -560,6 +561,72 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Icon fetches do not count toward the sync state "running".
   So they show no busy indicator, and Refresh All and Refresh Feed stay enabled.
   The Toolbar and Actions sections disable them only while the sync state is running.
+- Each feed has one icon, stored in the database with the feed.
+  The sync loop fetches it from the site of the feed.
+  The app uses no outside favicon service.
+- The home page of a feed is its `site_url`.
+  A stored `site_url` that is not an absolute `http` or `https` URL counts as no site link.
+  A feed with no site link uses the origin of its feed URL: scheme, host and port, such as `https://example.com/` for `https://example.com/feed.xml`.
+  The core reads the first 1 MB of the home page, within 10 seconds, and parses the part it read.
+  That holds after a cap, a timeout or an error, so a cap hit on the home page is not a failure.
+  A home page answer that is not a success status counts as a fetch error.
+  The home page is unreadable only when nothing was read.
+  The parse of the home page stops after 2 seconds, and keeps the links found by then.
+- The core tries these candidates in order, and takes the first that works.
+  They are the declared `apple-touch-icon` links, the declared `rel=icon` links, `/favicon.ico`, and the image of the feed.
+  The image of the feed is Atom `<icon>` first, because it is square, then Atom `<logo>` or RSS `<image>`.
+  A declared `apple-touch-icon-precomposed` link counts as an `apple-touch-icon` link.
+  It ranks with those links, by size and page order.
+  A link whose `rel` holds both `icon` and `apple-touch-icon` is one candidate, and counts as `apple-touch-icon`.
+  A `<link>` inside a comment or an element whose content is not markup is not a declared link.
+  Those elements are `script`, `style`, `title`, `textarea`, `xmp`, `iframe`, `noembed`, `noframes` and `plaintext`.
+  `rel` values match with no regard to case.
+  The same URL declared twice counts once, at its best place.
+  Two URLs that differ only in the fragment count as one.
+  A relative icon URL resolves against the URL of the page that declares it, after redirects.
+  A home page that cannot be read still leads to `/favicon.ico` and the image of the feed.
+  `/favicon.ico` uses the origin of the final home page URL, after redirects.
+  When the home page could not be read, it uses the origin of the site link.
+- Within each declared kind, the largest declared size comes first, then the next largest.
+  A link that declares several sizes ranks by its largest.
+  Links with no declared size come after the sized ones, in page order.
+  A link with `sizes="any"` ranks with the links that declare no size.
+  An ICO file uses its largest entry.
+- One icon attempt tries at most the 8 best declared links, in the ranking order, then `/favicon.ico` and the image of the feed.
+  The 8 count after these links are dropped:
+  - duplicates;
+  - links with an empty `href`;
+  - links that do not resolve to a URL;
+  - links that are not `http` or `https`.
+  A URL counts once in the whole walk.
+  `/favicon.ico` and the image of the feed are skipped when the walk already tried the same URL.
+  The 60 seconds start when the attempt gets one of the 4 slots, and include the home page.
+  A request still running at 60 seconds is cut off.
+  The attempt then counts as failed, so the retry waits 7 days.
+- A candidate fails on a fetch error, a cap hit, an unaccepted format, an image wider or taller than 1024 pixels, or a decode error.
+  A failed candidate moves to the next one.
+  A failed fetch keeps the old icon.
+  The window shows no error, as the Sync status section says.
+- The icon attempt for a feed follows that feed's article fetch in the same sync, and does not block the article sync.
+  After a fresh download (200), it uses the `site_url` as stored after that 200, and the parsed feed image.
+  That `site_url` is the new usable link, else the kept one.
+  After "not modified" (304), it uses the stored site link, or the origin of the feed URL when there is none.
+  It has no feed image candidate then.
+  After a failed article fetch, there is no icon attempt and no attempt time is recorded.
+  A failed save, as the Saving a fetch section says, counts as a failed article fetch.
+  Both hold for Refresh Feed too, so the next sync tries again.
+- At most one icon fetch runs for a feed at a time.
+  A new attempt for a feed whose fetch is still running is dropped.
+  The running attempt stands for the dropped one.
+  So a Refresh Feed during a running attempt gets the result of that attempt.
+  The attempt time is recorded when the attempt ends.
+  At most 4 icon attempts run at once in the whole app, one per feed.
+  An attempt makes its requests one after another: the home page, then each candidate.
+- Each icon response is capped at 256 KB and 10 seconds.
+  At most 5 redirects are followed, for icon responses and for the home page.
+  Only `http` and `https` URLs are fetched, at every redirect too.
+  LAN and loopback addresses are allowed.
+  An image wider or taller than 1024 pixels is refused before it is decoded.
 
 ### Appearance
 
@@ -588,66 +655,4 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-### Feed icons
-
-- **Not built**: Each feed has one icon, stored in the database with the feed.
-  The sync loop fetches it from the site of the feed.
-  The app uses no outside favicon service.
-- **Not built**: The home page of a feed is its `site_url`.
-  A stored `site_url` that is not an absolute `http` or `https` URL counts as no site link.
-  A feed with no site link uses the origin of its feed URL: scheme, host and port, such as `https://example.com/` for `https://example.com/feed.xml`.
-  The core reads the first 1 MB of the home page, within 10 seconds, and parses the part it read.
-  That holds after a cap, a timeout or an error, so a cap hit on the home page is not a failure.
-  A home page answer that is not a success status counts as a fetch error.
-  The home page is unreadable only when nothing was read.
-- **Not built**: The core tries these candidates in order, and takes the first that works.
-  They are the declared `apple-touch-icon` links, the declared `rel=icon` links, `/favicon.ico`, and the image of the feed.
-  The image of the feed is Atom `<icon>` first, because it is square, then Atom `<logo>` or RSS `<image>`.
-  A declared `apple-touch-icon-precomposed` link counts as an `apple-touch-icon` link.
-  It ranks with those links, by size and page order.
-  A link whose `rel` holds both `icon` and `apple-touch-icon` is one candidate, and counts as `apple-touch-icon`.
-  The same URL declared twice counts once, at its best place.
-  A relative icon URL resolves against the URL of the page that declares it, after redirects.
-  A home page that cannot be read still leads to `/favicon.ico` and the image of the feed.
-  `/favicon.ico` uses the origin of the final home page URL, after redirects.
-  When the home page could not be read, it uses the origin of the site link.
-- **Not built**: Within each declared kind, the largest declared size comes first, then the next largest.
-  A link that declares several sizes ranks by its largest.
-  Links with no declared size come after the sized ones, in page order.
-  A link with `sizes="any"` ranks with the links that declare no size.
-  An ICO file uses its largest entry.
-- **Not built**: One icon attempt tries at most the 8 best declared links, in the ranking order, then `/favicon.ico` and the image of the feed.
-  The 8 count after these links are dropped:
-  - duplicates;
-  - links with an empty `href`;
-  - links that do not resolve to a URL;
-  - links that are not `http` or `https`.
-  A URL counts once in the whole walk.
-  `/favicon.ico` and the image of the feed are skipped when the walk already tried the same URL.
-  The 60 seconds start when the attempt gets one of the 4 slots, and include the home page.
-  A request still running at 60 seconds is cut off.
-  The attempt then counts as failed, so the retry waits 7 days.
-- **Not built**: A candidate fails on a fetch error, a cap hit, an unaccepted format, an image wider or taller than 1024 pixels, or a decode error.
-  A failed candidate moves to the next one.
-  A failed fetch keeps the old icon.
-  The window shows no error, as the Sync status section says.
-- **Not built**: The icon attempt for a feed follows that feed's article fetch in the same sync, and does not block the article sync.
-  After a fresh download (200), it uses the `site_url` as stored after that 200, and the parsed feed image.
-  That `site_url` is the new usable link, else the kept one.
-  After "not modified" (304), it uses the stored site link, or the origin of the feed URL when there is none.
-  It has no feed image candidate then.
-  After a failed article fetch, there is no icon attempt and no attempt time is recorded.
-  A failed save, as the Saving a fetch section says, counts as a failed article fetch.
-  Both hold for Refresh Feed too, so the next sync tries again.
-- **Not built**: At most one icon fetch runs for a feed at a time.
-  A new attempt for a feed whose fetch is still running is dropped.
-  The running attempt stands for the dropped one.
-  So a Refresh Feed during a running attempt gets the result of that attempt.
-  The attempt time is recorded when the attempt ends.
-  At most 4 icon attempts run at once in the whole app, one per feed.
-  An attempt makes its requests one after another: the home page, then each candidate.
-- **Not built**: Each icon response is capped at 256 KB and 10 seconds.
-  At most 5 redirects are followed, for icon responses and for the home page.
-  Only `http` and `https` URLs are fetched, at every redirect too.
-  LAN and loopback addresses are allowed.
-  An image wider or taller than 1024 pixels is refused before it is decoded.
+No rule is planned.

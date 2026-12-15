@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
 
-use crate::feed::parser::{parse_feed, site_link};
+use crate::feed::parser::{parse_feed, resolve_images, site_link};
 use crate::store::{FeedFetcher, FetchResult};
 
 /// HTTP implementation of [`FeedFetcher`].
@@ -69,6 +69,7 @@ impl FeedFetcher for HttpFetcher {
         // onto each article after matching the URL to its DB row.
         let mut parsed = parse_feed(&bytes, 0)?;
         parsed.site_url = site_link(&parsed.links, &final_url);
+        parsed.image_urls = resolve_images(&parsed.image_urls, &final_url);
 
         Ok(FetchResult::Feed {
             parsed,
@@ -176,5 +177,26 @@ mod tests {
     async fn a_feed_with_no_usable_link_has_no_site_url() {
         let body = r#"<rss version="2.0"><channel><title>T</title></channel></rss>"#;
         assert_eq!(site_url_after_redirect(body).await, None);
+    }
+
+    #[tokio::test]
+    async fn relative_feed_images_resolve_against_the_final_feed_url_with_no_user_info() {
+        let body = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>T</title><id>x</id>
+<icon>img/icon.png</icon><logo>https://cdn.example/logo.png</logo></feed>"#;
+        let base = serve_all(vec![redirect("/new/feed.xml"), ok(body)]);
+        let with_user = base.replace("http://", "http://u:p@");
+        let result = local_fetcher().fetch(&format!("{with_user}/old"), None, None).await.unwrap();
+        let FetchResult::Feed { parsed, .. } = result else { panic!("a feed") };
+        assert_eq!(parsed.image_urls, [format!("{base}/new/img/icon.png"), "https://cdn.example/logo.png".into()]);
+    }
+
+    #[tokio::test]
+    async fn feed_images_that_are_not_http_are_dropped() {
+        let body = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>T</title><id>x</id>
+<icon>mailto:a@b.example</icon><logo>data:image/png;base64,AAAA</logo></feed>"#;
+        let base = serve_all(vec![ok(body)]);
+        let result = local_fetcher().fetch(&format!("{base}/feed"), None, None).await.unwrap();
+        let FetchResult::Feed { parsed, .. } = result else { panic!("a feed") };
+        assert!(parsed.image_urls.is_empty());
     }
 }

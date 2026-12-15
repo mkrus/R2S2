@@ -8,6 +8,7 @@ use tokio::sync::{mpsc as tmpsc, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::db::SqliteStore;
+use crate::feed::parser::redacted;
 use crate::model::{Article, Feed};
 use crate::store::{FeedFetcher, FeedMetaUpdate, FetchResult, IconError, IconFetcher, IconRequest};
 
@@ -238,7 +239,7 @@ async fn refresh_feed<I: IconFetcher>(
 }
 
 async fn fetch(feed: &Feed, fetcher: &impl FeedFetcher) -> anyhow::Result<FetchResult> {
-    log::debug!("sync: fetching feed {} ({})", feed.id, feed.url);
+    log::debug!("sync: fetching feed {} ({})", feed.id, redacted(&feed.url));
     fetcher.fetch(&feed.url, feed.etag.as_deref(), feed.last_modified.as_deref()).await
 }
 
@@ -255,12 +256,13 @@ fn apply_fetch(
     match result {
         Ok(FetchResult::NotModified) => {
             log::debug!("sync: feed {feed_id} not modified");
-            Some(icon_request(feed, feed.site_url.clone()))
+            Some(icon_request(feed, feed.site_url.clone(), Vec::new()))
         }
         Ok(FetchResult::Feed { mut parsed, etag, last_modified }) => {
             let now = Utc::now().to_rfc3339();
             // The store keeps the old link when the new answer has none.
             let site_url = parsed.site_url.clone().or_else(|| feed.site_url.clone());
+            let feed_images = std::mem::take(&mut parsed.image_urls);
 
             // Stamp articles with the correct feed_id (fetcher sets it to 0).
             for a in &mut parsed.articles {
@@ -303,7 +305,7 @@ fn apply_fetch(
                 Ok(unread) => send_or_log(tx_ui, UiUpdate::UnreadCountChanged { feed_id, unread }),
                 Err(e) => log::warn!("sync: unread_count_for_feed {feed_id}: {e}"),
             }
-            Some(icon_request(feed, site_url))
+            Some(icon_request(feed, site_url, feed_images))
         }
         Err(e) => {
             log::warn!("sync: fetch failed for feed {feed_id}: {e}");
@@ -315,11 +317,11 @@ fn apply_fetch(
 
 /// The request of an icon attempt.
 /// A stored link that is not an absolute `http` or `https` URL counts as none.
-fn icon_request(feed: &Feed, site_url: Option<String>) -> IconRequest {
+fn icon_request(feed: &Feed, site_url: Option<String>, feed_images: Vec<String>) -> IconRequest {
     let usable = |link: &String| {
         url::Url::parse(link).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
     };
-    IconRequest { feed_url: feed.url.clone(), site_url: site_url.filter(usable) }
+    IconRequest { feed_url: feed.url.clone(), site_url: site_url.filter(usable), feed_images }
 }
 
 // ── Icon attempts ─────────────────────────────────────────────────────────────
@@ -457,7 +459,7 @@ impl<I: IconFetcher> IconScheduler<I> {
         let IconDone { feed_id, feed_url, png, error } = done;
         self.running.remove(&(feed_id, feed_url.clone()));
         if let Some(error) = error {
-            log::debug!("sync: no icon for feed {feed_id} ({feed_url}): {error}");
+            log::debug!("sync: no icon for feed {feed_id} ({}): {error}", redacted(&feed_url));
         }
         let now = Utc::now();
         match store.set_feed_icon(feed_id, &feed_url, png.as_deref(), now) {
@@ -519,7 +521,7 @@ mod tests {
             self.most_in_flight.fetch_max(in_flight, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_secs(1)).await;
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
-            let parsed = ParsedFeed { articles: Vec::new(), title: Some(url.into()), site_url: None, links: Vec::new() };
+            let parsed = ParsedFeed { articles: Vec::new(), title: Some(url.into()), site_url: None, links: Vec::new(), image_urls: Vec::new() };
             Ok(FetchResult::Feed { parsed, etag: None, last_modified: None })
         }
     }
@@ -810,6 +812,7 @@ mod tests {
             title: Some("New title".into()),
             site_url: Some("https://new.example/".into()),
             links: Vec::new(),
+            image_urls: vec!["/logo.png".into()],
         };
         Ok(FetchResult::Feed {
             parsed,
@@ -1259,6 +1262,7 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].feed_url, feeds[0].1);
         assert_eq!(requests[0].site_url.as_deref(), Some("https://new.example/"));
+        assert_eq!(requests[0].feed_images, ["/logo.png"]);
     }
 
     #[test]
@@ -1269,6 +1273,7 @@ mod tests {
         let request = apply_fetch(&feed, answer(&["a"]), &store, &tx).unwrap();
         assert_eq!(request.feed_url, "https://0.example/feed");
         assert_eq!(request.site_url.as_deref(), Some("https://new.example/"));
+        assert_eq!(request.feed_images, ["/logo.png"]);
 
         let Ok(FetchResult::Feed { mut parsed, etag, last_modified }) = answer(&["a"]) else { panic!() };
         parsed.site_url = None;
@@ -1283,6 +1288,7 @@ mod tests {
 
         let request = apply_fetch(&feed, Ok(FetchResult::NotModified), &store, &tx).unwrap();
         assert_eq!(request.site_url.as_deref(), Some("https://old.example/"));
+        assert!(request.feed_images.is_empty());
 
         feed.site_url = None;
         let request = apply_fetch(&feed, Ok(FetchResult::NotModified), &store, &tx).unwrap();
@@ -1567,7 +1573,7 @@ mod tests {
         let (_db, store, _) = icon_db("panic-kind", 1);
         let feed = store.get_feeds().unwrap().remove(0);
         let mut icons = IconScheduler::new(Arc::new(FakeIcons::new(IconMode::Panic, 1)), secs(60));
-        let request = IconRequest { feed_url: feed.url.clone(), site_url: None };
+        let request = IconRequest { feed_url: feed.url.clone(), site_url: None, feed_images: Vec::new() };
 
         icons.schedule(&feed, request, false);
         let done = icons.next_done().await;
@@ -1606,5 +1612,114 @@ mod tests {
         assert_eq!(icons.urls().len(), 2, "the second schedule ran");
         assert!(icon_row(&db.0, feeds[0].0).1.is_some());
         assert!(icon_updates(&events).is_empty());
+    }
+
+    // ── The real walker ───────────────────────────────────────────────────────
+
+    use crate::feed::icon::tests::{fast_limits, fetcher, png, Reply, TestServer};
+    use crate::feed::icon::Limits;
+
+    /// A database with one feed whose URL is on `server`, with an old icon and an old attempt time.
+    fn feed_on(name: &str, server: &TestServer) -> (TempDb, SqliteStore, Feed) {
+        let db = TempDb(std::env::temp_dir().join(format!("r2s2-sync-walk-{name}-{}.db", std::process::id())));
+        let store = SqliteStore::open(&db.0).unwrap();
+        let id = store.insert_feed(&server.url("/feed.xml"), None).unwrap();
+        sql(&db.0, &format!("UPDATE feeds SET icon = x'0102', icon_attempted_at = '{}' WHERE id = {id}", ago(30)));
+        let feed = store.get_feeds().unwrap().remove(0);
+        (db, store, feed)
+    }
+
+    fn request_for(feed: &Feed) -> IconRequest {
+        IconRequest { feed_url: feed.url.clone(), site_url: None, feed_images: Vec::new() }
+    }
+
+    fn links(count: usize) -> String {
+        (0..count).map(|i| format!(r#"<link rel="icon" href="/l{i}.png">"#)).collect()
+    }
+
+    #[tokio::test]
+    async fn the_attempt_bound_cuts_a_slow_home_page() {
+        let server = TestServer::start(vec![("/", Reply::stall(links(2).into_bytes()))]);
+        let (db, store, feed) = feed_on("slow-home", &server);
+        let walker = Arc::new(fetcher(fast_limits()));
+        let mut icons = IconScheduler::new(walker, Duration::from_secs(1));
+        let (tx, mut rx) = tmpsc::unbounded_channel();
+
+        let started = std::time::Instant::now();
+        icons.schedule(&feed, request_for(&feed), true);
+        let done = icons.next_done().await;
+        icons.settle(done, &store, &tx);
+
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert_eq!(server.seen(), ["/"]);
+        let (png, time) = icon_row(&db.0, feed.id);
+        assert_eq!(png, Some(vec![1, 2]));
+        assert!(time.is_some_and(|time| time.parse::<DateTime<Utc>>().unwrap() > Utc::now() - TimeDelta::minutes(1)));
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_attempt_bound_cuts_slow_candidates_and_counts_as_failed() {
+        let mut routes = vec![("/".to_string(), Reply::html(&links(3)))];
+        routes.extend((0..3).map(|i| (format!("/l{i}.png"), Reply::stall(png(16, 16)))));
+        let server = TestServer::start(routes.iter().map(|(path, reply)| (path.as_str(), reply.clone())).collect());
+        let (db, store, feed) = feed_on("slow-candidates", &server);
+        let mut icons = IconScheduler::new(Arc::new(fetcher(Limits { timeout: Duration::from_secs(10), ..fast_limits() })), Duration::from_secs(3));
+        let (tx, mut rx) = tmpsc::unbounded_channel();
+
+        let started = std::time::Instant::now();
+        icons.schedule(&feed, request_for(&feed), true);
+        let done = icons.next_done().await;
+        assert_eq!((done.png.is_some(), done.error), (false, Some(IconError::Timeout)));
+        icons.settle(done, &store, &tx);
+
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(server.seen(), ["/", "/l0.png"], "the walk stopped at the bound");
+        let (png, time) = icon_row(&db.0, feed.id);
+        assert_eq!(png, Some(vec![1, 2]));
+        assert!(time.is_some_and(|time| time.parse::<DateTime<Utc>>().unwrap() > Utc::now() - TimeDelta::minutes(1)));
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_old_icon_stays_when_every_candidate_fails() {
+        let limits = Limits { timeout: Duration::from_secs(1), ..fast_limits() };
+        let server = TestServer::start(vec![
+            ("/", Reply::html(&links(2))),
+            ("/l0.png", Reply::stall(png(16, 16))),
+            ("/l1.png", Reply::ok(b"not an image".to_vec())),
+        ]);
+        let (db, store, feed) = feed_on("all-fail", &server);
+        let mut icons = IconScheduler::new(Arc::new(fetcher(limits)), Duration::from_secs(30));
+        let (tx, mut rx) = tmpsc::unbounded_channel();
+
+        icons.schedule(&feed, request_for(&feed), true);
+        let done = icons.next_done().await;
+        assert_eq!(done.error, Some(IconError::Status(404)));
+        icons.settle(done, &store, &tx);
+
+        assert_eq!(server.seen(), ["/", "/l0.png", "/l1.png", "/favicon.ico"]);
+        let (png, time) = icon_row(&db.0, feed.id);
+        assert_eq!(png, Some(vec![1, 2]));
+        assert!(time.is_some_and(|time| time.parse::<DateTime<Utc>>().unwrap() > Utc::now() - TimeDelta::minutes(1)));
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_found_icon_from_the_real_walker_is_stored_and_sent() {
+        let server = TestServer::start(vec![("/", Reply::html(&links(1))), ("/l0.png", Reply::ok(png(16, 16)))]);
+        let (db, store, feed) = feed_on("found", &server);
+        let mut icons = IconScheduler::new(Arc::new(fetcher(fast_limits())), Duration::from_secs(30));
+        let (tx, mut rx) = tmpsc::unbounded_channel();
+
+        icons.schedule(&feed, request_for(&feed), true);
+        let done = icons.next_done().await;
+        icons.settle(done, &store, &tx);
+
+        let (stored, _) = icon_row(&db.0, feed.id);
+        let stored = stored.unwrap();
+        assert_eq!(image::load_from_memory(&stored).unwrap().width(), 16);
+        let updates = drain(&mut rx);
+        assert!(matches!(updates.as_slice(), [UiUpdate::FeedIconUpdated { png, .. }] if *png == stored));
     }
 }

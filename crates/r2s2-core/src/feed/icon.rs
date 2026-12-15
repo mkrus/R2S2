@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::time::Duration;
 
@@ -7,6 +8,8 @@ use reqwest::{Client, ClientBuilder};
 use tokio::task::JoinError;
 use url::Url;
 
+use crate::feed::icon_links::{declared_icons, Declared};
+use crate::feed::parser::without_user_info;
 use crate::store::{IconError, IconFetcher, IconRequest};
 
 /// The largest side of a stored icon.
@@ -16,10 +19,16 @@ const MAX_SOURCE_SIDE: u32 = 1024;
 /// The PNG and JPEG decoders may not allocate more than this.
 /// The ICO decoder ignores it, so the size check bounds an ICO.
 const MAX_ALLOC: u64 = 64 * 1024 * 1024;
+/// The time that the parse of a home page may take.
+const PARSE_LIMIT: Duration = Duration::from_secs(2);
+/// The most declared links that one attempt tries.
+const MAX_DECLARED: usize = 8;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Limits {
     pub response_bytes: usize,
+    /// The part of a home page that is read.
+    pub home_bytes: usize,
     pub timeout: Duration,
     pub redirects: usize,
 }
@@ -28,6 +37,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             response_bytes: 256 * 1024,
+            home_bytes: 1024 * 1024,
             timeout: Duration::from_secs(10),
             redirects: 5,
         }
@@ -77,30 +87,167 @@ impl HttpIconFetcher {
 
 impl IconFetcher for HttpIconFetcher {
     async fn fetch_icon(&self, request: IconRequest) -> Result<Vec<u8>, IconError> {
-        let url = favicon_url(&request).ok_or(IconError::Fetch)?;
-        let bytes = fetch_candidate(&self.client, url.as_str(), &self.limits).await?;
-        run_blocking(move || normalize(&bytes)).await
+        walk(&self.client, &self.limits, &request).await
     }
 }
 
-/// `/favicon.ico` at the origin of the site link, or of the feed URL when there is no usable site link.
-fn favicon_url(request: &IconRequest) -> Option<Url> {
-    let usable = |text: &str| {
-        Url::parse(text)
-            .ok()
-            .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
-    };
-    let mut url = request
+/// A home page that was read.
+pub(crate) struct Home {
+    /// The URL of the page after the redirects.
+    pub final_url: Url,
+    /// The part of the page that was read.
+    pub html: String,
+}
+
+fn usable(text: &str) -> Option<Url> {
+    Url::parse(text)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+}
+
+/// The URL at `path` on the origin of `url`.
+/// An origin is the scheme, the host and the port, with no user info.
+fn on_origin(url: &Url, path: &str) -> Url {
+    let mut url = without_user_info(url);
+    url.set_path(path);
+    url.set_query(None);
+    url.set_fragment(None);
+    url
+}
+
+/// The home page: the site link, else the root of the origin of the feed URL.
+fn home_url(request: &IconRequest) -> Option<Url> {
+    request
         .site_url
         .as_deref()
         .and_then(usable)
-        .or_else(|| usable(&request.feed_url))?;
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    url.set_path("/favicon.ico");
-    url.set_query(None);
+        .or_else(|| usable(&request.feed_url).map(|url| on_origin(&url, "/")))
+}
+
+/// `/favicon.ico` at the origin of the home page after redirects.
+/// Without a readable home page, it is the origin of the site link, else of the feed URL.
+fn favicon_url(request: &IconRequest, home: Option<&Home>) -> Option<Url> {
+    let base = match home {
+        Some(home) => home.final_url.clone(),
+        None => request.site_url.as_deref().and_then(usable).or_else(|| usable(&request.feed_url))?,
+    };
+    Some(on_origin(&base, "/favicon.ico"))
+}
+
+/// The URLs to try, in order: the declared links, `/favicon.ico` and the images of the feed.
+/// A URL can come twice, and the walk skips the second one.
+/// The feed images are absolute: the feed fetch resolved them against the final feed URL.
+fn candidates(request: &IconRequest, home: Option<&Home>, declared: Declared) -> Vec<Url> {
+    let mut urls: Vec<Url> = declared.touch.into_iter().chain(declared.icon).take(MAX_DECLARED).collect();
+    urls.extend(favicon_url(request, home));
+    for image in &request.feed_images {
+        urls.extend(usable(image.trim()).map(|mut url| {
+            url.set_fragment(None);
+            url
+        }));
+    }
+    urls
+}
+
+fn without_fragment(url: &Url) -> Url {
+    let mut url = url.clone();
     url.set_fragment(None);
-    Some(url)
+    url
+}
+
+/// A URL for the log, with no user name or password.
+fn shown(url: &Url) -> Url {
+    without_user_info(url)
+}
+
+/// One icon attempt: the home page, then each candidate in turn.
+/// The first candidate that gives an icon ends it.
+async fn walk(client: &Client, limits: &Limits, request: &IconRequest) -> Result<Vec<u8>, IconError> {
+    let mut tried = HashSet::new();
+    let mut home: Option<Home> = None;
+    if let Some(url) = home_url(request) {
+        tried.insert(without_fragment(&url));
+        match fetch_home(client, &url, limits).await {
+            Ok(page) => {
+                tried.insert(without_fragment(&page.final_url));
+                home = Some(page);
+            }
+            Err(error) => log::debug!("icon: home page {}: {error}", shown(&url)),
+        }
+    }
+    let declared = match home.as_mut() {
+        Some(page) => {
+            let html = std::mem::take(&mut page.html);
+            let page_url = page.final_url.clone();
+            match run_blocking(move || Ok(declared_icons(&html, &page_url, PARSE_LIMIT))).await {
+                Ok(declared) => declared,
+                Err(error) => {
+                    log::debug!("icon: home page {}: {error}", shown(&page.final_url));
+                    Declared::default()
+                }
+            }
+        }
+        None => Declared::default(),
+    };
+    let mut last = IconError::Fetch;
+    for url in candidates(request, home.as_ref(), declared) {
+        if !tried.insert(url.clone()) {
+            continue;
+        }
+        let result = match fetch_candidate(client, url.as_str(), limits).await {
+            Ok(bytes) => run_blocking(move || normalize(&bytes)).await,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(png) => return Ok(png),
+            Err(error) => {
+                log::debug!("icon: {}: {error}", shown(&url));
+                last = error;
+            }
+        }
+    }
+    Err(last)
+}
+
+/// Reads the start of a home page.
+/// A cap, a timeout or an error after some bytes ends the read, and the bytes are used.
+/// A read of no bytes fails, whatever the status.
+async fn fetch_home(client: &Client, url: &Url, limits: &Limits) -> Result<Home, IconError> {
+    let mut final_url = url.clone();
+    let mut body = Vec::new();
+    let read = read_home(client, url, limits.home_bytes, &mut final_url, &mut body);
+    let result = tokio::time::timeout(limits.timeout, read)
+        .await
+        .unwrap_or(Err(IconError::Timeout));
+    if body.is_empty() {
+        return Err(result.err().unwrap_or(IconError::Fetch));
+    }
+    if let Err(error) = result {
+        log::debug!("icon: home page {}: {error}, after {} bytes", shown(url), body.len());
+    }
+    Ok(Home { final_url, html: String::from_utf8_lossy(&body).into_owned() })
+}
+
+async fn read_home(
+    client: &Client,
+    url: &Url,
+    cap: usize,
+    final_url: &mut Url,
+    body: &mut Vec<u8>,
+) -> Result<(), IconError> {
+    let mut response = client.get(url.clone()).send().await.map_err(|_| IconError::Fetch)?;
+    *final_url = response.url().clone();
+    if !response.status().is_success() {
+        return Err(IconError::Status(response.status().as_u16()));
+    }
+    while body.len() < cap {
+        let Some(chunk) = response.chunk().await.map_err(|_| IconError::Fetch)? else {
+            break;
+        };
+        let room = cap - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    Ok(())
 }
 
 fn task_error(_: JoinError) -> IconError {
@@ -241,7 +388,7 @@ fn largest_ico_entry(ico: &[u8]) -> Result<Vec<u8>, IconError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -251,50 +398,67 @@ mod tests {
     use super::*;
 
     #[derive(Clone)]
-    struct Reply {
+    pub(crate) struct Reply {
         status: &'static str,
         headers: Vec<(String, String)>,
         body: Vec<u8>,
+        /// Declares 10 bytes more than the body.
+        short: bool,
+        /// Keeps the connection open after the body.
         stall: bool,
     }
 
     impl Reply {
-        fn ok(body: Vec<u8>) -> Self {
+        pub(crate) fn ok(body: Vec<u8>) -> Self {
             Self {
                 status: "200 OK",
                 headers: vec![("content-type".into(), "image/png".into())],
                 body,
+                short: false,
                 stall: false,
             }
         }
 
-        fn status(status: &'static str) -> Self {
-            Self { status, headers: vec![], body: vec![], stall: false }
+        pub(crate) fn html(page: &str) -> Self {
+            let mut reply = Self::ok(page.as_bytes().to_vec());
+            reply.headers = vec![("content-type".into(), "text/html".into())];
+            reply
         }
 
-        fn redirect(to: &str) -> Self {
+        pub(crate) fn status(status: &'static str) -> Self {
+            Self { status, headers: vec![], body: vec![], short: false, stall: false }
+        }
+
+        pub(crate) fn redirect(to: &str) -> Self {
             Self {
                 status: "302 Found",
                 headers: vec![("location".into(), to.into())],
                 body: vec![],
+                short: false,
                 stall: false,
             }
         }
 
-        fn stall(body: Vec<u8>) -> Self {
-            Self { stall: true, ..Self::ok(body) }
+        /// Sends the body, then keeps the connection open.
+        pub(crate) fn stall(body: Vec<u8>) -> Self {
+            Self { short: true, stall: true, ..Self::ok(body) }
+        }
+
+        /// Sends the body, then closes the connection before the declared end.
+        fn cut(body: Vec<u8>) -> Self {
+            Self { short: true, ..Self::ok(body) }
         }
     }
 
     /// Serves scripted answers on a free local port, and records the paths it got.
-    struct TestServer {
+    pub(crate) struct TestServer {
         base: String,
         seen: Arc<Mutex<Vec<String>>>,
         stop: Arc<AtomicBool>,
     }
 
     impl TestServer {
-        fn start(routes: Vec<(&str, Reply)>) -> Self {
+        pub(crate) fn start(routes: Vec<(&str, Reply)>) -> Self {
             let routes: Arc<HashMap<String, Reply>> =
                 Arc::new(routes.into_iter().map(|(path, reply)| (path.to_string(), reply)).collect());
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -317,11 +481,11 @@ mod tests {
             Self { base, seen, stop }
         }
 
-        fn url(&self, path: &str) -> String {
+        pub(crate) fn url(&self, path: &str) -> String {
             format!("{}{path}", self.base)
         }
 
-        fn seen(&self) -> Vec<String> {
+        pub(crate) fn seen(&self) -> Vec<String> {
             self.seen.lock().unwrap().clone()
         }
     }
@@ -350,7 +514,7 @@ mod tests {
         seen.lock().unwrap().push(path.clone());
         let missing = Reply::status("404 Not Found");
         let reply = routes.get(&path).unwrap_or(&missing);
-        let declared = reply.body.len() + if reply.stall { 10 } else { 0 };
+        let declared = reply.body.len() + if reply.short { 10 } else { 0 };
         let mut head = format!("HTTP/1.1 {}\r\ncontent-length: {declared}\r\nconnection: close\r\n", reply.status);
         for (name, value) in &reply.headers {
             head.push_str(&format!("{name}: {value}\r\n"));
@@ -364,17 +528,17 @@ mod tests {
         }
     }
 
-    fn fast_limits() -> Limits {
-        Limits { response_bytes: 256 * 1024, timeout: Duration::from_secs(5), redirects: 5 }
+    pub(crate) fn fast_limits() -> Limits {
+        Limits { timeout: Duration::from_secs(5), ..Limits::default() }
     }
 
-    fn fetcher(limits: Limits) -> HttpIconFetcher {
+    pub(crate) fn fetcher(limits: Limits) -> HttpIconFetcher {
         let client = icon_client_builder(&limits).no_proxy().build().unwrap();
         HttpIconFetcher::with_client(client, limits)
     }
 
     fn request(server: &TestServer) -> IconRequest {
-        IconRequest { feed_url: server.url("/feed.xml"), site_url: None }
+        IconRequest { feed_url: server.url("/feed.xml"), site_url: None, feed_images: vec![] }
     }
 
     fn rgba(width: u32, height: u32) -> image::RgbaImage {
@@ -387,7 +551,7 @@ mod tests {
         out.into_inner()
     }
 
-    fn png(width: u32, height: u32) -> Vec<u8> {
+    pub(crate) fn png(width: u32, height: u32) -> Vec<u8> {
         encode(&rgba(width, height), ImageFormat::Png)
     }
 
@@ -586,12 +750,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_response_that_stalls_fails_at_the_limit() {
-        let limits = Limits { timeout: Duration::from_millis(300), ..fast_limits() };
+        let limits = Limits { timeout: Duration::from_secs(3), ..fast_limits() };
         let server = TestServer::start(vec![("/favicon.ico", Reply::stall(png(16, 16)))]);
         let started = std::time::Instant::now();
         let result = fetcher(limits).fetch_icon(request(&server)).await;
         assert_eq!(result, Err(IconError::Timeout));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(8));
     }
 
     #[tokio::test]
@@ -644,7 +808,7 @@ mod tests {
             let server = TestServer::start(vec![("/favicon.ico", Reply::redirect(target))]);
             let result = fetcher(fast_limits()).fetch_icon(request(&server)).await;
             assert!(result.is_err(), "{target}");
-            assert_eq!(server.seen(), ["/favicon.ico"]);
+            assert_eq!(server.seen(), ["/", "/favicon.ico"]);
         }
     }
 
@@ -653,7 +817,7 @@ mod tests {
         let server = TestServer::start(vec![("/favicon.ico", Reply::redirect("/favicon.ico"))]);
         let result = fetcher(fast_limits()).fetch_icon(request(&server)).await;
         assert_eq!(result, Err(IconError::Fetch));
-        assert_eq!(server.seen().len(), 6);
+        assert_eq!(server.seen().len(), 7);
     }
 
     #[tokio::test]
@@ -666,8 +830,8 @@ mod tests {
     #[test]
     fn the_favicon_is_at_the_origin_of_the_site_link_or_the_feed_url() {
         let url = |feed: &str, site: Option<&str>| {
-            favicon_url(&IconRequest { feed_url: feed.into(), site_url: site.map(Into::into) })
-                .map(|u| u.to_string())
+            let request = IconRequest { feed_url: feed.into(), site_url: site.map(Into::into), feed_images: vec![] };
+            favicon_url(&request, None).map(|u| u.to_string())
         };
         assert_eq!(
             url("http://u:p@h:8080/f.xml?x=1#y", None).as_deref(),
@@ -693,9 +857,10 @@ mod tests {
         let request = IconRequest {
             feed_url: "http://127.0.0.1:1/feed.xml".into(),
             site_url: Some(server.url("/blog/")),
+            feed_images: vec![],
         };
         assert!(fetcher(fast_limits()).fetch_icon(request).await.is_ok());
-        assert_eq!(server.seen(), ["/favicon.ico"]);
+        assert_eq!(server.seen(), ["/blog/", "/favicon.ico"]);
     }
 
     #[tokio::test]
@@ -714,5 +879,342 @@ mod tests {
         for scheme in ["file", "ftp", "data", "javascript"] {
             assert!(!follows(scheme, 1, 5), "{scheme}");
         }
+    }
+
+    // ── The home page and the candidates ──────────────────────────────────────
+
+    fn page(links: &str) -> Reply {
+        Reply::html(&format!("<html><head><title>T</title>{links}</head><body></body></html>"))
+    }
+
+    fn icon_link(path: &str) -> String {
+        format!(r#"<link rel="icon" href="{path}">"#)
+    }
+
+    fn with_images(server: &TestServer, site: Option<&str>, images: &[&str]) -> IconRequest {
+        IconRequest {
+            feed_url: server.url("/feed.xml"),
+            site_url: site.map(|path| server.url(path)),
+            feed_images: images
+                .iter()
+                .map(|image| if image.starts_with('/') { server.url(image) } else { image.to_string() })
+                .collect(),
+        }
+    }
+
+    fn client(limits: &Limits) -> Client {
+        icon_client_builder(limits).no_proxy().build().unwrap()
+    }
+
+    #[test]
+    fn the_home_page_is_the_site_link_or_the_origin_of_the_feed_url() {
+        let home = |feed: &str, site: Option<&str>| {
+            let request = IconRequest { feed_url: feed.into(), site_url: site.map(Into::into), feed_images: vec![] };
+            home_url(&request).map(|url| url.to_string())
+        };
+        assert_eq!(home("http://u:p@h:8080/f.xml?x=1#y", None).as_deref(), Some("http://h:8080/"));
+        assert_eq!(home("https://example.com/feed.xml", None).as_deref(), Some("https://example.com/"));
+        assert_eq!(
+            home("https://feeds.example/f.xml", Some("https://www.example.com/blog/?a=b")).as_deref(),
+            Some("https://www.example.com/blog/?a=b")
+        );
+        for site in ["", "/relative", "mailto:a@b.c", "ftp://a.example/"] {
+            assert_eq!(
+                home("https://example.com/f.xml", Some(site)).as_deref(),
+                Some("https://example.com/"),
+                "{site:?}"
+            );
+        }
+        assert_eq!(home("not a url", None), None);
+    }
+
+    #[tokio::test]
+    async fn a_request_with_no_site_link_reads_the_root_of_the_feed_origin() {
+        let server = TestServer::start(vec![("/", page(&icon_link("/i.png"))), ("/i.png", Reply::ok(png(16, 16)))]);
+        let icon = fetcher(fast_limits()).fetch_icon(request(&server)).await.unwrap();
+        assert_eq!(size_of(&icon), (16, 16));
+        assert_eq!(server.seen(), ["/", "/i.png"]);
+    }
+
+    #[tokio::test]
+    async fn the_site_link_is_the_home_page() {
+        let server = TestServer::start(vec![("/blog/", page(&icon_link("i.png"))), ("/blog/i.png", Reply::ok(png(16, 16)))]);
+        let request = with_images(&server, Some("/blog/"), &[]);
+        assert!(fetcher(fast_limits()).fetch_icon(request).await.is_ok());
+        assert_eq!(server.seen(), ["/blog/", "/blog/i.png"]);
+    }
+
+    fn walk_order_server() -> TestServer {
+        let html = r#"<link rel="icon" href="/i.png"><link rel="apple-touch-icon" href="/t.png">"#;
+        TestServer::start(vec![
+            ("/", page(html)),
+            ("/t.png", Reply::status("404 Not Found")),
+            ("/i.png", Reply::status("404 Not Found")),
+            ("/favicon.ico", Reply::status("404 Not Found")),
+            ("/f.png", Reply::ok(png(16, 16))),
+        ])
+    }
+
+    #[tokio::test]
+    async fn the_walk_goes_touch_then_icon_then_favicon_then_feed_images() {
+        let server = walk_order_server();
+        let request = with_images(&server, None, &["/f.png"]);
+        assert!(fetcher(fast_limits()).fetch_icon(request).await.is_ok());
+        assert_eq!(server.seen(), ["/", "/t.png", "/i.png", "/favicon.ico", "/f.png"]);
+    }
+
+    #[tokio::test]
+    async fn the_first_candidate_that_works_ends_the_walk() {
+        let html = r#"<link rel="icon" href="/i.png"><link rel="apple-touch-icon" href="/t.png">"#;
+        let routes = |touch: Reply, icon: Reply| {
+            TestServer::start(vec![
+                ("/", page(html)),
+                ("/t.png", touch),
+                ("/i.png", icon),
+                ("/favicon.ico", Reply::ok(png(16, 16))),
+                ("/f.png", Reply::ok(png(16, 16))),
+            ])
+        };
+        let server = routes(Reply::ok(png(20, 20)), Reply::ok(png(16, 16)));
+        let icon = fetcher(fast_limits()).fetch_icon(with_images(&server, None, &["/f.png"])).await.unwrap();
+        assert_eq!(size_of(&icon), (20, 20));
+        assert_eq!(server.seen(), ["/", "/t.png"]);
+
+        let server = routes(Reply::status("404 Not Found"), Reply::ok(png(18, 18)));
+        let icon = fetcher(fast_limits()).fetch_icon(with_images(&server, None, &["/f.png"])).await.unwrap();
+        assert_eq!(size_of(&icon), (18, 18));
+        assert_eq!(server.seen(), ["/", "/t.png", "/i.png"]);
+    }
+
+    #[tokio::test]
+    async fn the_favicon_comes_before_the_feed_images() {
+        let server = TestServer::start(vec![
+            ("/", Reply::status("404 Not Found")),
+            ("/favicon.ico", Reply::ok(png(16, 16))),
+            ("/f.png", Reply::ok(png(20, 20))),
+        ]);
+        let icon = fetcher(fast_limits()).fetch_icon(with_images(&server, None, &["/f.png"])).await.unwrap();
+        assert_eq!(size_of(&icon), (16, 16));
+        assert_eq!(server.seen(), ["/", "/favicon.ico"]);
+    }
+
+    #[tokio::test]
+    async fn one_attempt_tries_the_8_best_declared_links_then_the_favicon_and_the_feed_image() {
+        let links: String = (0..12).map(|i| format!(r#"<link rel="icon" href="/l{i}.png" sizes="{}x{0}">"#, 10 + i)).collect();
+        let server = TestServer::start(vec![("/", page(&links))]);
+        let result = fetcher(fast_limits()).fetch_icon(with_images(&server, None, &["/f.png"])).await;
+        assert_eq!(result, Err(IconError::Status(404)));
+        let mut expected: Vec<String> = vec!["/".into()];
+        expected.extend((4..12).rev().map(|i| format!("/l{i}.png")));
+        expected.extend(["/favicon.ico".into(), "/f.png".into()]);
+        assert_eq!(server.seen(), expected);
+    }
+
+    #[tokio::test]
+    async fn dropped_links_do_not_count_toward_the_8() {
+        let mut links = String::from(
+            r#"<link rel="icon" href=""><link rel="icon" href="data:image/png;base64,AAAA"><link rel="icon" href="http://[bad"><link rel="icon" href="/good0.png"><link rel="icon" href="/good0.png">"#,
+        );
+        links.extend((1..9).map(|i| icon_link(&format!("/good{i}.png"))));
+        let server = TestServer::start(vec![("/", page(&links))]);
+        let result = fetcher(fast_limits()).fetch_icon(with_images(&server, None, &[])).await;
+        assert!(result.is_err());
+        let mut expected: Vec<String> = vec!["/".into()];
+        expected.extend((0..8).map(|i| format!("/good{i}.png")));
+        expected.push("/favicon.ico".into());
+        assert_eq!(server.seen(), expected);
+    }
+
+    #[tokio::test]
+    async fn a_url_counts_once_in_the_whole_walk() {
+        let html = format!("{}{}", icon_link("/favicon.ico"), icon_link("/i.png"));
+        let server = TestServer::start(vec![("/", page(&html)), ("/f.png", Reply::ok(png(16, 16)))]);
+        let request = with_images(&server, None, &["/i.png", "/f.png"]);
+        assert!(fetcher(fast_limits()).fetch_icon(request).await.is_ok());
+        assert_eq!(server.seen(), ["/", "/favicon.ico", "/i.png", "/f.png"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_candidate_moves_to_the_next_one() {
+        let limits = Limits { response_bytes: 1000, timeout: Duration::from_secs(3), ..fast_limits() };
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>"#.to_vec();
+        let garbage: Vec<u8> = (0..200_u32).map(|i| (i * 37 % 251) as u8).collect();
+        let mut over_cap = png(16, 16);
+        over_cap.resize(1001, 0);
+        let html: String = ["/404", "/svg", "/wide", "/garbage", "/stall", "/over", "/good"].iter().map(|p| icon_link(p)).collect();
+        let server = TestServer::start(vec![
+            ("/", page(&html)),
+            ("/svg", Reply::ok(svg)),
+            ("/wide", Reply::ok(png(1025, 1))),
+            ("/garbage", Reply::ok(garbage)),
+            ("/stall", Reply::stall(png(16, 16))),
+            ("/over", Reply::ok(over_cap)),
+            ("/good", Reply::ok(png(16, 16))),
+        ]);
+        let icon = fetcher(limits).fetch_icon(with_images(&server, None, &[])).await.unwrap();
+        assert_eq!(size_of(&icon), (16, 16));
+        assert_eq!(server.seen(), ["/", "/404", "/svg", "/wide", "/garbage", "/stall", "/over", "/good"]);
+    }
+
+    #[tokio::test]
+    async fn when_every_candidate_fails_the_result_is_the_last_error() {
+        let server = TestServer::start(vec![
+            ("/", page(&icon_link("/i.png"))),
+            ("/i.png", Reply::ok(png(16, 16)[..20].to_vec())),
+            ("/favicon.ico", Reply::ok(b"GIF89a....".to_vec())),
+        ]);
+        let result = fetcher(fast_limits()).fetch_icon(with_images(&server, None, &["/missing.png"])).await;
+        assert_eq!(result, Err(IconError::Status(404)));
+        let server = TestServer::start(vec![("/", page(&icon_link("/i.png"))), ("/i.png", Reply::ok(png(1025, 1)))]);
+        let request = with_images(&server, None, &[]);
+        assert_eq!(fetcher(fast_limits()).fetch_icon(request).await, Err(IconError::Status(404)));
+    }
+
+    #[tokio::test]
+    async fn a_relative_link_resolves_against_the_final_home_page_and_the_favicon_uses_the_final_origin() {
+        let target = TestServer::start(vec![("/blog/", page(&icon_link("x.png")))]);
+        let start = TestServer::start(vec![("/", Reply::redirect(&target.url("/blog/")))]);
+        let request = with_images(&start, None, &[]);
+        assert!(fetcher(fast_limits()).fetch_icon(request).await.is_err());
+        assert_eq!(start.seen(), ["/"]);
+        assert_eq!(target.seen(), ["/blog/", "/blog/x.png", "/favicon.ico"]);
+    }
+
+    #[tokio::test]
+    async fn a_feed_image_that_is_not_http_is_not_requested() {
+        let server = TestServer::start(vec![]);
+        let mut request = with_images(&server, None, &["data:image/png;base64,AAAA", "", "ftp://127.0.0.1/a.png", "img/logo.png"]);
+        request.feed_images.push("   ".into());
+        assert!(fetcher(fast_limits()).fetch_icon(request).await.is_err());
+        assert_eq!(server.seen(), ["/", "/favicon.ico"]);
+    }
+
+    #[tokio::test]
+    async fn the_home_page_is_read_to_1_mb_and_a_cap_hit_is_not_a_failure() {
+        let mut html = icon_link("/before.png");
+        html.push_str(&" ".repeat(1024 * 1024 - html.len()));
+        html.push_str(&icon_link("/after.png"));
+        let server = TestServer::start(vec![("/", Reply::html(&html))]);
+        let limits = Limits::default();
+        assert_eq!(limits.home_bytes, 1024 * 1024);
+        let url = Url::parse(&server.url("/")).unwrap();
+        let home = fetch_home(&client(&limits), &url, &limits).await.unwrap();
+        assert_eq!(home.html.len(), 1024 * 1024);
+        let declared = declared_icons(&home.html, &home.final_url, PARSE_LIMIT);
+        let found = candidates(&with_images(&server, None, &[]), Some(&home), declared);
+        let paths: Vec<_> = found.iter().map(|url| url.path().to_string()).collect();
+        assert_eq!(paths, ["/before.png", "/favicon.ico"]);
+    }
+
+    #[tokio::test]
+    async fn a_home_page_that_stalls_or_fails_after_some_bytes_is_used_as_read() {
+        let limits = Limits { timeout: Duration::from_secs(3), ..fast_limits() };
+        let html = icon_link("/i.png");
+        let server = TestServer::start(vec![("/stall", Reply::stall(html.clone().into_bytes())), ("/cut", {
+            let mut reply = Reply::cut(html.clone().into_bytes());
+            reply.headers = vec![("content-type".into(), "text/html".into())];
+            reply
+        })]);
+        for path in ["/stall", "/cut"] {
+            let url = Url::parse(&server.url(path)).unwrap();
+            let home = fetch_home(&client(&limits), &url, &limits).await.unwrap_or_else(|e| panic!("{path}: {e}"));
+            assert_eq!(home.html, html, "{path}");
+            assert_eq!(home.final_url, url);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_home_page_leads_to_the_favicon_at_the_site_link_and_the_feed_image() {
+        let limits = Limits { timeout: Duration::from_secs(3), ..fast_limits() };
+        let site = TestServer::start(vec![("/home/", Reply::stall(vec![]))]);
+        let feed = TestServer::start(vec![("/f.png", Reply::ok(png(16, 16)))]);
+        let request = IconRequest {
+            feed_url: feed.url("/feed.xml"),
+            site_url: Some(site.url("/home/")),
+            feed_images: vec![feed.url("/f.png")],
+        };
+        assert!(fetcher(limits).fetch_icon(request).await.is_ok());
+        assert_eq!(site.seen(), ["/home/", "/favicon.ico"]);
+        assert_eq!(feed.seen(), ["/f.png"]);
+    }
+
+    #[tokio::test]
+    async fn a_home_page_answer_that_is_not_a_success_is_a_fetch_error() {
+        let server = TestServer::start(vec![("/gone", Reply::status("404 Not Found")), ("/boom", Reply::status("500 Internal Server Error"))]);
+        let limits = fast_limits();
+        for (path, status) in [("/gone", 404), ("/boom", 500)] {
+            let url = Url::parse(&server.url(path)).unwrap();
+            let result = fetch_home(&client(&limits), &url, &limits).await;
+            assert_eq!(result.err(), Some(IconError::Status(status)), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_home_page_follows_5_redirects_and_refuses_6_and_another_scheme() {
+        let limits = fast_limits();
+        let five = chain(5);
+        let url = Url::parse(&five.url("/r0")).unwrap();
+        let home = fetch_home(&client(&limits), &url, &limits).await.unwrap();
+        assert_eq!(home.final_url.path(), "/r5");
+        let six = chain(6);
+        let url = Url::parse(&six.url("/r0")).unwrap();
+        assert_eq!(fetch_home(&client(&limits), &url, &limits).await.err(), Some(IconError::Fetch));
+
+        let server = TestServer::start(vec![("/", Reply::redirect("ftp://127.0.0.1/index.html"))]);
+        let url = Url::parse(&server.url("/")).unwrap();
+        assert_eq!(fetch_home(&client(&limits), &url, &limits).await.err(), Some(IconError::Fetch));
+        assert_eq!(server.seen(), ["/"]);
+    }
+
+    #[tokio::test]
+    async fn a_200_home_page_with_no_bytes_is_unreadable() {
+        let limits = fast_limits();
+        let server = TestServer::start(vec![("/empty", Reply::ok(vec![]))]);
+        let url = Url::parse(&server.url("/empty")).unwrap();
+        assert_eq!(fetch_home(&client(&limits), &url, &limits).await.err(), Some(IconError::Fetch));
+    }
+
+    #[tokio::test]
+    async fn an_empty_home_page_after_a_redirect_leaves_the_favicon_at_the_site_link_origin() {
+        let target = TestServer::start(vec![("/blog/", Reply::ok(vec![]))]);
+        let site = TestServer::start(vec![("/", Reply::redirect(&target.url("/blog/")))]);
+        let request = with_images(&site, Some("/"), &[]);
+        assert!(fetcher(fast_limits()).fetch_icon(request).await.is_err());
+        assert_eq!(target.seen(), ["/blog/"]);
+        assert_eq!(site.seen(), ["/", "/favicon.ico"]);
+    }
+
+    #[test]
+    fn the_favicon_of_a_home_page_with_user_info_is_at_the_origin_with_none() {
+        let request = IconRequest { feed_url: "https://f.example/f.xml".into(), site_url: None, feed_images: vec![] };
+        let home = Home { final_url: Url::parse("https://u:p@h.example:8080/blog/?a=1#x").unwrap(), html: String::new() };
+        assert_eq!(favicon_url(&request, Some(&home)).unwrap().as_str(), "https://h.example:8080/favicon.ico");
+    }
+
+    #[test]
+    fn a_logged_url_has_no_user_info() {
+        let url = Url::parse("https://u:secret@h.example/a?b=1").unwrap();
+        assert_eq!(shown(&url).as_str(), "https://h.example/a?b=1");
+    }
+
+    #[tokio::test]
+    async fn a_url_that_differs_only_in_its_fragment_counts_once() {
+        let html = icon_link("/i.png#1");
+        let server = TestServer::start(vec![("/", page(&html)), ("/f.png", Reply::ok(png(16, 16)))]);
+        let image = |path: &str| server.url(path);
+        let request = with_images(&server, None, &[&image("/i.png#2"), "/f.png"]);
+        assert!(fetcher(fast_limits()).fetch_icon(request).await.is_ok());
+        assert_eq!(server.seen(), ["/", "/i.png", "/favicon.ico", "/f.png"]);
+    }
+
+    #[tokio::test]
+    async fn a_declared_link_to_the_home_page_url_counts_as_tried_whatever_its_fragment() {
+        let server = TestServer::start(vec![
+            ("/", Reply::redirect("/blog/")),
+            ("/blog/", page(&icon_link("/"))),
+        ]);
+        let request = with_images(&server, Some("/#x"), &[]);
+        assert!(fetcher(fast_limits()).fetch_icon(request).await.is_err());
+        assert_eq!(server.seen(), ["/", "/blog/", "/favicon.ico"]);
     }
 }

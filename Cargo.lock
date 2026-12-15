@@ -3752,6 +3752,7 @@ dependencies = [
  "chrono",
  "feed-rs",
  "htmd",
+ "html5ever",
  "image",
  "log",
  "reqwest",
