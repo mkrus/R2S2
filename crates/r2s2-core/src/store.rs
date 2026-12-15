@@ -76,6 +76,53 @@ pub trait FeedFetcher: Send + Sync {
     ) -> impl Future<Output = anyhow::Result<FetchResult>> + Send;
 }
 
+// ── Icon fetcher ──────────────────────────────────────────────────────────────
+
+/// What an icon attempt needs to find the icon of one feed.
+#[derive(Debug, Clone)]
+pub struct IconRequest {
+    pub feed_url: String,
+    pub site_url: Option<String>,
+}
+
+/// The kind of the last failure of an icon attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconError {
+    Fetch,
+    Status(u16),
+    TooLarge,
+    Timeout,
+    Format,
+    Dimensions,
+    Decode,
+    Task,
+}
+
+impl std::fmt::Display for IconError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fetch => f.write_str("fetch error"),
+            Self::Status(code) => write!(f, "HTTP status {code}"),
+            Self::TooLarge => f.write_str("response over the size cap"),
+            Self::Timeout => f.write_str("timeout"),
+            Self::Format => f.write_str("format not accepted"),
+            Self::Dimensions => f.write_str("image too large"),
+            Self::Decode => f.write_str("decode error"),
+            Self::Task => f.write_str("task failure"),
+        }
+    }
+}
+
+impl std::error::Error for IconError {}
+
+/// Finds the icon of a feed, and returns it as one PNG.
+pub trait IconFetcher: Send + Sync + 'static {
+    fn fetch_icon(
+        &self,
+        request: IconRequest,
+    ) -> impl Future<Output = Result<Vec<u8>, IconError>> + Send;
+}
+
 // ── SqliteStore impls ─────────────────────────────────────────────────────────
 
 use crate::db::SqliteStore;

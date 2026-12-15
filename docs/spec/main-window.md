@@ -543,6 +543,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   This changes the stored `site_url` of some feeds at the next fetch that gives a 200.
   A 304 keeps the stored `site_url`.
   A 200 with no usable link keeps the stored `site_url` too.
+- The core accepts PNG, JPEG and ICO icons.
+  The format comes from the content bytes, and not from `Content-Type`.
+  A response in another format, such as SVG, or one that does not decode, fails.
+  The core makes one PNG per feed, at most 128 by 128 pixels.
+  The PNG keeps the aspect of the image.
+  A smaller icon keeps its own size, and is not enlarged.
 
 ### Appearance
 
@@ -641,12 +647,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Only `http` and `https` URLs are fetched, at every redirect too.
   LAN and loopback addresses are allowed.
   An image wider or taller than 1024 pixels is refused before it is decoded.
-- **Not built**: The core accepts PNG, JPEG and ICO icons.
-  The format comes from the content bytes, and not from `Content-Type`.
-  A response in another format, such as SVG, or one that does not decode, fails the candidate.
-  The core stores one PNG per feed, at most 128 by 128 pixels.
-  The PNG keeps the aspect of the image.
-  A smaller icon keeps its own size, and is not enlarged.
 - **Not built**: Each new icon shows in the sidebar rows and the article rows as soon as it is stored.
   Icon fetches do not count toward the sync state "running".
   So they show no busy indicator, and Refresh All and Refresh Feed stay enabled.
