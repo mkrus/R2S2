@@ -90,6 +90,14 @@ impl SqliteStore {
         queries::update_feed_meta(&self.conn, feed_id, &update)
     }
 
+    /// Store the feed values and the articles of one fetch, all or nothing.
+    pub fn save_fetch(&self, feed_id: i64, update: FeedMetaUpdate, articles: &[Article]) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction().context("begin save_fetch")?;
+        queries::update_feed_meta(&tx, feed_id, &update)?;
+        queries::upsert_articles(&tx, articles)?;
+        tx.commit().context("commit save_fetch")
+    }
+
     // ── Articles ──────────────────────────────────────────────────────────────
 
     pub fn get_articles_for_feed(&self, feed_id: i64) -> anyhow::Result<Vec<Article>> {

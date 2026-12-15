@@ -225,11 +225,12 @@ fn apply_fetch(
                 last_fetched_at: Some(now),
             };
 
-            if let Err(e) = store.update_feed_meta(feed_id, meta_update) {
-                log::warn!("sync: update_feed_meta for feed {feed_id}: {e}");
+            if let Err(e) = store.save_fetch(feed_id, meta_update, &parsed.articles) {
+                log::error!("sync: save_fetch for feed {feed_id}: {e}");
+                send_or_log(tx_ui, UiUpdate::SyncError { feed_id, message: e.to_string() });
+                return;
             }
 
-            // Notify UI if feed title/site_url was set for the first time.
             if let Some(title) = parsed.title {
                 send_or_log(
                     tx_ui,
@@ -242,14 +243,6 @@ fn apply_fetch(
             }
 
             if !parsed.articles.is_empty() {
-                if let Err(e) = store.upsert_articles(&parsed.articles) {
-                    log::error!("sync: upsert_articles for feed {feed_id}: {e}");
-                    send_or_log(
-                        tx_ui,
-                        UiUpdate::SyncError { feed_id, message: e.to_string() },
-                    );
-                    return;
-                }
                 send_or_log(
                     tx_ui,
                     UiUpdate::ArticlesAdded { feed_id, articles: parsed.articles },
@@ -547,5 +540,168 @@ mod tests {
     async fn a_failed_fetch_still_ends_the_run() {
         let seen = seen_with(store_with_feeds(2), FailingFetcher, vec![], 1).await;
         assert_eq!(runs(&seen), [2]);
+    }
+
+    // ── Saving a fetch ────────────────────────────────────────────────────────
+
+    /// What the feed row holds: title, site URL, ETag, Last-Modified, last fetch time.
+    type Row = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+
+    fn feed_row(path: &std::path::Path, id: i64) -> Row {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row(
+                "SELECT title, site_url, etag, last_modified, last_fetched_at FROM feeds WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+    }
+
+    fn article(guid: &str) -> Article {
+        Article {
+            id: 0,
+            feed_id: 0,
+            guid: guid.into(),
+            title: Some(guid.into()),
+            link: None,
+            body: None,
+            published_at: None,
+            is_read: false,
+            is_starred: false,
+        }
+    }
+
+    fn answer(guids: &[&str]) -> anyhow::Result<FetchResult> {
+        let parsed = ParsedFeed {
+            articles: guids.iter().map(|g| article(g)).collect(),
+            title: Some("New title".into()),
+            site_url: Some("https://new.example/".into()),
+        };
+        Ok(FetchResult::Feed {
+            parsed,
+            etag: Some("new-etag".into()),
+            last_modified: Some("new-modified".into()),
+        })
+    }
+
+    /// A database file with one feed that has old validators.
+    fn stored_feed(name: &str) -> (TempDb, SqliteStore, Feed) {
+        let db = TempDb(std::env::temp_dir().join(format!("r2s2-sync-test-{name}-{}.db", std::process::id())));
+        let store = SqliteStore::open(&db.0).unwrap();
+        let id = store.insert_feed("https://0.example/feed", None).unwrap();
+        store
+            .update_feed_meta(
+                id,
+                FeedMetaUpdate {
+                    title: Some("Old title".into()),
+                    site_url: Some("https://old.example/".into()),
+                    etag: Some("old-etag".into()),
+                    last_modified: Some("old-modified".into()),
+                    last_fetched_at: Some("2020-01-01T00:00:00+00:00".into()),
+                },
+            )
+            .unwrap();
+        let feed = store.get_feeds().unwrap().remove(0);
+        (db, store, feed)
+    }
+
+    fn fail_article_inserts(path: &std::path::Path) {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER no_articles BEFORE INSERT ON articles
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+    }
+
+    fn drain(rx: &mut tmpsc::UnboundedReceiver<UiUpdate>) -> Vec<UiUpdate> {
+        let mut out = Vec::new();
+        while let Ok(u) = rx.try_recv() {
+            out.push(u);
+        }
+        out
+    }
+
+    #[test]
+    fn a_failed_save_stores_nothing_and_only_sends_sync_error() {
+        let (db, store, feed) = stored_feed("failed-save");
+        let before = feed_row(&db.0, feed.id);
+        fail_article_inserts(&db.0);
+        let (tx, mut rx) = tmpsc::unbounded_channel();
+
+        apply_fetch(&feed, answer(&["a"]), &store, &tx);
+
+        assert_eq!(feed_row(&db.0, feed.id), before);
+        assert!(store.get_articles_for_feed(feed.id).unwrap().is_empty());
+        let updates = drain(&mut rx);
+        assert!(matches!(
+            updates.as_slice(),
+            [UiUpdate::SyncError { feed_id, message }] if *feed_id == feed.id && message.contains("upsert")
+        ));
+    }
+
+    #[test]
+    fn the_fetch_after_a_failed_save_sends_the_old_validators_and_stores_the_articles() {
+        let (db, store, feed) = stored_feed("retry");
+        fail_article_inserts(&db.0);
+        let (tx, _rx) = tmpsc::unbounded_channel();
+        apply_fetch(&feed, answer(&["a"]), &store, &tx);
+        rusqlite::Connection::open(&db.0).unwrap().execute_batch("DROP TRIGGER no_articles;").unwrap();
+
+        let stored = store.get_feeds().unwrap().remove(0);
+        assert_eq!(stored.etag.as_deref(), Some("old-etag"));
+        assert_eq!(stored.last_modified.as_deref(), Some("old-modified"));
+
+        apply_fetch(&stored, answer(&["a"]), &store, &tx);
+
+        assert_eq!(store.get_articles_for_feed(feed.id).unwrap().len(), 1);
+        let row = feed_row(&db.0, feed.id);
+        assert_eq!(row.2.as_deref(), Some("new-etag"));
+        assert_eq!(row.3.as_deref(), Some("new-modified"));
+    }
+
+    #[test]
+    fn a_good_save_stores_all_and_sends_the_updates() {
+        let (db, store, feed) = stored_feed("good-save");
+        let (tx, mut rx) = tmpsc::unbounded_channel();
+
+        apply_fetch(&feed, answer(&["a", "b"]), &store, &tx);
+
+        let row = feed_row(&db.0, feed.id);
+        assert_eq!(row.0.as_deref(), Some("New title"));
+        assert_eq!(row.1.as_deref(), Some("https://new.example/"));
+        assert_eq!(row.2.as_deref(), Some("new-etag"));
+        assert_eq!(row.3.as_deref(), Some("new-modified"));
+        assert_ne!(row.4.as_deref(), Some("2020-01-01T00:00:00+00:00"));
+        let updates = drain(&mut rx);
+        assert!(matches!(
+            updates.as_slice(),
+            [
+                UiUpdate::FeedMetaUpdated { .. },
+                UiUpdate::ArticlesAdded { articles, .. },
+                UiUpdate::UnreadCountChanged { unread: 2, .. },
+            ] if articles.len() == 2
+        ));
+    }
+
+    #[test]
+    fn a_200_with_no_articles_stores_the_new_values() {
+        let (db, store, feed) = stored_feed("no-articles");
+        fail_article_inserts(&db.0);
+        let (tx, mut rx) = tmpsc::unbounded_channel();
+
+        apply_fetch(&feed, answer(&[]), &store, &tx);
+
+        let row = feed_row(&db.0, feed.id);
+        assert_eq!(row.0.as_deref(), Some("New title"));
+        assert_eq!(row.2.as_deref(), Some("new-etag"));
+        assert_eq!(row.3.as_deref(), Some("new-modified"));
+        let updates = drain(&mut rx);
+        assert!(matches!(
+            updates.as_slice(),
+            [UiUpdate::FeedMetaUpdated { .. }, UiUpdate::UnreadCountChanged { unread: 0, .. }]
+        ));
     }
 }

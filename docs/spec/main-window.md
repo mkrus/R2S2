@@ -389,6 +389,21 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - A sync error stays in the log.
   The window shows no error.
 
+### Saving a fetch
+
+- The sync saves the articles of a 200 and the values of the feed from it in one transaction.
+  The values are the title, `site_url`, `ETag`, `Last-Modified` and the time of the last fetch (`last_fetched_at`).
+  Either all of them are stored, or none.
+  A 200 with no articles stores the new values.
+  A failed save is any error in the transaction, its commit included.
+  This holds for a 200 with articles and for a 200 with none.
+  After a save succeeds, the core sends `FeedMetaUpdated`, `ArticlesAdded` and `UnreadCountChanged` for that feed, after the commit.
+- When the save fails, nothing from that answer is stored.
+  The next fetch sends the old validators, so it gets the full feed again, and stores the values of that later answer when its save succeeds.
+  The core sends `UiUpdate::SyncError` for that feed, and no other update about that feed from that answer.
+  It sends no `FeedMetaUpdated`, no `ArticlesAdded` and no `UnreadCountChanged`.
+  `SyncDone` and the log follow the Sync status section.
+
 ### Database
 
 - The database has schema version 3.
@@ -441,21 +456,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   - "The sidebar shrinks next, down to 140 pixels."
   - "At the minimum window width, the sidebar is 140 pixels and the list is 160."
   - "The app saves the pane widths, whether the sidebar shows, and the window size, and restores them at the next start."
-
-### Saving a fetch
-
-- **Not built**: The sync saves the articles of a 200 and the values of the feed from it in one transaction.
-  The values are the title, `site_url`, `ETag`, `Last-Modified` and the time of the last fetch (`last_fetched_at`).
-  Either all of them are stored, or none.
-  A 200 with no articles stores the new values.
-  A failed save is any error in the transaction, its commit included.
-  This holds for a 200 with articles and for a 200 with none.
-  After a save succeeds, the core sends `FeedMetaUpdated`, `ArticlesAdded` and `UnreadCountChanged` for that feed, after the commit.
-- **Not built**: When the save fails, nothing from that answer is stored.
-  The next fetch sends the old validators, so it gets the full feed again, and stores the values of that later answer when its save succeeds.
-  The core sends `UiUpdate::SyncError` for that feed, and no other update about that feed from that answer.
-  It sends no `FeedMetaUpdated`, no `ArticlesAdded` and no `UnreadCountChanged`.
-  `SyncDone` and the log follow the Sync status section.
 
 ### Feed icons
 
