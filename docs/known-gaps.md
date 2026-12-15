@@ -8,6 +8,7 @@ Each gap below is known and open.
   Slint 1.20.0 has AccessKit off in the port of its winit backend to winit 0.31.
   The switch is in `internal/backends/winit/build.rs` of the Slint checkout that `[patch.crates-io]` in `Cargo.toml` names.
   The accessible properties are set in the `.slint` files, and they reach no user while AccessKit is off.
+- The feed icons in the sidebar and the article list, and the folder icon in the sidebar, are decorative, with no accessible text.
 - A keyboard user cannot learn why an action is disabled.
   A disabled button takes no focus, and its tooltip shows on hover only.
   The menus show the disabled state, with no reason.
@@ -39,6 +40,38 @@ Each gap below is known and open.
   The keys work again after a click in a pane.
 - The sidebar slide honors the system reduced-motion setting on Windows only.
   Slint's winit backend reads that setting on Windows only, so on macOS and Linux the sidebar always slides.
+- A small favicon looks soft.
+  The core never enlarges a stored icon.
+  But the row scales up a stored icon that is smaller than its slot, to fit the slot.
+  The slot is 20 pixels in the sidebar and 46 pixels in the article list, so a 16 pixel favicon is scaled up.
+  The scaling is the default smooth one.
+- A square site icon with a transparent background can vanish, because the row draws it with no backing.
+  This happens to a dark icon on the dark pane, and to a white icon on the light pane.
+  In Fluent, a dark icon is 1.09:1 on the dark pane, and a white icon is 1.04:1 on the light pane.
+  In Cupertino, a dark icon is 1.03:1 on the dark pane, and a white icon is 1.14:1 on the light pane.
+  The app builds with the Fluent style, unless `SLINT_STYLE` is set at build time.
+  This holds in the sidebar and in the article list.
+- On a focused selected row, a site icon shown as the site gives it can lose its contrast against the accent.
+  A dark icon is 2.5:1 on the Fluent light accent.
+  A white icon is about 1.8:1 on the Fluent dark accent.
+
+## Layout
+
+- The article row has a fixed height of 90 pixels, and its top line has a fixed height of 16 pixels.
+  The title and the summary take up to 3 lines, and a line is as tall as one line of 13 pixel text.
+  A font with a taller line, such as a fallback font for CJK text or emoji, makes the lines taller.
+  The row and the top line do not grow with such a font, so the 3 lines may not fit.
+
+## Memory
+
+- The app holds the decoded icon of each listed feed while it runs.
+  The app loads them from the stored icons at start, and a new icon replaces the old one.
+  When the sidebar reloads, the app drops the icon of a feed that no source lists.
+  The article list keeps its own map of image handles until its next load.
+  The handles share the decoded pixels with the sidebar map.
+  A sidebar reload does not drop that map.
+  No cap limits the total.
+  Each icon is at most 128 by 128 pixels, so its decoded pixels take up to 64 KB for each feed.
 
 ## Menus
 

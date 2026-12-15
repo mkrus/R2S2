@@ -8,6 +8,10 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
 - Groups feeds in folders, and imports OPML files.
 - Shows three panes: the sidebar with folders and feeds, the article list, and the article view.
 - Refreshes all feeds every 15 minutes, and on demand.
+- Shows the icon of each feed in the sidebar.
+  The article list shows it while a folder, "Unfiled" or a source header is selected, and not while one feed is.
+  The app fetches each icon in the background, and keeps it with the feed.
+  A feed with no icon shows a generic feed glyph.
 - Keeps unread counts, and marks an article read when it opens.
 - Works with the keyboard as well as with the mouse.
 
@@ -31,6 +35,20 @@ The app keeps its data in one SQLite file:
 
 - macOS: `~/Library/Application Support/R2S2/r2s2.db`
 - Other systems: `$XDG_DATA_HOME/R2S2/r2s2.db`, or `~/.local/share/R2S2/r2s2.db`
+
+## Network use
+
+The app fetches each feed.
+To get the icon of a feed, it also fetches the home page of the feed.
+The home page is the site link of the feed.
+When the feed has no site link, the home page is the root of the host of the feed URL.
+The app contacts the icon URLs that the home page declares, and `/favicon.ico` at the origin of the home page.
+It also contacts the image URLs that the feed declares.
+A declared icon or image URL can name any host.
+The app follows redirects, which can also lead to another host.
+It uses no outside icon service.
+A feed or a home page can point the app at an address on your own network or machine.
+The app fetches that address.
 
 ## Keyboard
 
