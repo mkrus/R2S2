@@ -1,0 +1,142 @@
+// Design A: large icons, as the site gives them, generic glyph for no icon.
+// Sample data only: no part of this file touches the app or its database.
+import { Screen } from "common.slint";
+
+component DesignA inherits Screen {
+    source-h: 32px;
+    side-row-h: 32px;
+    side-icon: 20px;
+    side-icon-radius: 5px;
+    row-h: 90px;
+    icon-size: 46px;
+    icon-radius: 8px;
+    gutter: 20px;
+    dot-size: 8px;
+    backed: false;
+    letter-look: false;
+}
+
+export component AMain inherits DesignA {
+    state: 0;
+}
+
+export component ASingle inherits DesignA {
+    state: 1;
+}
+
+export component AOneSource inherits DesignA {
+    state: 2;
+}
+
+export component ANarrow inherits DesignA {
+    state: 3;
+}
+
+export component ASideFeed inherits DesignA {
+    state: 4;
+}
+
+export component ASideFolder inherits DesignA {
+    state: 5;
+}
+
+
+export component AEdge inherits DesignA {
+    state: 6;
+}
+
+// The recommended mix: the sizes of A with the glyph look.
+// The read title is in the text color, regular.
+component DesignG inherits DesignA {
+    read-title-full: true;
+    // A site icon that is not square sits whole on a field.
+    nonsquare: 2;
+}
+export component GMain inherits DesignG {
+    state: 0;
+}
+export component GSingle inherits DesignG {
+    state: 1;
+}
+export component GOneSource inherits DesignG {
+    state: 2;
+}
+export component GNarrow inherits DesignG {
+    state: 3;
+}
+export component GSideFeed inherits DesignG {
+    state: 4;
+}
+export component GSideFolder inherits DesignG {
+    state: 5;
+}
+export component GEdge inherits DesignG {
+    state: 6;
+}
+
+export component ANarrow180 inherits DesignA {
+    state: 7;
+}
+
+export component ASource inherits DesignA {
+    state: 8;
+}
+
+export component GSource inherits DesignG {
+    state: 8;
+}
+
+// A read title in the text color, regular.
+export component AReadFull inherits DesignA {
+    state: 0;
+    read-title-full: true;
+}
+
+// The read title keeps the secondary color, as the spec says today.
+export component GReadSecondary inherits DesignG {
+    state: 0;
+    read-title-full: false;
+}
+
+// A site icon with a 1 pixel ring.
+export component GRing inherits DesignG {
+    state: 0;
+    ring: true;
+}
+
+export component GRingEdge inherits DesignG {
+    state: 6;
+    ring: true;
+}
+
+// A non-square icon: cropped to fill the square.
+export component AEdgeCrop inherits DesignA {
+    state: 6;
+    nonsquare: 1;
+}
+
+// A non-square icon: whole on a theme field.
+export component AEdgeField inherits DesignA {
+    state: 6;
+    nonsquare: 2;
+}
+
+// A small icon drawn at 2 times its size at most, on a theme field.
+export component AEdgeCap inherits DesignA {
+    state: 6;
+    cap: true;
+}
+
+export component GNarrow180 inherits DesignG {
+    state: 7;
+}
+
+// A with the letter tile for no icon.
+export component ALetter inherits DesignA {
+    state: 0;
+    letter-look: true;
+}
+
+export component GOneFeedFolder inherits DesignG {
+    state: 9;
+}

@@ -1,0 +1,56 @@
+// Design B: medium icons, as the site gives them, generic glyph for no icon.
+// Sample data only: no part of this file touches the app or its database.
+import { Screen } from "common.slint";
+
+component DesignB inherits Screen {
+    source-h: 32px;
+    side-row-h: 30px;
+    side-icon: 18px;
+    side-icon-radius: 4px;
+    row-h: 90px;
+    icon-size: 40px;
+    icon-radius: 7px;
+    gutter: 18px;
+    dot-size: 8px;
+    backed: false;
+    letter-look: false;
+}
+
+export component BMain inherits DesignB {
+    state: 0;
+}
+
+export component BSingle inherits DesignB {
+    state: 1;
+}
+
+export component BOneSource inherits DesignB {
+    state: 2;
+}
+
+export component BNarrow inherits DesignB {
+    state: 3;
+}
+
+export component BSideFeed inherits DesignB {
+    state: 4;
+}
+
+export component BSideFolder inherits DesignB {
+    state: 5;
+}
+
+
+export component BEdge inherits DesignB {
+    state: 6;
+}
+
+export component BNarrow180 inherits DesignB {
+    state: 7;
+}
+
+// B with the icon on a light backing tile: the tile is 40, and the icon is inset 12%.
+export component BTile inherits DesignB {
+    state: 0;
+    backed: true;
+}

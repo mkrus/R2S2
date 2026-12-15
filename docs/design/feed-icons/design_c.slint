@@ -1,0 +1,50 @@
+// Design C: small icons, as the site gives them, generic glyph for no icon.
+// Sample data only: no part of this file touches the app or its database.
+import { Screen } from "common.slint";
+
+component DesignC inherits Screen {
+    source-h: 32px;
+    side-row-h: 28px;
+    side-icon: 16px;
+    side-icon-radius: 4px;
+    row-h: 90px;
+    icon-size: 32px;
+    icon-radius: 6px;
+    gutter: 16px;
+    dot-size: 7px;
+    backed: false;
+    letter-look: false;
+}
+
+export component CMain inherits DesignC {
+    state: 0;
+}
+
+export component CSingle inherits DesignC {
+    state: 1;
+}
+
+export component COneSource inherits DesignC {
+    state: 2;
+}
+
+export component CNarrow inherits DesignC {
+    state: 3;
+}
+
+export component CSideFeed inherits DesignC {
+    state: 4;
+}
+
+export component CSideFolder inherits DesignC {
+    state: 5;
+}
+
+
+export component CEdge inherits DesignC {
+    state: 6;
+}
+
+export component CNarrow180 inherits DesignC {
+    state: 7;
+}

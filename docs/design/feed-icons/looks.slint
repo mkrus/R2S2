@@ -1,0 +1,157 @@
+// The two no-icon looks and the two site icon looks, side by side.
+// Sample data only: no part of this file touches the app or its database.
+import { Palette } from "std-widgets.slint";
+import { SiteIcon, Sample, Sel } from "common.slint";
+
+component IconRow inherits Rectangle {
+    in property <string> label;
+    in property <length> size: 46px;
+    in property <bool> backed: false;
+    in property <bool> ring: false;
+    in property <bool> fieldall: false;
+    in property <int> nonsquare: 0;
+    in property <bool> cap: false;
+    in property <bool> letter-look: false;
+    // 0: site icons, 1: no icon
+    in property <int> mode: 0;
+    // Draw the icons on a selected row with focus.
+    in property <bool> on-accent: false;
+    // 1: the small and the non-square stand-ins
+    in property <int> set: 0;
+    property <[image]> imgs: root.set == 0 ? [Sample.fireball, Sample.stripes, Sample.tb, Sample.orange, Sample.navy, Sample.black, Sample.whitev, Sample.diamond]
+        : [Sample.tiny, Sample.mid, Sample.wide, Sample.tiny, Sample.mid, Sample.wide, Sample.tiny, Sample.mid];
+    property <[string]> letters: ["P", "Q", "4", "W", "I", "Ä", "S", "H"];
+    height: root.size + 34px;
+    VerticalLayout {
+        spacing: 2px;
+        Text {
+            text: root.label;
+            font-size: 12px;
+            color: Sel.secondary;
+            height: 16px;
+        }
+
+        Rectangle {
+            border-radius: 6px;
+            background: root.on-accent ? Palette.accent-background : transparent;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-top: 6px;
+                spacing: max(10px, root.size * 0.3);
+                alignment: start;
+                for i in 8 : SiteIcon {
+                    width: root.size;
+                    height: root.size;
+                    radius: root.size * 0.18;
+                    has-icon: root.mode == 0;
+                    source: root.imgs[i];
+                    letter: root.letters[i];
+                    backed: root.backed;
+                    ring: root.ring;
+                    fieldall: root.fieldall;
+                    nonsquare: root.nonsquare;
+                    cap: root.cap;
+                    letter-look: root.letter-look;
+                    on-accent: root.on-accent;
+                }
+            }
+        }
+    }
+}
+
+export component Looks inherits Window {
+    preferred-width: 640px;
+    preferred-height: 1480px;
+    background: Palette.background;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+        alignment: start;
+        Text {
+            text: "Site icon, as the site gives it";
+            font-size: 13px;
+            font-weight: 700;
+            color: Palette.foreground;
+        }
+
+        IconRow { label: "Article list size"; }
+        IconRow { label: "Sidebar size, on the pane"; size: 20px; }
+        IconRow { label: "Sidebar size, on a selected row with focus"; size: 20px; on-accent: true; }
+        Text {
+            text: "Site icon, on a field in the text color at 12%";
+            font-size: 13px;
+            font-weight: 700;
+            color: Palette.foreground;
+        }
+
+        IconRow { label: "Article list size"; fieldall: true; }
+        IconRow { label: "Sidebar size, on the pane"; size: 20px; fieldall: true; }
+        IconRow { label: "Sidebar size, on a selected row with focus"; size: 20px; fieldall: true; on-accent: true; }
+        Text {
+            text: "Site icon, on a light backing tile";
+            font-size: 13px;
+            font-weight: 700;
+            color: Palette.foreground;
+        }
+
+        IconRow { label: "Article list size"; backed: true; }
+        IconRow { label: "Sidebar size, on the pane"; size: 20px; backed: true; }
+        IconRow { label: "Sidebar size, on a selected row with focus"; size: 20px; backed: true; on-accent: true; }
+        Text {
+            text: "Site icon, with a 1 pixel ring";
+            font-size: 13px;
+            font-weight: 700;
+            color: Palette.foreground;
+        }
+
+        IconRow { label: "Article list size"; ring: true; }
+        IconRow { label: "Sidebar size, on the pane"; size: 20px; ring: true; }
+        IconRow { label: "Sidebar size, on a selected row with focus"; size: 20px; ring: true; on-accent: true; }
+        Text {
+            text: "No icon: generic feed glyph, then letter tile";
+            font-size: 13px;
+            font-weight: 700;
+            color: Palette.foreground;
+        }
+
+        IconRow { label: "Glyph, article list size"; mode: 1; }
+        IconRow { label: "Glyph, sidebar size, on the pane"; mode: 1; size: 20px; }
+        IconRow { label: "Glyph, sidebar size, on a selected row with focus"; mode: 1; size: 20px; on-accent: true; }
+        IconRow { label: "Letter, article list size"; mode: 1; letter-look: true; }
+        IconRow { label: "Letter, sidebar size, on the pane"; mode: 1; size: 20px; letter-look: true; }
+        IconRow { label: "Letter, sidebar size, on a selected row with focus"; mode: 1; size: 20px; letter-look: true; on-accent: true; }
+    }
+}
+
+// Icons that are stored at 16 by 16, 32 by 32 and 128 by 48 pixels.
+export component LooksSmall inherits Window {
+    preferred-width: 640px;
+    preferred-height: 1080px;
+    background: Palette.background;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+        alignment: start;
+        Text {
+            text: "Small and non-square icons: 16 by 16, 32 by 32, 128 by 48 (repeated)";
+            font-size: 13px;
+            font-weight: 700;
+            color: Palette.foreground;
+        }
+
+        IconRow { label: "As given, 46 pixels"; set: 1; }
+        IconRow { label: "As given, 40 pixels"; set: 1; size: 40px; }
+        IconRow { label: "As given, 32 pixels"; set: 1; size: 32px; }
+        IconRow { label: "As given, sidebar size 20 pixels"; set: 1; size: 20px; }
+        IconRow { label: "On a light backing tile, 40 pixels"; set: 1; size: 40px; backed: true; }
+        IconRow { label: "On a light backing tile, sidebar size 18 pixels"; set: 1; size: 18px; backed: true; }
+        IconRow { label: "With a ring, 46 pixels"; set: 1; ring: true; }
+        IconRow { label: "On a field behind every icon, 46 pixels"; set: 1; fieldall: true; }
+        IconRow { label: "Not square: cropped to fill, 46 pixels"; set: 1; nonsquare: 1; }
+        IconRow { label: "Not square: whole on a theme field, 46 pixels"; set: 1; nonsquare: 2; }
+        IconRow { label: "At most 2 times, on a theme field, 46 pixels"; set: 1; cap: true; }
+        IconRow { label: "Cropped, field and cap at the sidebar size, 20 pixels"; set: 1; size: 20px; nonsquare: 1; }
+        IconRow { label: "Field, 20 pixels"; set: 1; size: 20px; nonsquare: 2; }
+        IconRow { label: "Cap, 20 pixels"; set: 1; size: 20px; cap: true; }
+    }
+}

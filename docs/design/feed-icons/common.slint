@@ -1,0 +1,644 @@
+// Shared pieces of the feed icon designs.
+// Sample data only: no part of this file touches the app or its database.
+import { Palette } from "std-widgets.slint";
+
+// Text color on a selected row: black or white by the lightness of the accent.
+export global Sel {
+    out property <color> accent: Palette.accent-background;
+    out property <color> text: root.accent.to-oklch().lightness > 0.58 ? #000000 : #ffffff;
+    out property <color> secondary: Palette.foreground.with-alpha(70%);
+    // The selected row of a pane that has no focus: the text color at 12% over the pane.
+    out property <color> unfocused: Palette.foreground.with-alpha(1).mix(Palette.background.with-alpha(1), 0.12);
+}
+
+export enum Kind { source, folder, feed }
+
+export struct SideRow {
+    kind: Kind,
+    title: string,
+    unread: int,
+    expanded: bool,
+    indent: int,
+    selected: bool,
+    has-icon: bool,
+    icon: image,
+    // The first letter of the title, which the app sets.
+    letter: string,
+}
+
+export struct ArtRow {
+    feed: string,
+    time: string,
+    title: string,
+    summary: string,
+    read: bool,
+    selected: bool,
+    has-icon: bool,
+    icon: image,
+    letter: string,
+}
+
+// The site icon, or the no-icon look.
+// The same component draws it in the sidebar and in the article list.
+export component SiteIcon inherits Rectangle {
+    in property <bool> has-icon: true;
+    in property <image> source;
+    in property <string> letter;
+    // Site icon: on a light backing tile (true), or as the site gives it (false).
+    in property <bool> backed: false;
+    // Site icon with a 1 pixel ring in the text color at 20%.
+    in property <bool> ring: false;
+    // A field in the text color at 12% behind every icon (the looks sheets only).
+    in property <bool> fieldall: false;
+    // An icon that is not square: 0 whole in the square, 1 cropped to fill it, 2 whole on a theme field.
+    in property <int> nonsquare: 0;
+    // Draw a small icon at 2 times its size at most, centered on a theme field.
+    in property <bool> cap: false;
+    // No icon: a letter tile (true), or a generic feed glyph (false).
+    in property <bool> letter-look: false;
+    // The row is selected and its pane has focus.
+    in property <bool> on-accent: false;
+    // The row is selected and its pane has no focus.
+    in property <bool> on-selection: false;
+    in property <length> radius: 6px;
+    property <length> pad: root.backed ? root.width * 0.12 : 0px;
+    property <bool> is-square: root.source.width == root.source.height;
+    property <bool> capped: root.cap && root.has-icon && !root.backed && (root.source.width * 2px < root.width - 2 * root.pad || root.source.height * 2px < root.height - 2 * root.pad);
+    property <bool> field: root.has-icon && !root.backed && (root.fieldall || (root.nonsquare == 2 && !root.is-square) || root.capped);
+
+    clip: true;
+    accessible-role: none;
+    border-radius: root.radius;
+    background: !root.has-icon ? (root.on-accent ? Sel.text.with-alpha(6%) : Palette.foreground.with-alpha(root.on-selection ? 8% : 12%))
+        : root.backed ? #f5f5f7 : root.field ? Palette.foreground.with-alpha(12%) : transparent;
+    border-width: root.has-icon && root.backed ? 1px : 0px;
+    border-color: Palette.foreground.with-alpha(20%);
+
+    if root.has-icon : Image {
+        property <length> box-w: root.width - 2 * root.pad;
+        property <length> box-h: root.height - 2 * root.pad;
+        width: root.capped ? min(self.box-w, root.source.width * 2px) : self.box-w;
+        height: root.capped ? min(self.box-h, root.source.height * 2px) : self.box-h;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        source: root.source;
+        image-fit: root.nonsquare == 1 && !root.capped ? cover : contain;
+        accessible-role: none;
+    }
+
+    // The ring is the last child, so that it draws over the icon.
+    if root.has-icon && root.ring : Rectangle {
+        border-radius: root.radius;
+        border-width: 1px;
+        border-color: Palette.foreground.with-alpha(20%);
+    }
+
+    if !root.has-icon && !root.letter-look : Image {
+        width: root.width * 0.56;
+        height: root.height * 0.56;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        source: @image-url("icons/stand-in/rss.svg");
+        colorize: root.on-accent ? Sel.text : Sel.secondary;
+        image-fit: contain;
+        accessible-role: none;
+    }
+
+    if !root.has-icon && root.letter-look : Text {
+        text: root.letter;
+        // At least 12 pixels, the smallest text size, even in a small tile.
+        font-size: max(12px, root.height * 0.46);
+        font-weight: 700;
+        accessible-role: none;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: root.width;
+        height: root.height;
+        color: root.on-accent ? Sel.text : Sel.secondary;
+    }
+}
+
+export global Sample {
+    out property <image> fireball: @image-url("icons/fireball.png");
+    out property <image> stripes: @image-url("icons/stripes.png");
+    out property <image> tb: @image-url("icons/tb.png");
+    out property <image> orange: @image-url("icons/orange.png");
+    out property <image> navy: @image-url("icons/navy.png");
+    out property <image> black: @image-url("icons/black.png");
+    out property <image> whitev: @image-url("icons/whitev.png");
+    out property <image> diamond: @image-url("icons/diamond.png");
+    // Stored at their own sizes: 16 by 16, 32 by 32 and 128 by 48.
+    out property <image> tiny: @image-url("icons/tiny16.png");
+    out property <image> mid: @image-url("icons/mid32.png");
+    out property <image> wide: @image-url("icons/wide.png");
+
+    // Two sources.
+    out property <[SideRow]> side: [
+        { kind: Kind.source, title: "Local", unread: 0, expanded: true, indent: 0, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Tech", unread: 41, expanded: true, indent: 1, selected: true, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "Harbor Ledger", unread: 12, expanded: false, indent: 2, selected: false, has-icon: true, icon: fireball, letter: "H" },
+        { kind: Kind.feed, title: "Six Hues", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: stripes, letter: "S" },
+        { kind: Kind.feed, title: "Static Quill", unread: 9, expanded: false, indent: 2, selected: false, has-icon: true, icon: tb, letter: "S" },
+        { kind: Kind.feed, title: "Orbit Digest — Weekly Roundup of Space and Systems", unread: 3, expanded: false, indent: 2, selected: false, has-icon: true, icon: orange, letter: "O" },
+        { kind: Kind.feed, title: "Tiny Notes", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: tiny, letter: "T" },
+        { kind: Kind.feed, title: "Mid Mail", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: mid, letter: "M" },
+        { kind: Kind.feed, title: "Wide Angle", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: wide, letter: "W" },
+        { kind: Kind.feed, title: "Pixel Press", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: navy, letter: "P" },
+        { kind: Kind.feed, title: "Night Shift", unread: 17, expanded: false, indent: 2, selected: false, has-icon: true, icon: black, letter: "N" },
+        { kind: Kind.feed, title: "Whitevee", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: whitev, letter: "W" },
+        { kind: Kind.feed, title: "Plain Words", unread: 0, expanded: false, indent: 2, selected: false, has-icon: false, letter: "P" },
+        { kind: Kind.folder, title: "Reading", unread: 8, expanded: false, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Unfiled", unread: 0, expanded: true, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "Tealine", unread: 2, expanded: false, indent: 2, selected: false, has-icon: true, icon: diamond, letter: "T" },
+        { kind: Kind.feed, title: "404 Digest", unread: 0, expanded: false, indent: 2, selected: false, has-icon: false, letter: "4" },
+        { kind: Kind.source, title: "Home Server", unread: 0, expanded: true, indent: 0, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Family", unread: 5, expanded: true, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "School News", unread: 5, expanded: false, indent: 2, selected: false, has-icon: false, letter: "S" },
+    ];
+
+    // A folder that holds one feed is selected: icons still show.
+    out property <[SideRow]> side-onefeed: [
+        { kind: Kind.source, title: "Local", unread: 0, expanded: true, indent: 0, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Tech", unread: 41, expanded: false, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Reading", unread: 8, expanded: true, indent: 1, selected: true, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "Pixel Press", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: navy, letter: "P" },
+        { kind: Kind.folder, title: "Unfiled", unread: 0, expanded: true, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "Tealine", unread: 2, expanded: false, indent: 2, selected: false, has-icon: true, icon: diamond, letter: "T" },
+        { kind: Kind.feed, title: "404 Digest", unread: 0, expanded: false, indent: 2, selected: false, has-icon: false, letter: "4" },
+        { kind: Kind.source, title: "Home Server", unread: 0, expanded: true, indent: 0, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Family", unread: 5, expanded: true, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "School News", unread: 5, expanded: false, indent: 2, selected: false, has-icon: false, letter: "S" },
+    ];
+
+    out property <[ArtRow]> onefeed-articles: [
+        { feed: "Pixel Press", time: "20:41", title: "Why small apps feel fast", summary: "The start time of a small app depends on three choices.", read: false, selected: false, has-icon: true, icon: navy, letter: "P" },
+        { feed: "Pixel Press", time: "Dec 14, 2026", title: "A calmer approach to motion in interfaces", summary: "", read: true, selected: false, has-icon: true, icon: navy, letter: "P" },
+        { feed: "Pixel Press", time: "Dec 11, 2026", title: "Notes on a font that fits a small screen", summary: "Two weights are enough for most lists.", read: true, selected: false, has-icon: true, icon: navy, letter: "P" },
+        { feed: "Pixel Press", time: "Dec 03, 2026", title: "Ten years of a pixel grid", summary: "A short history of the grid and its limits.", read: true, selected: false, has-icon: true, icon: navy, letter: "P" },
+    ];
+
+    // A source header is selected.
+    out property <[SideRow]> side-source: [
+        { kind: Kind.source, title: "Local", unread: 0, expanded: true, indent: 0, selected: true, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Tech", unread: 41, expanded: true, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "Harbor Ledger", unread: 12, expanded: false, indent: 2, selected: false, has-icon: true, icon: fireball, letter: "H" },
+        { kind: Kind.feed, title: "Six Hues", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: stripes, letter: "S" },
+        { kind: Kind.feed, title: "Static Quill", unread: 9, expanded: false, indent: 2, selected: false, has-icon: true, icon: tb, letter: "S" },
+        { kind: Kind.feed, title: "Orbit Digest — Weekly Roundup of Space and Systems", unread: 3, expanded: false, indent: 2, selected: false, has-icon: true, icon: orange, letter: "O" },
+        { kind: Kind.feed, title: "Tiny Notes", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: tiny, letter: "T" },
+        { kind: Kind.feed, title: "Mid Mail", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: mid, letter: "M" },
+        { kind: Kind.feed, title: "Wide Angle", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: wide, letter: "W" },
+        { kind: Kind.feed, title: "Pixel Press", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: navy, letter: "P" },
+        { kind: Kind.feed, title: "Night Shift", unread: 17, expanded: false, indent: 2, selected: false, has-icon: true, icon: black, letter: "N" },
+        { kind: Kind.feed, title: "Whitevee", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: whitev, letter: "W" },
+        { kind: Kind.feed, title: "Plain Words", unread: 0, expanded: false, indent: 2, selected: false, has-icon: false, letter: "P" },
+        { kind: Kind.folder, title: "Reading", unread: 8, expanded: false, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Unfiled", unread: 0, expanded: true, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "Tealine", unread: 2, expanded: false, indent: 2, selected: false, has-icon: true, icon: diamond, letter: "T" },
+        { kind: Kind.feed, title: "404 Digest", unread: 0, expanded: false, indent: 2, selected: false, has-icon: false, letter: "4" },
+        { kind: Kind.source, title: "Home Server", unread: 0, expanded: true, indent: 0, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Family", unread: 5, expanded: true, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "School News", unread: 5, expanded: false, indent: 2, selected: false, has-icon: false, letter: "S" },
+    ];
+
+    // One source: no header, one level up.
+    out property <[SideRow]> side-one: [
+        { kind: Kind.folder, title: "Tech", unread: 41, expanded: true, indent: 0, selected: true, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "Harbor Ledger", unread: 12, expanded: false, indent: 1, selected: false, has-icon: true, icon: fireball, letter: "H" },
+        { kind: Kind.feed, title: "Six Hues", unread: 0, expanded: false, indent: 1, selected: false, has-icon: true, icon: stripes, letter: "S" },
+        { kind: Kind.feed, title: "Static Quill", unread: 9, expanded: false, indent: 1, selected: false, has-icon: true, icon: tb, letter: "S" },
+        { kind: Kind.feed, title: "Orbit Digest — Weekly Roundup of Space and Systems", unread: 3, expanded: false, indent: 1, selected: false, has-icon: true, icon: orange, letter: "O" },
+        { kind: Kind.feed, title: "Tiny Notes", unread: 0, expanded: false, indent: 1, selected: false, has-icon: true, icon: tiny, letter: "T" },
+        { kind: Kind.feed, title: "Mid Mail", unread: 0, expanded: false, indent: 1, selected: false, has-icon: true, icon: mid, letter: "M" },
+        { kind: Kind.feed, title: "Wide Angle", unread: 0, expanded: false, indent: 1, selected: false, has-icon: true, icon: wide, letter: "W" },
+        { kind: Kind.feed, title: "Pixel Press", unread: 0, expanded: false, indent: 1, selected: false, has-icon: true, icon: navy, letter: "P" },
+        { kind: Kind.feed, title: "Night Shift", unread: 17, expanded: false, indent: 1, selected: false, has-icon: true, icon: black, letter: "N" },
+        { kind: Kind.feed, title: "Whitevee", unread: 0, expanded: false, indent: 1, selected: false, has-icon: true, icon: whitev, letter: "W" },
+        { kind: Kind.feed, title: "Plain Words", unread: 0, expanded: false, indent: 1, selected: false, has-icon: false, letter: "P" },
+        { kind: Kind.folder, title: "Reading", unread: 8, expanded: false, indent: 0, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Unfiled", unread: 0, expanded: true, indent: 0, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "Tealine", unread: 2, expanded: false, indent: 1, selected: false, has-icon: true, icon: diamond, letter: "T" },
+        { kind: Kind.feed, title: "404 Digest", unread: 0, expanded: false, indent: 1, selected: false, has-icon: false, letter: "4" },
+    ];
+
+    // A feed is selected: Six Hues.
+    out property <[SideRow]> side-feed: [
+        { kind: Kind.source, title: "Local", unread: 0, expanded: true, indent: 0, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Tech", unread: 41, expanded: true, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "Harbor Ledger", unread: 12, expanded: false, indent: 2, selected: false, has-icon: true, icon: fireball, letter: "H" },
+        { kind: Kind.feed, title: "Six Hues", unread: 0, expanded: false, indent: 2, selected: true, has-icon: true, icon: stripes, letter: "S" },
+        { kind: Kind.feed, title: "Static Quill", unread: 9, expanded: false, indent: 2, selected: false, has-icon: true, icon: tb, letter: "S" },
+        { kind: Kind.feed, title: "Orbit Digest — Weekly Roundup of Space and Systems", unread: 3, expanded: false, indent: 2, selected: false, has-icon: true, icon: orange, letter: "O" },
+        { kind: Kind.feed, title: "Tiny Notes", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: tiny, letter: "T" },
+        { kind: Kind.feed, title: "Mid Mail", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: mid, letter: "M" },
+        { kind: Kind.feed, title: "Wide Angle", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: wide, letter: "W" },
+        { kind: Kind.feed, title: "Pixel Press", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: navy, letter: "P" },
+        { kind: Kind.feed, title: "Night Shift", unread: 17, expanded: false, indent: 2, selected: false, has-icon: true, icon: black, letter: "N" },
+        { kind: Kind.feed, title: "Whitevee", unread: 0, expanded: false, indent: 2, selected: false, has-icon: true, icon: whitev, letter: "W" },
+        { kind: Kind.feed, title: "Plain Words", unread: 0, expanded: false, indent: 2, selected: false, has-icon: false, letter: "P" },
+        { kind: Kind.folder, title: "Reading", unread: 8, expanded: false, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Unfiled", unread: 0, expanded: true, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "Tealine", unread: 2, expanded: false, indent: 2, selected: false, has-icon: true, icon: diamond, letter: "T" },
+        { kind: Kind.feed, title: "404 Digest", unread: 0, expanded: false, indent: 2, selected: false, has-icon: false, letter: "4" },
+        { kind: Kind.source, title: "Home Server", unread: 0, expanded: true, indent: 0, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.folder, title: "Family", unread: 5, expanded: true, indent: 1, selected: false, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "School News", unread: 5, expanded: false, indent: 2, selected: false, has-icon: false, letter: "S" },
+    ];
+
+    // A folder is selected: icons show.
+    out property <[ArtRow]> folder-articles: [
+        { feed: "Harbor Ledger", time: "20:05", title: "Apple's 27.3 OS Releases Are Out, but They're Punting to 27.4 (or Later) for Siri Recap and Live Rewind", summary: "Apple shipped the updates today, with the new recap feature held back.", read: false, selected: false, has-icon: true, icon: fireball, letter: "H" },
+        { feed: "Six Hues", time: "18:49", title: "Apple releases 27.3 updates with a new Health app and more, but no Siri Recap", summary: "The release also fixes two bugs in Messages.", read: false, selected: false, has-icon: true, icon: stripes, letter: "S" },
+        { feed: "Static Quill", time: "18:47", title: "SoundSource 6.3", summary: "Brings AirPlay and interface improvements and works around macOS 27.3 audio bugs that testers found last week.", read: false, selected: true, has-icon: true, icon: tb, letter: "S" },
+        { feed: "Static Quill", time: "18:39", title: "Firefox 162", summary: "Adds support for importing data from the soon-to-be-shuttered Arc browser, and fixes a crash on start.", read: true, selected: false, has-icon: true, icon: tb, letter: "S" },
+        { feed: "Orbit Digest — Weekly Roundup of Space and Systems", time: "Dec 14, 2026", title: "Why the new kernel scheduler matters for desktop users", summary: "A short look at the latency tests and what they mean for audio work.", read: false, selected: false, has-icon: true, icon: orange, letter: "O" },
+        { feed: "Tiny Notes", time: "Dec 13, 2026", title: "A 16 pixel icon, stored as it is", summary: "The site gives only a small favicon.", read: false, selected: false, has-icon: true, icon: tiny, letter: "T" },
+        { feed: "Mid Mail", time: "Dec 13, 2026", title: "A 32 pixel icon, stored as it is", summary: "A common size for a favicon.", read: true, selected: false, has-icon: true, icon: mid, letter: "M" },
+        { feed: "Wide Angle", time: "Dec 12, 2026", title: "An icon that is not square", summary: "The icon keeps its shape and sits inside the square.", read: true, selected: false, has-icon: true, icon: wide, letter: "W" },
+        { feed: "Pixel Press", time: "Dec 12, 2026", title: "A calmer approach to motion in interfaces", summary: "", read: true, selected: false, has-icon: true, icon: navy, letter: "P" },
+        { feed: "Plain Words", time: "Dec 09, 2026", title: "Notes on a faster SQLite for small apps", summary: "Three changes cut the start time of a small app by half.", read: true, selected: false, has-icon: false, letter: "P" },
+        { feed: "Night Shift", time: "Dec 08, 2026", title: "Ten terminal tricks", summary: "Short tips for the shell that save time each day.", read: true, selected: false, has-icon: true, icon: black, letter: "N" },
+        { feed: "Whitevee", time: "Dec 07, 2026", title: "What changed in Wayland this year", summary: "A tour of the protocol changes since spring.", read: true, selected: false, has-icon: true, icon: whitev, letter: "W" },
+    ];
+
+    // Edge cases: names that start with an emoji, a CJK character or an address.
+    out property <[SideRow]> side-edge: [
+        { kind: Kind.folder, title: "Edge cases", unread: 6, expanded: true, indent: 0, selected: true, has-icon: false, letter: "" },
+        { kind: Kind.feed, title: "🦀 Crab Weekly", unread: 2, expanded: false, indent: 1, selected: false, has-icon: false, letter: "🦀" },
+        { kind: Kind.feed, title: "日本語ニュース", unread: 3, expanded: false, indent: 1, selected: false, has-icon: false, letter: "日" },
+        { kind: Kind.feed, title: "https://example.com/feed.xml", unread: 1, expanded: false, indent: 1, selected: false, has-icon: false, letter: "E" },
+        { kind: Kind.feed, title: "Tiny Notes", unread: 0, expanded: false, indent: 1, selected: false, has-icon: true, icon: tiny, letter: "T" },
+        { kind: Kind.feed, title: "Mid Mail", unread: 0, expanded: false, indent: 1, selected: false, has-icon: true, icon: mid, letter: "M" },
+        { kind: Kind.feed, title: "Wide Angle", unread: 0, expanded: false, indent: 1, selected: false, has-icon: true, icon: wide, letter: "W" },
+    ];
+
+    out property <[ArtRow]> edge-articles: [
+        { feed: "🦀 Crab Weekly", time: "", title: "An article with no date", summary: "The top line shows the name alone.", read: false, selected: false, has-icon: false, letter: "🦀" },
+        { feed: "日本語ニュース", time: "09:30", title: "A very long headline that goes on about the state of the open web, independent publishers, feed readers and the reasons why a title can run past three lines in a list of this width", summary: "The summary has no room, and the title ends with an ellipsis.", read: false, selected: false, has-icon: false, letter: "日" },
+        { feed: "https://example.com/feed.xml", time: "Dec 01, 2026", title: "A feed with no title shows its address", summary: "The letter comes from the host, not from the scheme.", read: true, selected: true, has-icon: false, letter: "E" },
+        { feed: "Tiny Notes", time: "Dec 13, 2026", title: "A 16 pixel icon, stored as it is", summary: "The site gives only a small favicon.", read: true, selected: false, has-icon: true, icon: tiny, letter: "T" },
+        { feed: "Mid Mail", time: "Dec 13, 2026", title: "A 32 pixel icon, stored as it is", summary: "A common size for a favicon.", read: true, selected: false, has-icon: true, icon: mid, letter: "M" },
+        { feed: "Wide Angle", time: "Dec 12, 2026", title: "An icon that is not square", summary: "The icon keeps its shape and sits inside the square.", read: true, selected: false, has-icon: true, icon: wide, letter: "W" },
+    ];
+
+    // A feed is selected: no icons.
+    out property <[ArtRow]> feed-articles: [
+        { feed: "Six Hues", time: "18:49", title: "Apple releases 27.3 updates with a new Health app and more, but no Siri Recap", summary: "The release also fixes two bugs in Messages.", read: false, selected: false, has-icon: false, letter: "S" },
+        { feed: "Six Hues", time: "11:20", title: "Review: the new portable monitor", summary: "A bright panel with a stand that folds flat, and a price that is hard to ignore.", read: false, selected: true, has-icon: false, letter: "S" },
+        { feed: "Six Hues", time: "Dec 14, 2026", title: "Home screen widgets, one year on", summary: "What worked, and what the platform still gets wrong.", read: true, selected: false, has-icon: false, letter: "S" },
+        { feed: "Six Hues", time: "Dec 13, 2026", title: "Short note", summary: "", read: true, selected: false, has-icon: false, letter: "S" },
+        { feed: "Six Hues", time: "Dec 11, 2026", title: "Is it time to leave your old phone in a drawer?", summary: "Trade-in values fell again this quarter.", read: true, selected: false, has-icon: false, letter: "S" },
+        { feed: "Six Hues", time: "Dec 09, 2026", title: "The best keyboards for long writing days", summary: "We typed 40,000 words on 12 boards.", read: true, selected: false, has-icon: false, letter: "S" },
+        { feed: "Six Hues", time: "Dec 05, 2026", title: "Our year in tablets", summary: "Four picks for work, play, school and travel.", read: true, selected: false, has-icon: false, letter: "S" },
+    ];
+}
+
+// A site icon beside a name, on the pane background and on the selection.
+export component SideRows inherits Rectangle {
+    in property <[SideRow]> rows;
+    in property <bool> has-focus: false;
+    in property <length> source-h: 32px;
+    in property <length> row-h: 32px;
+    in property <length> icon-size: 20px;
+    in property <length> icon-radius: 5px;
+    // Space between the selection and the pane edge, at left and right.
+    in property <length> inset: 6px;
+    in property <length> indent: 12px;
+    in property <bool> backed: false;
+    in property <bool> letter-look: false;
+    in property <bool> ring: false;
+    in property <int> nonsquare: 0;
+    in property <bool> cap: false;
+    background: Palette.background;
+    clip: true;
+
+    VerticalLayout {
+        alignment: start;
+        padding-top: 6px;
+        for r in root.rows : row := Rectangle {
+            property <bool> focused-sel: r.selected && root.has-focus;
+            property <color> title-color: row.focused-sel ? Sel.text : Palette.foreground;
+            property <color> quiet-color: row.focused-sel ? Sel.text : Sel.secondary;
+            height: r.kind == Kind.source ? root.source-h : root.row-h;
+
+            // The selection is a rounded rectangle, inset from the pane edges.
+            // It is 2 pixels lower than the row pitch, so rows are 2 pixels apart.
+            Rectangle {
+                x: root.inset;
+                y: 1px;
+                width: parent.width - 2 * root.inset;
+                height: parent.height - 2px;
+                border-radius: 6px;
+                background: !r.selected ? transparent : root.has-focus ? Palette.accent-background : Sel.unfocused;
+            }
+
+            HorizontalLayout {
+                // A feed icon sits 10 pixels right of the icon of its folder.
+                padding-left: root.inset + 2px + (r.kind == Kind.source ? 0px : r.kind == Kind.folder ? r.indent * root.indent : (r.indent - 1) * root.indent + 38px);
+                padding-right: root.inset + 6px;
+                spacing: 4px;
+
+                // The chevron slot is 24 pixels wide, a source or folder only.
+                if r.kind != Kind.feed : Rectangle {
+                    width: 24px;
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        source: r.expanded ? @image-url("icons/lucide/chevron-down.svg") : @image-url("icons/lucide/chevron-right.svg");
+                        colorize: row.quiet-color;
+                        image-fit: contain;
+                        accessible-role: none;
+                    }
+                }
+
+                if r.kind == Kind.folder : VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: root.icon-size;
+                        height: root.icon-size;
+                        source: @image-url("icons/stand-in/folder.svg");
+                        colorize: row.quiet-color;
+                        image-fit: contain;
+                        accessible-role: none;
+                    }
+                }
+
+                if r.kind == Kind.feed : VerticalLayout {
+                    alignment: center;
+                    SiteIcon {
+                        width: root.icon-size;
+                        height: root.icon-size;
+                        radius: root.icon-radius;
+                        has-icon: r.has-icon;
+                        source: r.icon;
+                        letter: r.letter;
+                        backed: root.backed;
+                        ring: root.ring;
+                        nonsquare: root.nonsquare;
+                        cap: root.cap;
+                        letter-look: root.letter-look;
+                        on-accent: row.focused-sel;
+                        on-selection: r.selected && !root.has-focus;
+                    }
+                }
+
+                Text {
+                    text: r.title;
+                    font-size: r.kind == Kind.source ? 14px : 13px;
+                    font-weight: r.kind == Kind.source ? 800 : 400;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    color: row.title-color;
+                    accessible-role: none;
+                }
+
+                // The count keeps its width, and only the title is cut.
+                Rectangle {
+                    width: r.unread > 0 ? count.preferred-width + 8px : 0px;
+                    count := Text {
+                        x: 8px;
+                        visible: r.unread > 0;
+                        text: "\{r.unread}";
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        color: row.quiet-color;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ArtRows inherits Rectangle {
+    in property <[ArtRow]> rows;
+    in property <bool> has-focus: false;
+    // True while a folder, "Unfiled" or a source is selected.
+    in property <bool> show-icons: true;
+    in property <length> row-h: 90px;
+    in property <length> icon-size: 44px;
+    in property <length> icon-radius: 8px;
+    in property <length> gutter: 20px;
+    in property <length> dot-size: 8px;
+    in property <bool> backed: false;
+    in property <bool> letter-look: false;
+    in property <bool> ring: false;
+    in property <int> nonsquare: 0;
+    in property <bool> cap: false;
+    // A read title in the text color, regular, so that the summary differs from it.
+    in property <bool> read-title-full: false;
+    background: Palette.background;
+    clip: true;
+
+    VerticalLayout {
+        alignment: start;
+        for r in root.rows : row := Rectangle {
+            property <bool> focused-sel: r.selected && root.has-focus;
+            property <color> title-color: row.focused-sel ? Sel.text : r.read && !root.read-title-full ? Sel.secondary : Palette.foreground;
+            property <color> quiet-color: row.focused-sel ? Sel.text : Sel.secondary;
+            height: root.row-h;
+            background: !r.selected ? transparent : root.has-focus ? Palette.accent-background : Sel.unfocused;
+
+            HorizontalLayout {
+                padding-top: 10px;
+                padding-bottom: 10px;
+                padding-right: 12px;
+
+                // The dot space stays on a read row, so the rows line up.
+                Rectangle {
+                    width: root.gutter;
+                    if !r.read : Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: (top-line.height - self.height) / 2;
+                        width: root.dot-size;
+                        height: root.dot-size;
+                        border-radius: root.dot-size / 2;
+                        background: row.focused-sel ? Sel.text : Palette.accent-background;
+                    }
+                }
+
+                if root.show-icons : VerticalLayout {
+                    alignment: start;
+                    padding-right: 10px;
+                    SiteIcon {
+                        width: root.icon-size;
+                        height: root.icon-size;
+                        radius: root.icon-radius;
+                        has-icon: r.has-icon;
+                        source: r.icon;
+                        letter: r.letter;
+                        backed: root.backed;
+                        ring: root.ring;
+                        nonsquare: root.nonsquare;
+                        cap: root.cap;
+                        letter-look: root.letter-look;
+                        on-accent: row.focused-sel;
+                        on-selection: r.selected && !root.has-focus;
+                    }
+                }
+
+                col := Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    // One line of 13 pixel text.
+                    property <length> lh: probe.preferred-height;
+                    probe := Text {
+                        visible: false;
+                        text: "Ag";
+                        font-size: 13px;
+                    }
+
+                    // Only the feed name is cut, so the time stays whole.
+                    top-line := HorizontalLayout {
+                        y: 0px;
+                        height: 16px;
+                        spacing: 0px;
+                        // The name gets what is left after the time and an 8 pixel gap.
+                        // With no room it has no width, and the time keeps its whole text.
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            clip: true;
+                            Text {
+                                width: max(0px, parent.width - 8px);
+                                // Under 14 pixels not even an ellipsis fits.
+                                visible: parent.width >= 22px;
+                                text: r.feed;
+                                font-size: 12px;
+                                font-weight: 600;
+                                overflow: elide;
+                                color: row.quiet-color;
+                                accessible-role: none;
+                            }
+                        }
+
+                        Text {
+                            text: r.time;
+                            font-size: 12px;
+                            horizontal-stretch: 0;
+                            min-width: self.preferred-width;
+                            horizontal-alignment: right;
+                            color: row.quiet-color;
+                            accessible-role: none;
+                        }
+                    }
+
+                    // The title takes up to 3 lines, and the summary takes what is left.
+                    title-box := Rectangle {
+                        y: top-line.height + 2px;
+                        width: parent.width;
+                        height: min(title.preferred-height, 3 * col.lh);
+                        clip: true;
+                        title := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: r.title;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            font-size: 13px;
+                            font-weight: r.read ? 400 : 700;
+                            color: row.title-color;
+                            accessible-role: none;
+                        }
+                    }
+
+                    summary-box := Rectangle {
+                        y: title-box.y + title-box.height;
+                        width: parent.width;
+                        height: 3 * col.lh - title-box.height;
+                        clip: true;
+                        visible: r.summary != "" && self.height >= col.lh * 0.9;
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: r.summary;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            font-size: 13px;
+                            color: row.quiet-color;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Palette.border;
+            }
+        }
+    }
+}
+
+// One window for each state.
+// Each design sets the sizes and the looks, and each state sets `state`.
+// 0 main, 1 single feed, 2 one source, 3 narrow, 4 sidebar focus on a feed, 5 sidebar focus on a folder, 6 edge cases, 7 narrow with a sidebar of 180, 8 sidebar focus on a source header, 9 a folder that holds one feed.
+export component Screen inherits Window {
+    in property <int> state: 0;
+    in property <length> source-h: 32px;
+    in property <length> side-row-h: 32px;
+    in property <length> side-icon: 20px;
+    in property <length> side-icon-radius: 5px;
+    in property <length> row-h: 90px;
+    in property <length> icon-size: 44px;
+    in property <length> icon-radius: 8px;
+    in property <length> gutter: 20px;
+    in property <length> dot-size: 8px;
+    in property <bool> backed: false;
+    in property <bool> letter-look: false;
+    in property <bool> ring: false;
+    in property <int> nonsquare: 0;
+    in property <bool> cap: false;
+    in property <bool> read-title-full: false;
+    property <bool> side-focus: root.state == 4 || root.state == 5 || root.state == 8;
+    property <length> side-w: root.state == 3 ? 140px : root.state == 7 ? 180px : 220px;
+    property <length> list-w: root.state == 3 || root.state == 7 ? 160px : 320px;
+    preferred-width: root.side-w + root.list-w + 1px;
+    preferred-height: 920px;
+    background: Palette.background;
+
+    HorizontalLayout {
+        SideRows {
+            width: root.side-w;
+            rows: root.state == 9 ? Sample.side-onefeed : root.state == 8 ? Sample.side-source : root.state == 6 ? Sample.side-edge : root.state == 2 ? Sample.side-one : (root.state == 1 || root.state == 4) ? Sample.side-feed : Sample.side;
+            has-focus: root.side-focus;
+            source-h: root.source-h;
+            row-h: root.side-row-h;
+            icon-size: root.side-icon;
+            icon-radius: root.side-icon-radius;
+            backed: root.backed;
+            ring: root.ring;
+            nonsquare: root.nonsquare;
+            cap: root.cap;
+            letter-look: root.letter-look;
+        }
+
+        Rectangle {
+            width: 1px;
+            background: Palette.foreground.with-alpha(50%);
+        }
+
+        ArtRows {
+            width: root.list-w;
+            rows: (root.state == 1 || root.state == 4) ? Sample.feed-articles : root.state == 9 ? Sample.onefeed-articles : root.state == 6 ? Sample.edge-articles : Sample.folder-articles;
+            show-icons: !(root.state == 1 || root.state == 4);
+            has-focus: !root.side-focus;
+            row-h: root.row-h;
+            icon-size: root.icon-size;
+            icon-radius: root.icon-radius;
+            gutter: root.gutter;
+            dot-size: root.dot-size;
+            backed: root.backed;
+            ring: root.ring;
+            nonsquare: root.nonsquare;
+            cap: root.cap;
+            letter-look: root.letter-look;
+            read-title-full: root.read-title-full;
+        }
+    }
+}
