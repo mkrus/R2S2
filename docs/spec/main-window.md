@@ -442,6 +442,21 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   - "At the minimum window width, the sidebar is 140 pixels and the list is 160."
   - "The app saves the pane widths, whether the sidebar shows, and the window size, and restores them at the next start."
 
+### Saving a fetch
+
+- **Not built**: The sync saves the articles of a 200 and the values of the feed from it in one transaction.
+  The values are the title, `site_url`, `ETag`, `Last-Modified` and the time of the last fetch (`last_fetched_at`).
+  Either all of them are stored, or none.
+  A 200 with no articles stores the new values.
+  A failed save is any error in the transaction, its commit included.
+  This holds for a 200 with articles and for a 200 with none.
+  After a save succeeds, the core sends `FeedMetaUpdated`, `ArticlesAdded` and `UnreadCountChanged` for that feed, after the commit.
+- **Not built**: When the save fails, nothing from that answer is stored.
+  The next fetch sends the old validators, so it gets the full feed again, and stores the values of that later answer when its save succeeds.
+  The core sends `UiUpdate::SyncError` for that feed, and no other update about that feed from that answer.
+  It sends no `FeedMetaUpdated`, no `ArticlesAdded` and no `UnreadCountChanged`.
+  `SyncDone` and the log follow the Sync status section.
+
 ### Feed icons
 
 - **Not built**: Each feed has one icon, stored in the database with the feed.
@@ -512,7 +527,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   After "not modified" (304), it uses the stored site link, or the origin of the feed URL when there is none.
   It has no feed image candidate then.
   After a failed article fetch, there is no icon attempt and no attempt time is recorded.
-  That holds for Refresh Feed too, so the next sync tries again.
+  A failed save, as the Saving a fetch section says, counts as a failed article fetch.
+  Both hold for Refresh Feed too, so the next sync tries again.
 - **Not built**: At most one icon fetch runs for a feed at a time.
   A new attempt for a feed whose fetch is still running is dropped.
   The running attempt stands for the dropped one.
