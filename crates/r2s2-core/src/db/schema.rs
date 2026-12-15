@@ -18,6 +18,9 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
     if version < 3 {
         migrate_v3(conn)?;
     }
+    if version < 4 {
+        migrate_v4(conn)?;
+    }
 
     Ok(())
 }
@@ -170,6 +173,22 @@ fn migrate_v3(conn: &Connection) -> anyhow::Result<()> {
     tx.commit().context("commit v3")
 }
 
+/// Add the feed icon and the time of its last attempt.
+/// Both columns are `NULL` on an existing feed, and no other value changes.
+fn migrate_v4(conn: &Connection) -> anyhow::Result<()> {
+    let tx = conn.unchecked_transaction().context("begin v4")?;
+    tx.execute_batch(
+        "
+        ALTER TABLE feeds ADD COLUMN icon BLOB;
+        ALTER TABLE feeds ADD COLUMN icon_attempted_at TEXT;
+
+        PRAGMA user_version = 4;
+        ",
+    )
+    .context("migrate to v4: add the feed icon columns")?;
+    tx.commit().context("commit v4")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,6 +314,8 @@ mod tests {
         assert_eq!(version(&db), 2);
         migrate_v3(&db).unwrap();
         assert_eq!(version(&db), 3);
+        migrate_v4(&db).unwrap();
+        assert_eq!(version(&db), 4);
     }
 
     #[test]
@@ -330,7 +351,7 @@ mod tests {
             Connection::open_in_memory().unwrap(),
         ] {
             run_migrations(&db).unwrap();
-            assert_eq!(version(&db), 3);
+            assert_eq!(version(&db), 4);
             assert_eq!(columns(&db, "sources"), ["id", "kind", "name", "expanded"]);
             assert!(!columns(&db, "feeds").iter().any(|c| c == "feedly_id"));
             assert!(
@@ -354,5 +375,91 @@ mod tests {
         assert_eq!(ids(&db, "SELECT id FROM sources ORDER BY id"), [1, 2]);
         assert_eq!(ids(&db, "SELECT id FROM feeds ORDER BY id"), [100, 200]);
         assert!(columns(&db, "sources").iter().any(|c| c == "access_token"));
+    }
+
+    /// A version 3 database with two feeds that hold every kind of value.
+    fn v3_with_feeds() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        migrate_v1(&db).unwrap();
+        migrate_v2(&db).unwrap();
+        migrate_v3(&db).unwrap();
+        db.execute_batch(
+            "
+            INSERT INTO folders (id, name, source_id) VALUES (10, 'Tech', 1);
+            INSERT INTO feeds (id, folder_id, url, title, site_url, etag, last_modified, last_fetched_at, position)
+                VALUES (100, 10, 'https://a.example/feed', 'A', 'https://a.example/', 'e1', 'lm1', '2026-12-01T00:00:00+00:00', 3),
+                       (200, NULL, 'https://b.example/feed', NULL, NULL, NULL, NULL, NULL, 0);
+            INSERT INTO articles (feed_id, guid, title) VALUES (100, 'a1', 'T');
+            ",
+        )
+        .unwrap();
+        db
+    }
+
+    type FeedValues = (i64, Option<i64>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, i64);
+
+    fn feed_values(db: &Connection) -> Vec<FeedValues> {
+        let mut stmt = db
+            .prepare(
+                "SELECT id, folder_id, url, title, site_url, etag, last_modified, last_fetched_at, position
+                 FROM feeds ORDER BY id",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
+                r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
+            ))
+        })
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+    }
+
+    #[test]
+    fn v4_adds_the_icon_columns_and_keeps_every_value() {
+        let db = v3_with_feeds();
+        let before = feed_values(&db);
+        run_migrations(&db).unwrap();
+        assert_eq!(version(&db), 4);
+        let cols = columns(&db, "feeds");
+        assert!(cols.iter().any(|c| c == "icon"));
+        assert!(cols.iter().any(|c| c == "icon_attempted_at"));
+        assert_eq!(feed_values(&db), before);
+        let nulls: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM feeds WHERE icon IS NULL AND icon_attempted_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(nulls, 2);
+        assert_eq!(ids(&db, "SELECT feed_id FROM articles"), [100]);
+    }
+
+    #[test]
+    fn a_failed_v4_leaves_version_3_and_no_icon_column() {
+        let db = v3_with_feeds();
+        // The second column exists, so the first ALTER passes and the second fails.
+        db.execute_batch("ALTER TABLE feeds ADD COLUMN icon_attempted_at TEXT;")
+            .unwrap();
+        assert!(run_migrations(&db).is_err());
+        assert_eq!(version(&db), 3);
+        assert!(!columns(&db, "feeds").iter().any(|c| c == "icon"));
+    }
+
+    #[test]
+    fn a_second_run_changes_nothing_and_a_new_database_reaches_version_4() {
+        let db = v3_with_feeds();
+        run_migrations(&db).unwrap();
+        let before = feed_values(&db);
+        run_migrations(&db).unwrap();
+        assert_eq!(version(&db), 4);
+        assert_eq!(feed_values(&db), before);
+        assert_eq!(columns(&db, "feeds").iter().filter(|c| *c == "icon").count(), 1);
+
+        let fresh = open();
+        assert_eq!(version(&fresh), 4);
     }
 }

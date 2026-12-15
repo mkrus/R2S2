@@ -1,0 +1,50 @@
+import { Palette } from "std-widgets.slint";
+import { Sel } from "common.slint";
+
+// The icon of a feed, or the feed glyph while the feed has none.
+// A site icon is drawn as the site gives it, with no tile and no ring.
+export component SiteIcon inherits Rectangle {
+    in property <bool> has-icon: false;
+    in property <image> source;
+    in property <length> radius: 5px;
+    // The row is selected and its pane has focus.
+    in property <bool> on-accent: false;
+    // The row is selected and its pane has no focus.
+    in property <bool> on-selection: false;
+
+    // An icon that is not square sits whole on a field in the text color at 12%.
+    property <bool> is-square: root.source.width == root.source.height;
+
+    @testable out property <color> tile-color: !root.has-icon
+        ? (root.on-accent ? Sel.text.with-alpha(6%) : Palette.foreground.with-alpha(root.on-selection ? 8% : 12%))
+        : root.is-square ? transparent : Palette.foreground.with-alpha(12%);
+    @testable out property <color> glyph-color: root.on-accent ? Sel.text : Sel.secondary;
+    @testable out property <length> corner: root.border-radius;
+    @testable out property <length> edge: root.border-width;
+    // The whole image sits inside the square, with its aspect kept.
+    @testable out property <ImageFit> fit: ImageFit.contain;
+
+    clip: true;
+    accessible-role: none;
+    border-radius: root.radius;
+    background: root.tile-color;
+
+    if root.has-icon : art := Image {
+        width: root.width;
+        height: root.height;
+        source: root.source;
+        image-fit: root.fit;
+        accessible-role: none;
+    }
+
+    if !root.has-icon : glyph := Image {
+        width: root.width * 0.56;
+        height: root.height * 0.56;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        source: @image-url("icons/lucide/rss.svg");
+        colorize: root.glyph-color;
+        image-fit: contain;
+        accessible-role: none;
+    }
+}

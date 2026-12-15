@@ -13,6 +13,9 @@ export struct FeedListItem {
     unread-count: int,
     is-expanded: bool,
     indent: int,
+    // The stored icon of a feed row, when `has-icon` is true.
+    icon: image,
+    has-icon: bool,
 }
 
 // Article row in the article list.

@@ -410,8 +410,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Database
 
-- The database has schema version 3.
-  When the app opens a database with an older version, it updates the database step by step to version 3.
+- The database has schema version 4.
+  When the app opens a database with an older version, it updates the database step by step to version 4.
   Each step sets its own version number.
   The step to version 3 is one transaction, with its version number.
   That step deletes each Feedly source, with its folders, feeds, articles and tokens.
@@ -419,6 +419,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   `feeds` loses the column `feedly_id`.
   The local source and its folders, feeds and articles do not change.
   If the step to version 3 fails, the database stays at version 2, and the app stops with the error.
+- The step to version 4 is one transaction, with its version number.
+  It adds the stored icon and the time of the last icon attempt to `feeds`.
+  Existing feeds get no icon and no attempt time, and keep all other values.
+  If the step to version 4 fails, the database stays at version 3, and the app stops with the error.
+- At start, the app reads the stored icon of each feed that has one.
+  A stored icon that does not load as an image is logged and left out.
 
 ### Appearance
 
@@ -541,13 +547,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   So they show no busy indicator, and Refresh All and Refresh Feed stay enabled.
   The Behavior > Toolbar and Actions lines that disable them while the sync state is running stay true.
   They are "Refresh All and Refresh Feed, while a sync runs" and "Refresh All and Refresh Feed are disabled while the sync state is running."
-- **Not built**: The database moves to schema version 4.
-  The step adds the stored icon and the time of the last icon attempt to `feeds`.
-  Existing feeds get no icon and no attempt time, and keep all other values.
-  The step to version 4 is one transaction, with its version number.
-  If it fails, the database stays at version 3, and the app stops with the error.
-  This changes two Behavior > Database lines.
-  They are "The database has schema version 3." and "it updates the database step by step to version 3."
 - **Not built**: A feed with no stored icon shows a generic feed glyph on a square tile.
   The same look applies in the sidebar and the article list, in the light theme and in the dark theme.
   The tile is the selected-row text color at 6% on a selected row in the focused pane.

@@ -69,4 +69,4 @@ They reach no real host, and they need no display.
 ## License
 
 R2S2 is under the MIT license, in `LICENSE`.
-The toolbar icons come from [Lucide](https://lucide.dev), under the ISC license in `crates/r2s2-slint/ui/icons/lucide/LICENSE`.
+The app icons come from [Lucide](https://lucide.dev), under the ISC license in `crates/r2s2-slint/ui/icons/lucide/LICENSE`.

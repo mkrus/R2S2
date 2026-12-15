@@ -165,6 +165,20 @@ pub fn insert_feed(
     insert_feed_in_source(conn, url, folder_id, 1)
 }
 
+/// The stored icon of each feed that has one.
+/// A row whose icon cannot be read as bytes is logged and skipped.
+pub fn get_feed_icons(conn: &Connection) -> anyhow::Result<Vec<(i64, Vec<u8>)>> {
+    let mut stmt = conn
+        .prepare("SELECT id, icon FROM feeds WHERE icon IS NOT NULL ORDER BY id")
+        .context("prepare get_feed_icons")?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .context("query get_feed_icons")?;
+    Ok(rows
+        .filter_map(|row| row.inspect_err(|e| log::warn!("get_feed_icons: skip a row: {e}")).ok())
+        .collect())
+}
+
 pub fn delete_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<()> {
     conn.execute("DELETE FROM feeds WHERE id = ?1", params![feed_id])
         .context("delete_feed")?;
@@ -464,6 +478,39 @@ mod tests {
         assert_eq!(feeds[0].url, "https://example.com/rss");
         assert_eq!(feeds[0].folder_id, Some(folder_id));
         assert_eq!(feeds[0].source_id, 1);
+    }
+
+    #[test]
+    fn get_feed_icons_lists_only_feeds_with_an_icon() {
+        let db = test_db();
+        let with = insert_feed(&db, "https://a.example/rss", None).unwrap();
+        let _without = insert_feed(&db, "https://b.example/rss", None).unwrap();
+        let other = insert_feed(&db, "https://c.example/rss", None).unwrap();
+        db.execute("UPDATE feeds SET icon = ?1 WHERE id = ?2", params![vec![1u8, 2, 3], with]).unwrap();
+        db.execute("UPDATE feeds SET icon = ?1 WHERE id = ?2", params![vec![9u8], other]).unwrap();
+        assert_eq!(
+            get_feed_icons(&db).unwrap(),
+            vec![(with, vec![1u8, 2, 3]), (other, vec![9u8])]
+        );
+    }
+
+    #[test]
+    fn get_feed_icons_skips_a_value_that_is_not_bytes() {
+        let db = test_db();
+        let bad = insert_feed(&db, "https://a.example/rss", None).unwrap();
+        let good = insert_feed(&db, "https://b.example/rss", None).unwrap();
+        db.execute("UPDATE feeds SET icon = 'text' WHERE id = ?1", params![bad]).unwrap();
+        db.execute("UPDATE feeds SET icon = ?1 WHERE id = ?2", params![vec![7u8], good]).unwrap();
+        assert_eq!(get_feed_icons(&db).unwrap(), vec![(good, vec![7u8])]);
+    }
+
+    #[test]
+    fn deleting_a_feed_removes_its_icon() {
+        let db = test_db();
+        let id = insert_feed(&db, "https://a.example/rss", None).unwrap();
+        db.execute("UPDATE feeds SET icon = ?1 WHERE id = ?2", params![vec![1u8], id]).unwrap();
+        delete_feed(&db, id).unwrap();
+        assert!(get_feed_icons(&db).unwrap().is_empty());
     }
 
     #[test]

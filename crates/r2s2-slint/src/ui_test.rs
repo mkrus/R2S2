@@ -136,6 +136,7 @@ mod tests {
             unread_count: 0,
             is_expanded: false,
             indent: 0,
+            ..Default::default()
         }])));
         let selected = Rc::new(Cell::new(-1));
         window.on_feed_selected({
@@ -161,6 +162,7 @@ mod tests {
             unread_count: 0,
             is_expanded: true,
             indent: 1,
+            ..Default::default()
         };
         window.set_feed_items(ModelRc::new(VecModel::from(vec![unfiled(1), unfiled(2)])));
         window.set_selected_folder_id(-1);
@@ -186,6 +188,7 @@ mod tests {
             unread_count: 0,
             is_expanded: true,
             indent: 0,
+            ..Default::default()
         }
     }
 
@@ -256,6 +259,7 @@ mod tests {
             unread_count: 0,
             is_expanded: true,
             indent: 0,
+            ..Default::default()
         }])));
         let asked = Rc::new(RefCell::new(Vec::new()));
         window.on_rename_folder({
@@ -1920,6 +1924,7 @@ mod tests {
             unread_count: unread,
             is_expanded: true,
             indent: 0,
+            ..Default::default()
         }
     }
 
@@ -2849,5 +2854,171 @@ mod tests {
 
         press_key(&window, Key::LeftArrow);
         assert_eq!(selected_fills(&window), (gray, accent));
+    }
+
+    // ── Feed icons in the sidebar ───────────────────────────────────────────────
+
+    fn sample_icon(width: u32, height: u32) -> slint::Image {
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height))
+    }
+
+    fn feed_row_with(id: i32, indent: i32, icon: Option<slint::Image>) -> FeedListItem {
+        FeedListItem {
+            indent,
+            has_icon: icon.is_some(),
+            icon: icon.unwrap_or_default(),
+            ..row_of(SidebarKind::Feed, id, "Feed", 0)
+        }
+    }
+
+    fn size_of(element: &ElementHandle) -> (f32, f32) {
+        (element.size().width, element.size().height)
+    }
+
+    /// The alpha as a whole percent of 255.
+    fn percent(color: slint::Color) -> u32 {
+        (color.alpha() as f32 / 255.0 * 100.0).round() as u32
+    }
+
+    fn rgb(color: slint::Color) -> (u8, u8, u8) {
+        (color.red(), color.green(), color.blue())
+    }
+
+    #[test]
+    fn a_feed_icon_is_a_rounded_20_pixel_square_with_no_tile_and_no_ring() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![feed_row_with(3, 1, Some(sample_icon(8, 8)))])));
+        show(&window);
+
+        let icon = find_by_id(&window, "FeedList::feed-icon");
+        assert_eq!(size_of(&icon), (20.0, 20.0));
+        assert_eq!(property(&icon, "corner"), "5");
+        assert_eq!(property(&icon, "edge"), "0");
+        assert_eq!(color_of(&icon, "tile-color").alpha(), 0, "no backing tile");
+        assert_eq!(size_of(&find_by_id(&window, "SiteIcon::art")), (20.0, 20.0));
+        assert_eq!(by_id(&window, "SiteIcon::glyph").len(), 0);
+    }
+
+    #[test]
+    fn a_feed_icon_and_its_image_have_no_accessible_role_and_the_row_keeps_its_title() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            feed_row_with(3, 1, Some(sample_icon(8, 8))),
+            feed_row_with(4, 1, None),
+        ])));
+        show(&window);
+
+        let none = Some(i_slint_backend_testing::AccessibleRole::None);
+        assert_eq!(find_by_id(&window, "SiteIcon::art").accessible_role(), none);
+        assert_eq!(find_by_id(&window, "SiteIcon::glyph").accessible_role(), none);
+        for icon in by_id(&window, "FeedList::feed-icon") {
+            assert_eq!(icon.accessible_role(), none);
+        }
+        let labels: Vec<_> = list_items(&window).iter().map(|row| row.accessible_label().unwrap().to_string()).collect();
+        assert_eq!(labels, ["Feed", "Feed"]);
+    }
+
+    #[test]
+    fn a_feed_with_no_icon_shows_the_glyph_at_56_percent_of_the_square() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![feed_row_with(3, 1, None)])));
+        show(&window);
+
+        assert_eq!(by_id(&window, "SiteIcon::art").len(), 0);
+        let glyph = find_by_id(&window, "SiteIcon::glyph");
+        let (width, height) = size_of(&glyph);
+        assert!((width - 11.2).abs() < 0.01 && (height - 11.2).abs() < 0.01, "{width} by {height}");
+        let (icon, glyph) = (find_by_id(&window, "FeedList::feed-icon"), glyph.absolute_position());
+        let origin = icon.absolute_position();
+        assert!((glyph.x - origin.x - 4.4).abs() < 0.01 && (glyph.y - origin.y - 4.4).abs() < 0.01, "centered");
+    }
+
+    #[test]
+    fn the_glyph_tile_is_6_8_or_12_percent_by_row_state_and_the_glyph_color_follows() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![feed_row_with(3, 1, None), feed_row_with(4, 1, None)])));
+        window.set_selected_feed_id(3);
+        show(&window);
+        let icons = by_id(&window, "FeedList::feed-icon");
+        let tile = |i: usize| color_of(&icons[i], "tile-color");
+        let glyph = |i: usize| color_of(&icons[i], "glyph-color");
+
+        window.set_focused_panel(0);
+        assert_eq!((percent(tile(0)), rgb(tile(0))), (6, rgb(sel_text(&window))), "selected, focused");
+        assert_eq!(hex(glyph(0)), hex(sel_text(&window)));
+        assert_eq!(percent(tile(1)), 12, "not selected");
+        assert_eq!(hex(glyph(1)), hex(secondary(&window)));
+
+        window.set_focused_panel(1);
+        assert_eq!(percent(tile(0)), 8, "selected, pane without focus");
+        assert_eq!(percent(tile(1)), 12);
+        assert_eq!(hex(glyph(0)), hex(secondary(&window)));
+        assert_eq!(rgb(tile(0)), rgb(secondary(&window)), "the tile is the text color");
+    }
+
+    #[test]
+    fn a_non_square_icon_sits_whole_on_a_12_percent_field_on_every_row() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            feed_row_with(3, 1, Some(sample_icon(128, 48))),
+            feed_row_with(4, 1, Some(sample_icon(128, 48))),
+            feed_row_with(5, 1, Some(sample_icon(32, 32))),
+        ])));
+        window.set_selected_feed_id(3);
+        show(&window);
+        let icons = by_id(&window, "FeedList::feed-icon");
+
+        for focus in [0, 1] {
+            window.set_focused_panel(focus);
+            assert_eq!(percent(color_of(&icons[0], "tile-color")), 12, "selected, focus {focus}");
+            assert_eq!(percent(color_of(&icons[1], "tile-color")), 12, "not selected");
+            assert_eq!(color_of(&icons[2], "tile-color").alpha(), 0, "a square icon has no field");
+        }
+        // `fit` guards the property only; the pixel look is an owner check.
+        assert_eq!(property(&icons[0], "fit"), "contain");
+    }
+
+    #[test]
+    fn a_16_pixel_icon_is_drawn_at_the_icon_size_with_no_cap() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![feed_row_with(3, 1, Some(sample_icon(16, 16)))])));
+        show(&window);
+
+        assert_eq!(size_of(&find_by_id(&window, "SiteIcon::art")), (20.0, 20.0));
+        assert_eq!(property(&find_by_id(&window, "FeedList::feed-icon"), "fit"), "contain");
+        assert_eq!(color_of(&find_by_id(&window, "FeedList::feed-icon"), "tile-color").alpha(), 0);
+    }
+
+    /// The x of the feed icon from the pane edge, for a feed row at this level.
+    fn feed_icon_x(window: &AppWindow) -> f32 {
+        let row = list_items(window).remove(0);
+        find_by_id(window, "FeedList::feed-icon").absolute_position().x - row.absolute_position().x
+    }
+
+    #[test]
+    fn a_feed_icon_is_at_8_plus_12_a_level_plus_38_pixels_for_one_source_and_for_several() {
+        for (level, x) in [(1, 46.0), (2, 58.0)] {
+            let window = new_window();
+            window.set_feed_items(ModelRc::new(VecModel::from(vec![feed_row_with(3, level, None)])));
+            show(&window);
+
+            assert_eq!(feed_icon_x(&window), x, "level {level}");
+            assert_eq!(by_id(&window, "FeedList::chevron").len(), 0, "no chevron slot");
+            let title = find_by_id(&window, "FeedList::title");
+            let icon = find_by_id(&window, "FeedList::feed-icon");
+            assert_eq!(title.absolute_position().x, icon.absolute_position().x + 24.0, "4 pixels after the icon");
+        }
+    }
+
+    #[test]
+    fn a_folder_and_a_source_row_have_no_feed_icon() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            row_of(SidebarKind::Source, 1, "Source", 0),
+            row_of(SidebarKind::Folder, 2, "Folder", 0),
+        ])));
+        show(&window);
+
+        assert_eq!(by_id(&window, "FeedList::feed-icon").len(), 0);
     }
 }

@@ -2,6 +2,7 @@ import { FeedListItem, SidebarKind } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { Sel, Placeholder } from "common.slint";
 import { PaneHeader } from "pane_header.slint";
+import { SiteIcon } from "site_icon.slint";
 
 export component FeedList {
     in property <[FeedListItem]> items;
@@ -137,8 +138,24 @@ export component FeedList {
                                     else { root.feed-selected(item.id); }
                                 }
                                 HorizontalLayout {
-                                    padding-left: item.kind == SidebarKind.feed ? item.indent * 16px + 4px : item.kind == SidebarKind.folder ? item.indent * 16px + 2px : 2px;
+                                    // The feed icon is at 8 + (level - 1) × 12 + 38.
+                                    padding-left: item.kind == SidebarKind.feed ? 8px + (item.indent - 1) * 12px + 38px : item.kind == SidebarKind.folder ? item.indent * 16px + 2px : 2px;
                                     padding-right: 8px;
+                                    // The icon and its 4 pixel gap to the title.
+                                    if item.kind == SidebarKind.feed : Rectangle {
+                                        width: 24px;
+                                        feed-icon := SiteIcon {
+                                            x: 0px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 20px;
+                                            height: 20px;
+                                            radius: 5px;
+                                            has-icon: item.has-icon;
+                                            source: item.icon;
+                                            on-accent: row.is-selected && root.has-focus;
+                                            on-selection: row.is-selected && !root.has-focus;
+                                        }
+                                    }
                                     title := Text {
                                         accessible-role: none;
                                         text: item.title;

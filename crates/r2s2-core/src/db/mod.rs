@@ -74,6 +74,10 @@ impl SqliteStore {
         queries::get_feeds(&self.conn)
     }
 
+    pub fn get_feed_icons(&self) -> anyhow::Result<Vec<(i64, Vec<u8>)>> {
+        queries::get_feed_icons(&self.conn)
+    }
+
     pub fn insert_feed(&self, url: &str, folder_id: Option<i64>) -> anyhow::Result<i64> {
         queries::insert_feed(&self.conn, url, folder_id)
     }

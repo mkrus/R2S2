@@ -22,3 +22,4 @@ slint-build = "1.19"
 
 [dev-dependencies]
 i-slint-backend-testing = "1.19"
+rusqlite = "0.44"

@@ -38,6 +38,8 @@ pub(crate) struct AppState {
     source_states: Vec<SourceState>,
     /// The unread count of each feed, by feed id.
     feed_unread: HashMap<i64, i32>,
+    /// The decoded icon of each feed that has one, by feed id.
+    icons: HashMap<i64, slint::Image>,
     current_articles: Vec<Article>,
     /// The article that the window shows, if any.
     selected_article: Option<i64>,
@@ -78,16 +80,29 @@ impl AppState {
         };
         self.source_states = source_states;
         self.feed_unread = feed_unread;
+        let listed = listed_feed_ids(&self.source_states);
+        self.icons.retain(|id, _| listed.contains(id));
 
-        let items = build_feed_items(&self.source_states, &self.feed_unread);
+        let items = build_feed_items(&self.source_states, &self.feed_unread, &self.icons);
         self.feed_model.set_vec(items);
+    }
+
+    /// Load the stored icon of each feed.
+    /// An icon that does not decode is logged and left out, so its row shows the glyph.
+    fn load_icons(&mut self) {
+        let Ok(stored) = self.store.get_feed_icons()
+            .inspect_err(|e| log::error!("load_icons: get_feed_icons: {e}"))
+        else {
+            return;
+        };
+        self.icons = decode_icons(stored);
     }
 
     /// Set the unread count of a feed, and update the counts in the sidebar.
     /// This also updates the folder and source of a feed that the sidebar doesn't show.
     fn set_feed_unread(&mut self, feed_id: i64, unread: i32) {
         self.feed_unread.insert(feed_id, unread);
-        let items = build_feed_items(&self.source_states, &self.feed_unread);
+        let items = build_feed_items(&self.source_states, &self.feed_unread, &self.icons);
         // Copy only the counts: a row can have a newer title, and set_vec resets the list.
         for (row, item) in items.into_iter().enumerate() {
             if let Some(mut shown) = self.feed_model.row_data(row)
@@ -1232,6 +1247,7 @@ fn step(current: Option<usize>, delta: i32, len: usize) -> usize {
 fn build_feed_items(
     source_states: &[SourceState],
     unread: &HashMap<i64, i32>,
+    icons: &HashMap<i64, slint::Image>,
 ) -> Vec<FeedListItem> {
     let multi_source = source_states.len() > 1;
     let folder_indent: i32 = if multi_source { 1 } else { 0 };
@@ -1254,6 +1270,8 @@ fn build_feed_items(
                     .sum(),
                 is_expanded: ss.source.expanded,
                 indent: 0,
+                icon: slint::Image::default(),
+                has_icon: false,
             });
         }
 
@@ -1267,6 +1285,8 @@ fn build_feed_items(
                     unread_count: state.feeds.iter().map(feed_unread).sum(),
                     is_expanded: state.expanded,
                     indent: folder_indent,
+                    icon: slint::Image::default(),
+                    has_icon: false,
                 });
                 if state.expanded {
                     items.extend(state.feeds.iter().map(|feed| FeedListItem {
@@ -1277,6 +1297,8 @@ fn build_feed_items(
                         unread_count: feed_unread(feed),
                         is_expanded: false,
                         indent: feed_indent,
+                        icon: icons.get(&feed.id).cloned().unwrap_or_default(),
+                        has_icon: icons.contains_key(&feed.id),
                     }));
                 }
             }
@@ -1285,12 +1307,29 @@ fn build_feed_items(
     items
 }
 
+/// The ids of the feeds that a source lists.
+fn listed_feed_ids(source_states: &[SourceState]) -> std::collections::HashSet<i64> {
+    source_states.iter().flat_map(|ss| &ss.folder_states).flat_map(|fs| &fs.feeds).map(|f| f.id).collect()
+}
+
+/// Turn each stored PNG into an image.
+/// A PNG that does not load is logged and left out.
+fn decode_icons(stored: Vec<(i64, Vec<u8>)>) -> HashMap<i64, slint::Image> {
+    stored
+        .into_iter()
+        .filter_map(|(feed_id, png)| {
+            slint::Image::load_from_data(&png, Some("png"))
+                .inspect_err(|_| log::warn!("feed {feed_id}: the stored icon does not load"))
+                .ok()
+                .map(|image| (feed_id, image))
+        })
+        .collect()
+}
+
 /// The unread articles over all listed feeds, with each feed counted once.
 /// A count for a feed that no source lists is not counted.
 pub(crate) fn sidebar_total_unread(source_states: &[SourceState], feed_unread: &HashMap<i64, i32>) -> i32 {
-    let listed: std::collections::HashSet<i64> =
-        source_states.iter().flat_map(|ss| &ss.folder_states).flat_map(|fs| &fs.feeds).map(|f| f.id).collect();
-    listed.iter().filter_map(|id| feed_unread.get(id)).sum()
+    listed_feed_ids(source_states).iter().filter_map(|id| feed_unread.get(id)).sum()
 }
 
 /// The name of the list header, and its unread count.
@@ -1569,6 +1608,7 @@ pub fn run() -> anyhow::Result<()> {
         tx_cmd,
         source_states: Vec::new(),
         feed_unread: HashMap::new(),
+        icons: HashMap::new(),
         current_articles: Vec::new(),
         selected_article: None,
         current_article_link: None,
@@ -1576,6 +1616,7 @@ pub fn run() -> anyhow::Result<()> {
         sync_running: false,
     }));
 
+    state.borrow_mut().load_icons();
     state.borrow_mut().reload_sidebar();
 
     // ── Callbacks ─────────────────────────────────────────────────────────────
@@ -1774,12 +1815,14 @@ mod tests {
             tx_cmd,
             source_states: Vec::new(),
             feed_unread: HashMap::new(),
+            icons: HashMap::new(),
             current_articles: Vec::new(),
             selected_article: None,
             current_article_link: None,
             selected: Selection::None,
             sync_running: false,
         };
+        state.load_icons();
         state.reload_sidebar();
         state
     }
@@ -4926,5 +4969,120 @@ mod tests {
             assert_ne!(j.selected(), before);
             assert_eq!(j.f.window.get_focused_panel(), panel);
         }
+    }
+
+    /// A valid PNG, 3 pixels wide and 2 high.
+    const PNG_3X2: [u8; 74] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x9d, 0x74, 0x66,
+        0x1a, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+        0x1f, 0x86, 0x19, 0x90, 0x39, 0x00, 0x9b, 0x7e, 0x0b, 0xf5, 0x72, 0xb0, 0xb9, 0x3c, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    fn sidebar_feed_row(s: &AppState, feed_id: i64) -> FeedListItem {
+        s.feed_model
+            .iter()
+            .find(|item| item.kind == SidebarKind::Feed && item.id == feed_id as i32)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_stored_png_loads_with_its_size_and_other_bytes_do_not() {
+        let image = slint::Image::load_from_data(&PNG_3X2, Some("png")).unwrap();
+        assert_eq!((image.size().width, image.size().height), (3, 2));
+        assert!(slint::Image::load_from_data(b"not an image", Some("png")).is_err());
+    }
+
+    #[test]
+    fn a_feed_with_a_stored_icon_shows_it_and_one_without_shows_the_glyph() {
+        let mut s = test_state();
+        let with = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let without = s.store.insert_feed("https://b.example/feed", None).unwrap();
+        s.icons = decode_icons(vec![(with, PNG_3X2.to_vec())]);
+
+        s.reload_sidebar();
+
+        let shown = sidebar_feed_row(&s, with);
+        assert!(shown.has_icon);
+        assert_eq!((shown.icon.size().width, shown.icon.size().height), (3, 2));
+        assert!(!sidebar_feed_row(&s, without).has_icon);
+    }
+
+    #[test]
+    fn a_stored_icon_that_does_not_decode_shows_the_glyph_and_the_others_stay() {
+        let mut s = test_state();
+        let good = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let bad = s.store.insert_feed("https://b.example/feed", None).unwrap();
+        s.icons = decode_icons(vec![(good, PNG_3X2.to_vec()), (bad, b"broken".to_vec())]);
+
+        s.reload_sidebar();
+
+        assert!(sidebar_feed_row(&s, good).has_icon);
+        assert!(!sidebar_feed_row(&s, bad).has_icon);
+    }
+
+    #[test]
+    fn the_cache_drops_the_icon_of_a_removed_feed_on_reload() {
+        let mut s = test_state();
+        let kept = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let removed = s.store.insert_feed("https://b.example/feed", None).unwrap();
+        s.icons = decode_icons(vec![(kept, PNG_3X2.to_vec()), (removed, PNG_3X2.to_vec())]);
+        s.reload_sidebar();
+
+        s.store.delete_feed(removed).unwrap();
+        s.reload_sidebar();
+
+        assert_eq!(s.icons.keys().copied().collect::<Vec<_>>(), [kept]);
+    }
+
+    #[test]
+    fn a_new_unread_count_keeps_the_icon_of_the_row() {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.icons = decode_icons(vec![(feed, PNG_3X2.to_vec())]);
+        s.reload_sidebar();
+
+        s.set_feed_unread(feed, 4);
+
+        let shown = sidebar_feed_row(&s, feed);
+        assert_eq!(shown.unread_count, 4);
+        assert!(shown.has_icon);
+    }
+
+    struct TempDb(PathBuf);
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut name = self.0.clone().into_os_string();
+                name.push(suffix);
+                let _ = std::fs::remove_file(name);
+            }
+        }
+    }
+
+    #[test]
+    fn load_icons_reads_the_stored_icons_from_the_database() {
+        let db = TempDb(std::env::temp_dir().join(format!("r2s2-app-test-load-icons-{}.db", std::process::id())));
+        let store = SqliteStore::open(&db.0).unwrap();
+        let good = store.insert_feed("https://a.example/feed", None).unwrap();
+        let bad = store.insert_feed("https://b.example/feed", None).unwrap();
+        let plain = store.insert_feed("https://c.example/feed", None).unwrap();
+        let writer = rusqlite::Connection::open(&db.0).unwrap();
+        for (id, blob) in [(good, PNG_3X2.to_vec()), (bad, b"broken".to_vec())] {
+            writer.execute("UPDATE feeds SET icon = ?1 WHERE id = ?2", rusqlite::params![blob, id]).unwrap();
+        }
+        let mut s = test_state();
+        s.store = store;
+
+        s.load_icons();
+        s.reload_sidebar();
+
+        let shown = sidebar_feed_row(&s, good);
+        assert!(shown.has_icon);
+        assert_eq!((shown.icon.size().width, shown.icon.size().height), (3, 2));
+        assert!(!sidebar_feed_row(&s, bad).has_icon);
+        assert!(!sidebar_feed_row(&s, plain).has_icon);
     }
 }
