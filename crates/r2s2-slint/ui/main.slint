@@ -11,13 +11,17 @@ export { Sel } from "common.slint";
 
 export component AppWindow inherits Window {
     title: "R2S2";
-    min-width: 600px;
+    // Must match `layout::window_min_width()` and `PaneLayout::WINDOW_MIN_HEIGHT`; a window test checks it.
+    min-width: 640px;
     min-height: 400px;
     preferred-width: 1100px;
     preferred-height: 700px;
 
     in property <bool> sync-running: false;
     out property <length> minimum-window-width: root.min-width;
+    out property <length> minimum-window-height: root.min-height;
+    out property <length> preferred-window-width: root.preferred-width;
+    out property <length> preferred-window-height: root.preferred-height;
 
     // ── Pane widths ───────────────────────────────────────────────────────────
     // The wanted widths, saved in the session.

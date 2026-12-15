@@ -9,10 +9,21 @@ pub struct PaneLayout;
 impl PaneLayout {
     pub const VIEW_MIN: f32 = 290.0;
     pub const LIST_MIN: f32 = 160.0;
-    pub const SIDEBAR_MIN: f32 = 140.0;
+    pub const SIDEBAR_MIN: f32 = 180.0;
     pub const SPLITTER: f32 = 5.0;
     pub const DEFAULT_SIDEBAR: f32 = 220.0;
     pub const DEFAULT_LIST: f32 = 320.0;
+    pub const WINDOW_MIN_HEIGHT: f32 = 400.0;
+}
+
+/// The smallest window width: the three pane minimums and the two splitters.
+pub fn window_min_width() -> f32 {
+    PaneLayout::VIEW_MIN + PaneLayout::LIST_MIN + PaneLayout::SIDEBAR_MIN + 2.0 * PaneLayout::SPLITTER
+}
+
+/// The size raised to the window minimum, each side on its own.
+pub fn raise_to_minimum(width: f32, height: f32) -> (f32, f32) {
+    (width.max(window_min_width()), height.max(PaneLayout::WINDOW_MIN_HEIGHT))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,38 +117,39 @@ mod tests {
 
     #[test]
     fn the_minimum_window_shows_the_minimum_sidebar_and_list() {
-        assert_eq!(visible(220.0, 320.0, 600.0), (140.0, 160.0));
+        assert_eq!(visible(220.0, 320.0, 640.0), (180.0, 160.0));
     }
 
     #[test]
     fn the_list_shrinks_before_the_sidebar() {
         assert_eq!(visible(220.0, 320.0, 700.0), (220.0, 180.0));
         assert_eq!(visible(220.0, 320.0, 680.0), (220.0, 160.0));
+        assert_eq!(visible(220.0, 320.0, 690.0), (220.0, 170.0));
     }
 
     #[test]
     fn the_sidebar_shrinks_after_the_list_is_at_its_minimum() {
-        assert_eq!(visible(220.0, 320.0, 640.0), (180.0, 160.0));
+        assert_eq!(visible(220.0, 320.0, 650.0), (190.0, 160.0));
     }
 
     #[test]
     fn the_panes_grow_back_toward_the_wanted_widths() {
         let widths: Vec<_> =
-            [600.0, 700.0, 800.0, 900.0, 1100.0].map(|w| visible(220.0, 320.0, w)).to_vec();
+            [640.0, 700.0, 800.0, 900.0, 1100.0].map(|w| visible(220.0, 320.0, w)).to_vec();
         assert_eq!(
             widths,
-            [(140.0, 160.0), (220.0, 180.0), (220.0, 280.0), (220.0, 320.0), (220.0, 320.0)]
+            [(180.0, 160.0), (220.0, 180.0), (220.0, 280.0), (220.0, 320.0), (220.0, 320.0)]
         );
     }
 
     #[test]
     fn wanted_widths_below_the_minimums_are_raised() {
-        assert_eq!(visible(10.0, 20.0, 1100.0), (140.0, 160.0));
+        assert_eq!(visible(10.0, 20.0, 1100.0), (180.0, 160.0));
     }
 
     #[test]
     fn the_view_keeps_its_minimum_width() {
-        for window in [600.0, 650.0, 700.0, 900.0, 1100.0] {
+        for window in [640.0, 650.0, 700.0, 900.0, 1100.0] {
             let (sidebar, list) = visible(500.0, 500.0, window);
             let view = window - sidebar - list - 2.0 * PaneLayout::SPLITTER;
             assert!(view >= PaneLayout::VIEW_MIN, "window {window}: view {view}");
@@ -147,8 +159,8 @@ mod tests {
     #[test]
     fn a_hidden_sidebar_takes_nothing_and_has_one_splitter_fewer() {
         assert_eq!(shown(220.0, 320.0, 1100.0, false), (0.0, 320.0));
-        assert_eq!(shown(220.0, 320.0, 600.0, false), (0.0, 305.0));
-        assert_eq!(shown(220.0, 500.0, 600.0, false), (0.0, 305.0));
+        assert_eq!(shown(220.0, 320.0, 640.0, false), (0.0, 320.0));
+        assert_eq!(shown(220.0, 500.0, 640.0, false), (0.0, 345.0));
     }
 
     #[test]
@@ -161,7 +173,7 @@ mod tests {
 
     #[test]
     fn a_move_stops_at_the_minimum_of_its_pane() {
-        assert_eq!(moved(Side::Sidebar, 220.0, (220.0, 320.0), -500.0, 1100.0, true), (140.0, 320.0));
+        assert_eq!(moved(Side::Sidebar, 220.0, (220.0, 320.0), -500.0, 1100.0, true), (180.0, 320.0));
         assert_eq!(moved(Side::List, 220.0, (220.0, 320.0), -500.0, 1100.0, true), (220.0, 160.0));
     }
 
@@ -185,9 +197,9 @@ mod tests {
 
     #[test]
     fn a_move_at_the_minimum_window_cannot_grow_a_pane() {
-        let min = visible(220.0, 320.0, 600.0);
-        assert_eq!(moved(Side::Sidebar, 220.0, min, 50.0, 600.0, true), (140.0, 160.0));
-        assert_eq!(moved(Side::List, 220.0, min, 50.0, 600.0, true), (140.0, 160.0));
+        let min = visible(220.0, 320.0, 640.0);
+        assert_eq!(moved(Side::Sidebar, 220.0, min, 50.0, 640.0, true), (180.0, 160.0));
+        assert_eq!(moved(Side::List, 220.0, min, 50.0, 640.0, true), (180.0, 160.0));
     }
 
     #[test]
@@ -204,6 +216,19 @@ mod tests {
         assert_eq!((sidebar, list), (220.0, 320.0));
         assert_eq!(shown(sidebar, list, 1100.0, true), (220.0, 320.0));
         assert_eq!(shown(sidebar, list, 1100.0, false), (0.0, 320.0));
+    }
+
+    #[test]
+    fn the_window_minimum_width_is_the_sum_of_the_limits() {
+        assert_eq!(window_min_width(), 640.0);
+    }
+
+    #[test]
+    fn a_size_below_the_minimum_is_raised_each_side_on_its_own() {
+        assert_eq!(raise_to_minimum(500.0, 300.0), (640.0, 400.0));
+        assert_eq!(raise_to_minimum(500.0, 900.0), (640.0, 900.0));
+        assert_eq!(raise_to_minimum(1200.0, 300.0), (1200.0, 400.0));
+        assert_eq!(raise_to_minimum(1100.0, 700.0), (1100.0, 700.0));
     }
 
     #[test]

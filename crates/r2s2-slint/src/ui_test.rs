@@ -304,8 +304,8 @@ mod tests {
         show(&window);
         assert_eq!(shown(&window), (220.0, 320.0));
 
-        resize(&window, 600);
-        assert_eq!(shown(&window), (140.0, 160.0));
+        resize(&window, 640);
+        assert_eq!(shown(&window), (180.0, 160.0));
 
         resize(&window, 700);
         assert_eq!(shown(&window), (220.0, 180.0));
@@ -323,9 +323,9 @@ mod tests {
         let row_width = || find_by_id(&window, "FeedList::main-area").size().width;
         let wide = row_width();
 
-        resize(&window, 600);
+        resize(&window, 640);
 
-        assert_eq!(wide - row_width(), 220.0 - 140.0);
+        assert_eq!(wide - row_width(), 220.0 - 180.0);
     }
 
     /// Presses on a splitter, moves the pointer by `dx`, and releases it.
@@ -372,7 +372,7 @@ mod tests {
 
         drag(&window, 222.0, -500.0);
 
-        assert_eq!(wanted(&window), (140.0, 320.0));
+        assert_eq!(wanted(&window), (180.0, 320.0));
     }
 
     fn sizes_of(window: &AppWindow, type_name: &str) -> Vec<f32> {
@@ -382,6 +382,17 @@ mod tests {
             .iter()
             .map(|e| e.size().width)
             .collect()
+    }
+
+    #[test]
+    fn the_window_minimum_is_the_pane_limits_and_the_preferred_size_is_unchanged() {
+        let window = new_window();
+        assert_eq!(window.get_minimum_window_width(), crate::layout::window_min_width());
+        assert_eq!(window.get_minimum_window_width(), 640.0);
+        assert_eq!(window.get_minimum_window_height(), crate::layout::PaneLayout::WINDOW_MIN_HEIGHT);
+        assert_eq!(window.get_minimum_window_height(), 400.0);
+        assert_eq!(window.get_preferred_window_width(), 1100.0);
+        assert_eq!(window.get_preferred_window_height(), 700.0);
     }
 
     #[test]
@@ -527,7 +538,7 @@ mod tests {
         for _ in 0..10 {
             press_key(&window, Key::LeftArrow);
         }
-        assert_eq!(wanted(&window), (140.0, 160.0));
+        assert_eq!(wanted(&window), (180.0, 160.0));
     }
 
     #[test]
@@ -660,7 +671,7 @@ mod tests {
         let value: Vec<_> = all.iter().map(|s| s.accessible_value().unwrap().to_string()).collect();
         assert_eq!(value, ["220", "320"]);
         let min: Vec<_> = all.iter().map(|s| s.accessible_value_minimum()).collect();
-        assert_eq!(min, [Some(140.0), Some(160.0)]);
+        assert_eq!(min, [Some(180.0), Some(160.0)]);
         let max: Vec<_> = all.iter().map(|s| s.accessible_value_maximum()).collect();
         assert_eq!(max, [Some(480.0), Some(580.0)]);
 
@@ -977,9 +988,12 @@ mod tests {
         settle();
         assert_eq!(view_width(), 1100.0 - 320.0 - 5.0);
 
-        resize(&window, 600);
-        assert_eq!(shown(&window), (0.0, 305.0));
+        resize(&window, 640);
+        assert_eq!(shown(&window), (0.0, 320.0));
+        window.set_article_list_width(500.0);
+        assert_eq!(shown(&window), (0.0, 345.0));
         assert_eq!(view_width(), 290.0);
+        window.set_article_list_width(320.0);
         resize(&window, 1100);
 
         click(&list_splitter(&window));
@@ -1091,8 +1105,8 @@ mod tests {
         let window = new_window();
         show(&window);
 
-        resize(&window, 600);
-        assert_eq!(drawn(&window), (140.0, 145.0));
+        resize(&window, 640);
+        assert_eq!(drawn(&window), (180.0, 185.0));
 
         resize(&window, 1100);
         assert_eq!(drawn(&window), (220.0, 225.0));
@@ -1652,7 +1666,7 @@ mod tests {
     fn at_the_minimum_window_width_a_running_sync_clips_and_moves_no_toolbar_button() {
         let window = new_window();
         show(&window);
-        resize(&window, 600);
+        resize(&window, 640);
         apply_inputs(&window, idle_inputs());
         let boxes = |w: &AppWindow| -> Vec<(f32, f32)> {
             tool_buttons(w)
@@ -2106,7 +2120,7 @@ mod tests {
         assert_eq!(shown(&window).1, 239.0);
         assert_eq!(second_line(&by_id(&window, "ArticleList::row")[0]), "Jan 02, 2026");
 
-        resize(&window, 600);
+        resize(&window, 640);
         assert_eq!(shown(&window).1, 160.0);
         assert_eq!(second_line(&by_id(&window, "ArticleList::row")[0]), "Jan 02, 2026");
     }
@@ -2167,18 +2181,18 @@ mod tests {
         let short = new_window();
         short.set_feed_items(ModelRc::new(VecModel::from(vec![row_of(SidebarKind::Feed, 3, "A", 12)])));
         show(&short);
-        resize(&short, 600);
+        resize(&short, 640);
         let count_width = count_parts(&short).1.size().width;
         assert!(count_width > 0.0);
 
         let window = new_window();
-        let long = "A very long feed title that cannot fit in a narrow sidebar of 140 pixels at all";
+        let long = "A very long feed title that cannot fit in a narrow sidebar of 180 pixels at all";
         window.set_feed_items(ModelRc::new(VecModel::from(vec![row_of(SidebarKind::Feed, 3, long, 12)])));
         show(&window);
-        resize(&window, 600);
+        resize(&window, 640);
         let (title, count, row) = count_parts(&window);
 
-        assert_eq!(shown(&window).0, 140.0);
+        assert_eq!(shown(&window).0, 180.0);
         assert_eq!(count.size().width, count_width, "the count keeps its width");
         let title_end = title.absolute_position().x + title.size().width;
         assert_eq!(count.absolute_position().x - title_end, 8.0, "an 8 pixel gap");
@@ -2471,7 +2485,7 @@ mod tests {
 
     #[test]
     fn the_body_column_fills_a_view_that_is_narrower_than_it() {
-        let (view, column, left) = body_column(600, true);
+        let (view, column, left) = body_column(640, true);
         assert_eq!(view, 290.0);
         assert_eq!((column, left), (view - 32.0, 16.0));
     }

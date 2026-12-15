@@ -8,7 +8,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Layout
 
-- The window has a minimum size of 600 by 400 pixels, and a preferred size of 1100 by 700.
+- The window has a minimum size of 640 by 400 pixels, and a preferred size of 1100 by 700.
+  The minimum width is the sum of the three pane minimums and the two splitters.
 - The panes run left to right: sidebar, article list, article view.
   The article view takes the remaining width.
   While the sidebar is hidden, the panes are the article list and the article view.
@@ -20,6 +21,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   After a move, the wanted width of each shown side pane becomes its shown width.
   So a move never changes the other side pane on screen.
 - The app saves the pane widths, whether the sidebar shows, and the window size, and restores them at the next start.
+  A restored window size below the minimum is raised to the minimum.
+  Each side is raised on its own.
+  The saved values stay as they are until the next save.
   The saved keys are `sidebar_width`, `article_list_width`, `sidebar_visible`, `window_width`, `window_height` and `window_maximized`.
   `sidebar_visible` is "true" or "false".
   A missing or invalid value restores `true`.
@@ -56,8 +60,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - At start, and when the window size changes, the shown widths are the wanted widths within the limits.
   The article view keeps at least 290 pixels.
   The article list shrinks first, down to 160 pixels.
-  The sidebar shrinks next, down to 140 pixels.
-  At the minimum window width, the sidebar is 140 pixels and the list is 160.
+  The sidebar shrinks next, down to 180 pixels.
+  At the minimum window width, the sidebar is 180 pixels and the list is 160.
   The limits do not count the splitters, whose width is in the design page.
   When the window grows, the panes return toward the wanted widths.
 - Reset Pane Widths sets the wanted widths to 220 pixels and 320 pixels.
@@ -441,21 +445,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The pane focus shows by the selection color, in place of a border.
 
 ## Planned
-
-### Pane limits
-
-- **Not built**: The sidebar shrinks down to 180 pixels.
-  The window has a minimum size of 640 by 400.
-  The preferred size stays 1100 by 700.
-  The window minimum width is the sum of the three pane minimums and the two splitters.
-  The splitter width is in the design page, as the Layout line says.
-  At the minimum window width, the sidebar is 180 pixels and the list is 160.
-  A restored window size below the minimum is raised to the minimum.
-  This changes four Behavior > Layout lines:
-  - "The window has a minimum size of 600 by 400 pixels, and a preferred size of 1100 by 700."
-  - "The sidebar shrinks next, down to 140 pixels."
-  - "At the minimum window width, the sidebar is 140 pixels and the list is 160."
-  - "The app saves the pane widths, whether the sidebar shows, and the window size, and restores them at the next start."
 
 ### Feed icons
 
