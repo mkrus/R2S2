@@ -11,6 +11,7 @@ reqwest     = { version = "0.13", features = ["rustls"], default-features = fals
 feed-rs     = "3"
 tokio       = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 htmd        = "0.7"
+url         = "2"
 chrono      = "0.4"
 anyhow      = { workspace = true }
 log         = { workspace = true }

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
 
-use crate::feed::parser::parse_feed;
+use crate::feed::parser::{parse_feed, site_link};
 use crate::store::{FeedFetcher, FetchResult};
 
 /// HTTP implementation of [`FeedFetcher`].
@@ -42,6 +42,7 @@ impl FeedFetcher for HttpFetcher {
         }
 
         let response = req.send().await?;
+        let final_url = response.url().clone();
 
         if response.status() == StatusCode::NOT_MODIFIED {
             return Ok(FetchResult::NotModified);
@@ -66,7 +67,8 @@ impl FeedFetcher for HttpFetcher {
         let bytes = response.bytes().await?;
         // feed_id is unknown at this layer; the sync loop stamps the correct id
         // onto each article after matching the URL to its DB row.
-        let parsed = parse_feed(&bytes, 0)?;
+        let mut parsed = parse_feed(&bytes, 0)?;
+        parsed.site_url = site_link(&parsed.links, &final_url);
 
         Ok(FetchResult::Feed {
             parsed,
@@ -120,5 +122,59 @@ mod tests {
         let url = serve_once("304 Not Modified");
         let result = local_fetcher().fetch(&url, Some("\"e\""), None).await.unwrap();
         assert!(matches!(result, FetchResult::NotModified));
+    }
+
+    /// Answers each request in turn with the next raw response, and returns the base URL.
+    fn serve_all(responses: Vec<String>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        base
+    }
+
+    fn redirect(to: &str) -> String {
+        format!("HTTP/1.1 302 Found\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+    }
+
+    fn ok(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/xml\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    async fn site_url_after_redirect(body: &str) -> Option<String> {
+        let base = serve_all(vec![redirect("/new/feed.xml"), ok(body)]);
+        let result = local_fetcher().fetch(&format!("{base}/old"), None, None).await.unwrap();
+        let FetchResult::Feed { parsed, .. } = result else { panic!("a feed") };
+        parsed.site_url.map(|u| u.replace(&base, "BASE"))
+    }
+
+    #[tokio::test]
+    async fn a_relative_site_link_resolves_against_the_final_feed_url() {
+        let body = r#"<rss version="2.0"><channel><title>T</title><link>home</link></channel></rss>"#;
+        assert_eq!(site_url_after_redirect(body).await.as_deref(), Some("BASE/new/home"));
+    }
+
+    #[tokio::test]
+    async fn a_relative_xml_base_is_not_used_for_the_site_link() {
+        let body = r#"<feed xmlns="http://www.w3.org/2005/Atom" xml:base="sub/"><title>T</title><id>x</id><link href="home"/></feed>"#;
+        assert_eq!(site_url_after_redirect(body).await.as_deref(), Some("BASE/new/home"));
+    }
+
+    #[tokio::test]
+    async fn a_feed_with_no_usable_link_has_no_site_url() {
+        let body = r#"<rss version="2.0"><channel><title>T</title></channel></rss>"#;
+        assert_eq!(site_url_after_redirect(body).await, None);
     }
 }

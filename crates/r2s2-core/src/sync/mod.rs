@@ -296,7 +296,7 @@ mod tests {
             self.most_in_flight.fetch_max(in_flight, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_secs(1)).await;
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
-            let parsed = ParsedFeed { articles: Vec::new(), title: Some(url.into()), site_url: None };
+            let parsed = ParsedFeed { articles: Vec::new(), title: Some(url.into()), site_url: None, links: Vec::new() };
             Ok(FetchResult::Feed { parsed, etag: None, last_modified: None })
         }
     }
@@ -577,6 +577,7 @@ mod tests {
             articles: guids.iter().map(|g| article(g)).collect(),
             title: Some("New title".into()),
             site_url: Some("https://new.example/".into()),
+            links: Vec::new(),
         };
         Ok(FetchResult::Feed {
             parsed,
@@ -703,5 +704,32 @@ mod tests {
             updates.as_slice(),
             [UiUpdate::FeedMetaUpdated { .. }, UiUpdate::UnreadCountChanged { unread: 0, .. }]
         ));
+    }
+
+    #[test]
+    fn a_200_with_no_usable_link_keeps_the_stored_site_url() {
+        let (db, store, feed) = stored_feed("no-link");
+        let (tx, _rx) = tmpsc::unbounded_channel();
+        let Ok(FetchResult::Feed { mut parsed, etag, last_modified }) = answer(&["a"]) else { panic!() };
+        parsed.site_url = None;
+
+        apply_fetch(&feed, Ok(FetchResult::Feed { parsed, etag, last_modified }), &store, &tx);
+
+        let row = feed_row(&db.0, feed.id);
+        assert_eq!(row.0.as_deref(), Some("New title"));
+        assert_eq!(row.1.as_deref(), Some("https://old.example/"));
+    }
+
+    #[test]
+    fn a_304_keeps_the_stored_site_url() {
+        let (db, store, feed) = stored_feed("not-modified");
+        let before = feed_row(&db.0, feed.id);
+        let (tx, mut rx) = tmpsc::unbounded_channel();
+
+        apply_fetch(&feed, Ok(FetchResult::NotModified), &store, &tx);
+
+        assert_eq!(feed_row(&db.0, feed.id), before);
+        assert_eq!(before.1.as_deref(), Some("https://old.example/"));
+        assert!(drain(&mut rx).is_empty());
     }
 }

@@ -1,4 +1,5 @@
 use feed_rs::parser as feed_parser;
+use url::Url;
 
 use crate::feed::html::html_to_display_text;
 use crate::model::Article;
@@ -8,8 +9,39 @@ pub struct ParsedFeed {
     pub articles: Vec<Article>,
     /// Title sourced from the feed's channel/feed element (not an article title).
     pub title: Option<String>,
-    /// Primary link for the feed's website.
+    /// The site link, set by the fetcher from `links` with [`site_link`].
     pub site_url: Option<String>,
+    /// The links of the feed element, in feed order.
+    pub links: Vec<FeedLink>,
+}
+
+/// A link of the feed element, as the parser gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedLink {
+    /// As feed-rs resolves it against an absolute `xml:base` in scope, else as written.
+    pub href: String,
+    pub rel: Option<String>,
+}
+
+/// Pick the site link: the first usable link with `rel="alternate"` or no `rel`,
+/// else the first usable link.
+/// A usable link resolves against `base` to an absolute `http` or `https` URL.
+/// A link that resolves against `base` takes no user name or password from it.
+pub fn site_link(links: &[FeedLink], base: &Url) -> Option<String> {
+    let mut base = base.clone();
+    let _ = base.set_username("");
+    let _ = base.set_password(None);
+    let usable: Vec<(&FeedLink, Url)> = links
+        .iter()
+        .filter_map(|l| {
+            let href = l.href.trim();
+            let url = base.join(href).ok()?;
+            (!href.is_empty() && matches!(url.scheme(), "http" | "https")).then_some((l, url))
+        })
+        .collect();
+    let is_alternate = |l: &FeedLink| l.rel.as_deref().is_none_or(|r| r.eq_ignore_ascii_case("alternate"));
+    let (_, url) = usable.iter().find(|(l, _)| is_alternate(l)).or(usable.first())?;
+    Some(url.to_string())
 }
 
 /// Parse raw feed bytes (RSS or Atom).
@@ -20,7 +52,7 @@ pub fn parse_feed(bytes: &[u8], feed_id: i64) -> anyhow::Result<ParsedFeed> {
     let feed = feed_parser::parse(bytes)?;
 
     let title = feed.title.map(|t| t.content).filter(|s| !s.is_empty());
-    let site_url = feed.links.into_iter().next().map(|l| l.href);
+    let links = feed.links.into_iter().map(|l| FeedLink { href: l.href, rel: l.rel }).collect();
 
     let articles = feed
         .entries
@@ -28,7 +60,7 @@ pub fn parse_feed(bytes: &[u8], feed_id: i64) -> anyhow::Result<ParsedFeed> {
         .map(|entry| entry_to_article(entry, feed_id))
         .collect();
 
-    Ok(ParsedFeed { articles, title, site_url })
+    Ok(ParsedFeed { articles, title, site_url: None, links })
 }
 
 fn entry_to_article(entry: feed_rs::model::Entry, feed_id: i64) -> Article {
@@ -115,11 +147,156 @@ mod tests {
         assert!(!parsed.articles[0].is_read);
     }
 
+    fn base() -> Url {
+        Url::parse("https://feeds.example/dir/feed.xml").unwrap()
+    }
+
+    fn link(href: &str, rel: Option<&str>) -> FeedLink {
+        FeedLink { href: href.into(), rel: rel.map(Into::into) }
+    }
+
+    fn atom_with_links(links: &str) -> Vec<u8> {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>T</title><id>x</id>{links}</feed>"#
+        )
+        .into_bytes()
+    }
+
     #[test]
-    fn extracts_feed_title_and_site_url() {
+    fn extracts_feed_title_and_links() {
         let parsed = parse_feed(RSS_FIXTURE, 1).unwrap();
         assert_eq!(parsed.title.as_deref(), Some("Test Feed"));
-        assert!(parsed.site_url.as_deref().unwrap_or("").starts_with("https://example.com"));
+        assert_eq!(parsed.site_url, None);
+        assert_eq!(parsed.links.len(), 1);
+        assert_eq!(parsed.links[0].href, "https://example.com/");
+        let site = site_link(&parsed.links, &base()).unwrap();
+        assert!(site.starts_with("https://example.com"), "{site}");
+    }
+
+    #[test]
+    fn parsed_feed_keeps_the_links_in_order() {
+        let xml = atom_with_links(
+            r#"<link rel="self" href="https://a.example/self"/><link href="https://a.example/two"/><link rel="alternate" href="https://a.example/three"/>"#,
+        );
+        let hrefs: Vec<_> = parse_feed(&xml, 1).unwrap().links.into_iter().map(|l| l.href).collect();
+        assert_eq!(hrefs, ["https://a.example/self", "https://a.example/two", "https://a.example/three"]);
+    }
+
+    #[test]
+    fn site_link_prefers_alternate_or_no_rel() {
+        let links = [
+            link("https://a.example/self", Some("self")),
+            link("https://a.example/plain", None),
+            link("https://a.example/alt", Some("alternate")),
+        ];
+        assert_eq!(site_link(&links, &base()).as_deref(), Some("https://a.example/plain"));
+        let links = [link("https://a.example/self", Some("self")), link("https://a.example/alt", Some("alternate"))];
+        assert_eq!(site_link(&links, &base()).as_deref(), Some("https://a.example/alt"));
+    }
+
+    #[test]
+    fn site_link_falls_back_to_the_first_usable_link() {
+        let links = [link("https://a.example/self", Some("self")), link("https://a.example/other", Some("related"))];
+        assert_eq!(site_link(&links, &base()).as_deref(), Some("https://a.example/self"));
+        assert_eq!(site_link(&[], &base()), None);
+    }
+
+    #[test]
+    fn site_link_from_atom_with_self_first_and_rss_without_links() {
+        let xml = atom_with_links(r#"<link rel="self" href="https://a.example/feed"/><link rel="alternate" href="https://a.example/"/>"#);
+        let parsed = parse_feed(&xml, 1).unwrap();
+        assert_eq!(site_link(&parsed.links, &base()).as_deref(), Some("https://a.example/"));
+        let rss = br#"<rss version="2.0"><channel><title>T</title></channel></rss>"#;
+        assert_eq!(site_link(&parse_feed(rss, 1).unwrap().links, &base()), None);
+    }
+
+    #[test]
+    fn site_link_skips_unusable_links_for_both_rules() {
+        let links = [
+            link("", Some("alternate")),
+            link("   ", None),
+            link("mailto:a@example.com", Some("alternate")),
+            link("javascript:void(0)", None),
+            link("https://a.example/self", Some("self")),
+        ];
+        assert_eq!(site_link(&links, &base()).as_deref(), Some("https://a.example/self"));
+        assert_eq!(site_link(&links[..4], &base()), None);
+    }
+
+    #[test]
+    fn rel_is_one_value_compared_without_case() {
+        let pick = |rel: &str| site_link(&[link("https://a.example/x", Some(rel)), link("https://a.example/y", None)], &base());
+        assert_eq!(pick("ALTERNATE").as_deref(), Some("https://a.example/x"));
+        assert_eq!(pick("self alternate").as_deref(), Some("https://a.example/y"));
+        assert_eq!(pick("alternates").as_deref(), Some("https://a.example/y"));
+    }
+
+    #[test]
+    fn a_relative_alternate_link_wins_and_resolves_against_the_base() {
+        let links = [link("/home", Some("self")), link("page", Some("alternate"))];
+        assert_eq!(site_link(&links, &base()).as_deref(), Some("https://feeds.example/dir/page"));
+    }
+
+    #[test]
+    fn an_absolute_xml_base_makes_the_links_absolute() {
+        let xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://blog.example/root/">
+  <title>T</title><id>x</id>
+  <link href="home"/>
+  <link rel="alternate" xml:base="https://other.example/" href="deep/page"/>
+</feed>"#;
+        let hrefs: Vec<_> = parse_feed(xml, 1).unwrap().links.into_iter().map(|l| l.href).collect();
+        assert_eq!(hrefs, ["https://blog.example/root/home", "https://other.example/deep/page"]);
+        let links = parse_feed(xml, 1).unwrap().links;
+        assert_eq!(site_link(&links, &base()).as_deref(), Some("https://blog.example/root/home"));
+    }
+
+    #[test]
+    fn an_empty_href_under_an_absolute_xml_base_is_the_base() {
+        let feed = |base: &str, href: &str| {
+            format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"{base}><title>T</title><id>x</id>
+<link rel="alternate" href="{href}"/><link rel="self" href="https://x.example/feed"/></feed>"#
+            )
+        };
+        for href in ["", "   "] {
+            let with = parse_feed(feed(r#" xml:base="https://blog.example/""#, href).as_bytes(), 1).unwrap();
+            assert_eq!(site_link(&with.links, &base()).as_deref(), Some("https://blog.example/"), "{href:?}");
+            let without = parse_feed(feed("", href).as_bytes(), 1).unwrap();
+            assert_eq!(site_link(&without.links, &base()).as_deref(), Some("https://x.example/feed"), "{href:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_resolved_against_the_base_takes_no_user_info_from_it() {
+        let base = Url::parse("https://u:p@feeds.example/dir/feed.xml").unwrap();
+        let links = [link("home", None)];
+        assert_eq!(site_link(&links, &base).as_deref(), Some("https://feeds.example/dir/home"));
+        let links = [link("https://v:q@site.example/", None)];
+        assert_eq!(site_link(&links, &base).as_deref(), Some("https://v:q@site.example/"));
+    }
+
+    #[test]
+    fn a_relative_xml_base_with_no_absolute_base_is_not_used() {
+        let xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:base="sub/">
+  <title>T</title><id>x</id>
+  <link href="home"/>
+</feed>"#;
+        let links = parse_feed(xml, 1).unwrap().links;
+        assert_eq!(links[0].href, "home");
+        assert_eq!(site_link(&links, &base()).as_deref(), Some("https://feeds.example/dir/home"));
+    }
+
+    #[test]
+    fn the_guid_of_an_item_with_no_guid_does_not_depend_on_a_base() {
+        let rss = br#"<rss version="2.0"><channel><title>T</title>
+<item><title>No id</title><link>/posts/1</link></item></channel></rss>"#;
+        let parsed = parse_feed(rss, 1).unwrap();
+        assert_eq!(parsed.articles[0].guid, "ba93af52d1f2ad6adc184b7865eca5a1");
+        assert_eq!(parsed.articles[0].link.as_deref(), Some("/posts/1"));
     }
 
     #[test]

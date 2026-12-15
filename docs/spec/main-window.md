@@ -527,6 +527,22 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The sizes of the icons and the rows are in `docs/design/feed-icons/README.md`.
   They are the "Sizes" table, column A, and the "Chosen" section, with the looks of this section.
   The "Sizes" column A wins over any value read from a render.
+- The site link of a feed is its first usable link with `rel="alternate"` or with no `rel`.
+  When it has none, the site link is the first usable link.
+  A link is usable when its `href` resolves to an absolute `http` or `https` URL.
+  An `href` that is empty after white space is trimmed is not usable.
+  The exception is an `href` under an absolute `xml:base`, where it is that base URL.
+  Only usable links count, for the alternate rule and for the first-link fallback.
+  The `rel` value is one value, compared without regard to case, as Atom defines it.
+- A relative site link resolves against its in-scope absolute `xml:base`, from the link or its nearest ancestor that has one.
+  With none, it resolves against the final feed URL, after redirects.
+  A link that resolves against the final feed URL takes no user name or password from it.
+  A relative `xml:base` with no absolute base above it is not used.
+  The core passes no base URI to the parser.
+  The fetch stores the result as `site_url`.
+  This changes the stored `site_url` of some feeds at the next fetch that gives a 200.
+  A 304 keeps the stored `site_url`.
+  A 200 with no usable link keeps the stored `site_url` too.
 
 ### Appearance
 
@@ -560,20 +576,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: Each feed has one icon, stored in the database with the feed.
   The sync loop fetches it from the site of the feed.
   The app uses no outside favicon service.
-- **Not built**: The site link of a feed is its first usable link with `rel="alternate"` or with no `rel`.
-  When it has none, the site link is the first usable link.
-  A usable link has an `href` that is not empty after white space is trimmed.
-  The `href` must resolve to an absolute `http` or `https` URL.
-  Only usable links count, for the alternate rule and for the first-link fallback.
-  The `rel` value is one value, compared without regard to case, as Atom defines it.
-- **Not built**: A relative site link resolves against its in-scope absolute `xml:base`, from the link or its nearest ancestor that has one.
-  With none, it resolves against the final feed URL, after redirects.
-  A relative `xml:base` with no absolute base above it is not used.
-  The core passes no base URI to the parser.
-  The fetch stores the result as `site_url`.
-  This changes the stored `site_url` of some feeds at the next fetch that gives a 200.
-  A 304 keeps the stored `site_url`.
-  A 200 with no usable link keeps the stored `site_url` too.
 - **Not built**: The home page of a feed is its `site_url`.
   A stored `site_url` that is not an absolute `http` or `https` URL counts as no site link.
   A feed with no site link uses the origin of its feed URL: scheme, host and port, such as `https://example.com/` for `https://example.com/feed.xml`.
