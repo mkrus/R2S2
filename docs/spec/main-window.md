@@ -427,6 +427,21 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
+### Pane limits
+
+- **Not built**: The sidebar shrinks down to 180 pixels.
+  The window has a minimum size of 640 by 400.
+  The preferred size stays 1100 by 700.
+  The window minimum width is the sum of the three pane minimums and the two splitters.
+  The splitter width is in the design page, as the Layout line says.
+  At the minimum window width, the sidebar is 180 pixels and the list is 160.
+  A restored window size below the minimum is raised to the minimum.
+  This changes four Behavior > Layout lines:
+  - "The window has a minimum size of 600 by 400 pixels, and a preferred size of 1100 by 700."
+  - "The sidebar shrinks next, down to 140 pixels."
+  - "At the minimum window width, the sidebar is 140 pixels and the list is 160."
+  - "The app saves the pane widths, whether the sidebar shows, and the window size, and restores them at the next start."
+
 ### Feed icons
 
 - **Not built**: Each feed has one icon, stored in the database with the feed.
@@ -496,11 +511,26 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   If it fails, the database stays at version 3, and the app stops with the error.
   This changes two Behavior > Database lines.
   They are "The database has schema version 3." and "it updates the database step by step to version 3."
-- **Not built**: A feed with no stored icon shows the same no-icon look in the sidebar and in the article list, in the light theme and in the dark theme.
-  The look stays for the design stage.
-- **Not built**: A site icon shows either as the site gives it, or on a light backing tile.
-  The UI design stage draws both, in light and dark, and the owner picks one then.
+- **Not built**: A feed with no stored icon shows a generic feed glyph on a square tile.
+  The same look applies in the sidebar and the article list, in the light theme and in the dark theme.
+  The tile is the selected-row text color at 6% on a selected row in the focused pane.
+  It is the text color at 8% on a selected row in a pane that is not the focused pane.
+  It is the text color at 12% on an unselected row.
+  The glyph is in the selected-row text color on a selected row in the focused pane.
+  It is in the secondary text color on any other row.
+  The glyph is 56% of the tile.
+  The feed glyph and the folder icon come from the upstream Lucide set, with its license, as the Toolbar section says.
+  The stand-in icons in `docs/design/feed-icons/icons/stand-in/` are not used.
+- **Not built**: A site icon shows as the site gives it, with no backing tile and no ring.
   The same look applies in the sidebar and the article list.
+- **Not built**: The display draws an icon with its aspect kept and with rounded corners.
+  A non-square icon is one whose width differs from its height.
+  It is drawn whole, centered on a field in the text color at 12%, in the icon square.
+  The field is the text color at 12% on every row, a selected row included, and not the selected-row text color.
+  The display does not cap a small icon: it draws it at the icon size.
+- **Not built**: The sizes of the icons and the rows are in `docs/design/feed-icons/README.md`.
+  They are the "Sizes" table, column A, and the "Chosen" section, with the looks above.
+  The "Sizes" column A wins over any value read from a render.
 
 ### Sidebar rows
 
@@ -509,6 +539,16 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A source header row has no icon.
   The rules hold with one source and with two or more.
   This changes the Behavior > Sidebar line "Each row shows a title and, when it is above zero, an unread count."
+- **Not built**: A feed row has no chevron slot.
+  A folder row and a source row keep their 24 pixel chevron slot.
+  Each folder level indents 12 pixels.
+  The row content starts 8 pixels from the pane edge, which is the 6 pixel selection inset plus 2.
+  The icon of a folder at level L is at 8 + L x 12 + 28 pixels.
+  The 28 pixels are the 24 pixel chevron slot and a 4 pixel gap.
+  A feed icon sits 10 pixels right of the icon of its folder.
+  The source of these numbers is `docs/design/feed-icons/common.slint`, component `SideRows`.
+  With several sources, folders and feeds are at levels 1 and 2.
+  With one source, they are at levels 0 and 1.
 - **Not built**: The folder icon follows the chevron in every state.
   A feed icon keeps its own colors.
   This changes two Behavior > Sidebar lines.
@@ -517,7 +557,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: Sidebar rows are tall enough to fit the icons.
   The selected row is a rounded rectangle, inset from the edges of the pane.
   Folder rows and feed rows have one font weight.
-  The exact row heights and the icon sizes come from the design record that the owner picks at the design stage.
+  The row heights and the icon sizes are in the design record named in the Feed icons section.
   This changes the row heights and the font weights of the sidebar rows.
   It also changes the Behavior > Layout line "Sidebar rows and article rows are compact", for the sidebar rows.
   The row colors for a focused and an unfocused pane stay as the Sidebar and Appearance sections say.
@@ -529,20 +569,29 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The rule depends only on the kind of the selected row.
   A folder that holds one feed still shows icons.
 - **Not built**: An article row has a fixed height of about 90 pixels.
-  The exact height, the icon size, and the gutter and dot sizes come from the same design record.
+  The exact height, the icon size, and the gutter and dot sizes are in the design record named in the Feed icons section.
   A test can check them then.
   This changes the Behavior > Article list line "A row is 48 pixels high."
   It also changes the Behavior > Layout line "Sidebar rows and article rows are compact."
   The Behavior > Appearance line sends the row and icon sizes to `docs/design/main-window-cleanup/README.md`.
   That line does not apply to the sidebar rows and the article rows.
-  Their sizes come from the new design record.
+  Their sizes are in the design record named in the Feed icons section.
 - **Not built**: The top line of an article row shows the feed name at the left, and the time or date at the right.
   Every view has this one row layout, a single feed included.
-  The feed name is cut with an ellipsis, and the time or date always shows in full.
-  There is no width threshold.
+  The time or date, when the article has one, shows in full.
+  The feed name is cut with an ellipsis.
+  The room for the feed name is the width of the top line, less the time and an 8 pixel gap.
+  The 8 pixel gap stays when the article has no date.
+  The room is never below zero.
+  The feed name is hidden when less than 14 pixels remain for it.
+  There is no list width threshold, so only the room left for the name decides.
   This replaces the Behavior > Article list line "When the list is narrower than 240 pixels, the line shows the date only."
 - **Not built**: Below the top line, the title and the summary share 3 lines.
-  The title is bold when unread and regular when read, as the title weight rule of Behavior > Article list says.
+  The title is bold when unread, and regular when read.
+  A read title is in the text color, not the secondary text color.
+  This changes the Behavior > Article list line "A read title is regular, in the secondary text color."
+  It also changes the Behavior > Appearance line "That covers dates, feed names, read titles, unread counts, header details and the empty-list texts."
+  That list drops "read titles".
   The summary is gray, in the secondary text color.
   A long title takes all 3 lines, and a short title leaves the rest to the summary.
   A text that does not fit ends in an ellipsis.
@@ -566,12 +615,15 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: The unread dot sits in a narrow gutter before the icon, or before the text when the row has no icon.
   A read row keeps the gutter, so the rows line up.
   This changes the Behavior > Article list line "An article row shows an unread dot before a bold title".
+- **Not built**: When the title is cut, or the feed name is cut or hidden, the tooltip of the row has two lines.
+  The first line is the full feed name in bold, and the second line is the full title.
+  This follows the two-line tooltip of a disabled toolbar button.
+  This changes the Behavior > Article list line "A row whose title is cut off shows a tooltip with the full title."
 - **Not built**: The feed icon and the folder icon are decorative.
   They add no accessible label and no role, so the label of a row stays its title.
   The description keeps the feed name and the time or date, after "Unread" on an unread row.
   The time or date is the same text as on the top line.
   The description is the same at every list width.
   This changes the Behavior > Article list description line, which says "at every list width".
-  A row whose title is cut off keeps its tooltip with the full title.
   The selected-row colors of the Article list section stay.
   No text is smaller than 12 pixels.
