@@ -1,3 +1,5 @@
+use r2s2_core::model::Selection;
+
 use crate::actions::{self, ActionState, Actions};
 use crate::app::AppState;
 use crate::{ActionState as WindowActionState, AppWindow, TipText, ToolbarTips};
@@ -61,6 +63,13 @@ pub struct PaneTexts {
     pub list_placeholder: String,
 }
 
+/// Whether the article rows show the icon of their feed.
+/// A feed shows none, since all rows would show the same icon.
+/// A folder, even with one feed, "Unfiled" and a source show them.
+pub fn shows_feed_icons(selection: &Selection) -> bool {
+    matches!(selection, Selection::Folder { .. } | Selection::Source(_))
+}
+
 pub fn ui_state(state: &AppState) -> UiState {
     UiState::new(state.sync_running, actions::actions(&state.action_inputs()))
 }
@@ -110,6 +119,7 @@ pub fn apply_pane_texts(window: &AppWindow, texts: &PaneTexts) {
 pub fn refresh(window: &AppWindow, state: &AppState) {
     apply(window, &ui_state(state));
     apply_pane_texts(window, &state.pane_texts());
+    window.set_list_show_icons(shows_feed_icons(&state.action_inputs().selection));
 }
 
 #[cfg(test)]
@@ -237,5 +247,14 @@ mod tests {
         assert_eq!(shown(tips.next_unread), ("Next Unread".into(), String::new()));
         assert_eq!(shown(tips.mark_all_read), ("Mark All Read".into(), String::new()));
         assert_eq!(shown(tips.open_in_browser), ("Open in Browser".into(), String::new()));
+    }
+
+    #[test]
+    fn the_article_rows_show_icons_for_a_folder_unfiled_and_a_source_and_not_for_a_feed() {
+        assert!(shows_feed_icons(&Selection::Folder { source_id: 1, folder_id: 5 }), "a folder");
+        assert!(shows_feed_icons(&Selection::Folder { source_id: 1, folder_id: -1 }), "Unfiled");
+        assert!(shows_feed_icons(&Selection::Source(1)), "a source");
+        assert!(!shows_feed_icons(&Selection::Feed(3)), "a feed");
+        assert!(!shows_feed_icons(&Selection::None), "nothing");
     }
 }

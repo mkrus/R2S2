@@ -1,10 +1,13 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use chrono::{DateTime, Local, TimeZone, Utc};
+use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use tokio::sync::mpsc as tmpsc;
 
 use r2s2_core::db::SqliteStore;
@@ -33,7 +36,9 @@ fn apply_update_to_window(state: &mut AppState, update: UiUpdate, window: &AppWi
 pub(crate) struct AppState {
     store: SqliteStore,
     feed_model: Rc<VecModel<FeedListItem>>,
-    article_model: Rc<VecModel<ArticleItem>>,
+    article_model: Rc<ArticleRows>,
+    /// How the row and the view show a date.
+    dates: DateText,
     tx_cmd: tmpsc::UnboundedSender<SyncCommand>,
     source_states: Vec<SourceState>,
     /// The unread count of each feed, by feed id.
@@ -82,6 +87,7 @@ impl AppState {
         self.feed_unread = feed_unread;
         let listed = listed_feed_ids(&self.source_states);
         self.icons.retain(|id, _| listed.contains(id));
+        self.article_model.forget_unlisted(&listed);
 
         let items = build_feed_items(&self.source_states, &self.feed_unread, &self.icons);
         self.feed_model.set_vec(items);
@@ -255,7 +261,7 @@ impl AppState {
         self.selected = Selection::None;
         self.close_article();
         self.current_articles.clear();
-        self.article_model.set_vec(vec![]);
+        self.article_model.clear();
     }
 
     /// True when the sidebar no longer lists the folder.
@@ -282,13 +288,13 @@ impl AppState {
         self.current_articles = articles
             .inspect_err(|e| log::warn!("reload_articles: {e}"))
             .unwrap_or_default();
-        let names = feed_names(&self.source_states);
-        let items: Vec<ArticleItem> = self
-            .current_articles
-            .iter()
-            .map(|a| article_to_item(a, names.get(&a.feed_id).map_or("", String::as_str)))
-            .collect();
-        self.article_model.set_vec(items);
+        self.article_model.load(
+            &self.current_articles,
+            feed_names(&self.source_states),
+            self.icons.clone(),
+            &self.selection_feed_ids(),
+            &self.dates,
+        );
     }
 
     /// The texts of the headers and the placeholders.
@@ -404,17 +410,31 @@ impl AppState {
         }
         // Update in-memory article list and model.
         for a in self.current_articles.iter_mut() { a.is_read = true; }
-        for i in 0..self.article_model.row_count() {
-            if let Some(mut item) = self.article_model.row_data(i)
-                && !item.is_read
-            {
-                item.is_read = true;
-                self.article_model.set_row_data(i, item);
-            }
-        }
+        self.article_model.mark_all_read();
         // Zero out unread counts in the sidebar.
         self.reload_sidebar();
         true
+    }
+
+    /// The ids of the feeds that the selection lists.
+    fn selection_feed_ids(&self) -> HashSet<i64> {
+        let feeds_of = |keep: &dyn Fn(&SourceState, &r2s2_core::model::FolderState) -> bool| -> HashSet<i64> {
+            self.source_states
+                .iter()
+                .flat_map(|ss| ss.folder_states.iter().map(move |fs| (ss, fs)))
+                .filter(|(ss, fs)| keep(ss, fs))
+                .flat_map(|(_, fs)| &fs.feeds)
+                .map(|f| f.id)
+                .collect()
+        };
+        match self.selected {
+            Selection::Feed(id) => HashSet::from([id]),
+            Selection::Folder { source_id, folder_id } => {
+                feeds_of(&|_, fs| fs.folder.id == folder_id && fs.folder.source_id == source_id)
+            }
+            Selection::Source(source_id) => feeds_of(&|ss, _| ss.source.id == source_id),
+            Selection::None => HashSet::new(),
+        }
     }
 
     fn selection_shows_feed(&self, feed_id: i64) -> bool {
@@ -456,14 +476,7 @@ impl AppState {
                 {
                     feed.title = Some(title.clone());
                 }
-                for i in 0..self.article_model.row_count() {
-                    if let Some(mut item) = self.article_model.row_data(i)
-                        && item.feed_id == feed_id as i32
-                    {
-                        item.feed_name = title.as_str().into();
-                        self.article_model.set_row_data(i, item);
-                    }
-                }
+                self.article_model.set_feed_name(feed_id, &title);
                 for i in 0..self.feed_model.row_count() {
                     if let Some(mut item) = self.feed_model.row_data(i)
                         && item.kind == SidebarKind::Feed
@@ -496,15 +509,7 @@ impl AppState {
             a.is_read = true;
         }
 
-        for i in 0..self.article_model.row_count() {
-            if let Some(mut item) = self.article_model.row_data(i)
-                && item.id == article_id as i32
-            {
-                item.is_read = true;
-                self.article_model.set_row_data(i, item);
-                break;
-            }
-        }
+        self.article_model.mark_read(article_id);
 
         let feed_id = self
             .current_articles
@@ -690,11 +695,7 @@ fn select_article_in_window(state: &RefCell<AppState>, window: &AppWindow, id: i
     let article = s.current_articles[row].clone();
     let title: SharedString = article.title.clone().unwrap_or_default().into();
     let body = rich_text::article_body(article.body.as_deref().unwrap_or_default());
-    let pub_at: SharedString = article
-        .published_at
-        .map(|dt| dt.format("%b %d, %Y").to_string())
-        .unwrap_or_default()
-        .into();
+    let pub_at: SharedString = (s.dates.view)(article.published_at).into();
     s.open_article(id as i64, article.link.clone());
     if let Err(e) = s.store.session_save("selected_article_id", &id.to_string()) {
         log::warn!("session_save: {e}");
@@ -1396,19 +1397,238 @@ fn feed_names(source_states: &[SourceState]) -> HashMap<i64, String> {
         .collect()
 }
 
-pub fn article_to_item(article: &Article, feed_name: &str) -> ArticleItem {
-    ArticleItem {
-        id: article.id as i32,
-        feed_id: article.feed_id as i32,
-        feed_name: feed_name.into(),
-        title: article.title.clone().unwrap_or_default().into(),
-        published_at: article
-            .published_at
-            .map(|dt| dt.format("%b %d, %Y").to_string())
-            .unwrap_or_default()
-            .into(),
-        is_read: article.is_read,
-        is_starred: article.is_starred,
+// ── Article rows ──────────────────────────────────────────────────────────────
+
+/// The time of an article on the top line of its row.
+/// An article from the local day of `now` gives its time, such as "20:05".
+/// Any other day gives its date, such as "Jun 05, 2024".
+/// An article with no date gives an empty text.
+fn row_time<Tz: TimeZone>(published: Option<DateTime<Utc>>, now: DateTime<Utc>, tz: &Tz) -> String
+where
+    Tz::Offset: Display,
+{
+    let Some(published) = published else { return String::new() };
+    let (published, now) = (published.with_timezone(tz), now.with_timezone(tz));
+    if published.date_naive() == now.date_naive() {
+        published.format("%H:%M").to_string()
+    } else {
+        published.format("%b %d, %Y").to_string()
+    }
+}
+
+/// The date of an article in the view, in the zone `tz`: always the date.
+fn view_date<Tz: TimeZone>(published: Option<DateTime<Utc>>, tz: &Tz) -> String
+where
+    Tz::Offset: Display,
+{
+    published.map(|dt| dt.with_timezone(tz).format("%b %d, %Y").to_string()).unwrap_or_default()
+}
+
+/// A function from an optional date, and the time of the list load, to a text.
+type RowTime = Box<dyn Fn(Option<DateTime<Utc>>, DateTime<Utc>) -> String>;
+
+/// How the app shows the date of an article.
+pub(crate) struct DateText {
+    /// The clock, read once when the list loads.
+    now: Box<dyn Fn() -> DateTime<Utc>>,
+    /// The time or the date on a row, set when the list loads.
+    row: RowTime,
+    /// The date in the article view.
+    view: Box<dyn Fn(Option<DateTime<Utc>>) -> String>,
+}
+
+impl DateText {
+    /// The clock and the time zone of the machine.
+    pub(crate) fn local() -> Self {
+        Self::new(Utc::now, Local)
+    }
+
+    fn new<Tz>(now: impl Fn() -> DateTime<Utc> + 'static, tz: Tz) -> Self
+    where
+        Tz: TimeZone + Clone + 'static,
+        Tz::Offset: Display,
+    {
+        let view_tz = tz.clone();
+        Self {
+            now: Box::new(now),
+            row: Box::new(move |published, now| row_time(published, now, &tz)),
+            view: Box::new(move |published| view_date(published, &view_tz)),
+        }
+    }
+}
+
+/// What a row keeps of an article.
+struct RowData {
+    id: i64,
+    feed_id: i64,
+    title: String,
+    time: String,
+    is_read: bool,
+    is_starred: bool,
+    /// The first 4 KB of the stored text.
+    text: String,
+    /// The stored text is longer than `text`.
+    truncated: bool,
+}
+
+/// The summary of an article, kept while its text is the same.
+struct CachedSummary {
+    feed_id: i64,
+    hash: u64,
+    summary: String,
+}
+
+fn hash_of(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The model of the article list.
+/// A row is built when the list asks for it, so the summary of a row that is never shown is never parsed.
+#[derive(Default)]
+pub(crate) struct ArticleRows {
+    rows: RefCell<Vec<RowData>>,
+    names: RefCell<HashMap<i64, String>>,
+    icons: RefCell<HashMap<i64, slint::Image>>,
+    summaries: RefCell<HashMap<i64, CachedSummary>>,
+    parses: Cell<usize>,
+    notify: ModelNotify,
+}
+
+impl ArticleRows {
+    /// Show these articles.
+    /// The cache drops the summaries of the articles in `covered` feeds that the list no longer holds.
+    fn load(
+        &self,
+        articles: &[Article],
+        names: HashMap<i64, String>,
+        icons: HashMap<i64, slint::Image>,
+        covered: &HashSet<i64>,
+        dates: &DateText,
+    ) {
+        let now = (dates.now)();
+        let held: HashSet<i64> = articles.iter().map(|a| a.id).collect();
+        self.summaries.borrow_mut().retain(|id, cached| !covered.contains(&cached.feed_id) || held.contains(id));
+        *self.rows.borrow_mut() = articles
+            .iter()
+            .map(|a| {
+                let (head, truncated) = rich_text::read_head(a.body.as_deref().unwrap_or_default());
+                RowData {
+                    id: a.id,
+                    feed_id: a.feed_id,
+                    title: a.title.clone().unwrap_or_default(),
+                    time: (dates.row)(a.published_at, now),
+                    is_read: a.is_read,
+                    is_starred: a.is_starred,
+                    text: head.to_string(),
+                    truncated,
+                }
+            })
+            .collect();
+        *self.names.borrow_mut() = names;
+        *self.icons.borrow_mut() = icons;
+        self.notify.reset();
+    }
+
+    /// Show no article.
+    fn clear(&self) {
+        self.rows.borrow_mut().clear();
+        self.notify.reset();
+    }
+
+    /// Forget the summaries of the articles of feeds that no source lists.
+    fn forget_unlisted(&self, listed: &HashSet<i64>) {
+        self.summaries.borrow_mut().retain(|_, cached| listed.contains(&cached.feed_id));
+    }
+
+    fn mark_read(&self, article_id: i64) {
+        let row = self.rows.borrow().iter().position(|r| r.id == article_id);
+        if let Some(row) = row {
+            self.rows.borrow_mut()[row].is_read = true;
+            self.notify.row_changed(row);
+        }
+    }
+
+    fn mark_all_read(&self) {
+        let unread: Vec<usize> =
+            self.rows.borrow().iter().enumerate().filter(|(_, r)| !r.is_read).map(|(i, _)| i).collect();
+        for row in unread {
+            self.rows.borrow_mut()[row].is_read = true;
+            self.notify.row_changed(row);
+        }
+    }
+
+    fn set_feed_name(&self, feed_id: i64, name: &str) {
+        self.names.borrow_mut().insert(feed_id, name.to_string());
+        let rows: Vec<usize> =
+            self.rows.borrow().iter().enumerate().filter(|(_, r)| r.feed_id == feed_id).map(|(i, _)| i).collect();
+        for row in rows {
+            self.notify.row_changed(row);
+        }
+    }
+
+    /// The summary of a row, parsed only when the cache has none for its text.
+    fn summary(&self, row: &RowData) -> String {
+        if row.text.is_empty() {
+            return String::new();
+        }
+        let hash = hash_of(&row.text) ^ u64::from(row.truncated);
+        let mut summaries = self.summaries.borrow_mut();
+        if let Some(cached) = summaries.get(&row.id)
+            && cached.hash == hash
+        {
+            return cached.summary.clone();
+        }
+        self.parses.set(self.parses.get() + 1);
+        let summary = rich_text::head_summary(&row.text, row.truncated);
+        summaries.insert(row.id, CachedSummary { feed_id: row.feed_id, hash, summary: summary.clone() });
+        summary
+    }
+
+    /// How many summaries were parsed.
+    #[cfg(test)]
+    pub(crate) fn parse_count(&self) -> usize {
+        self.parses.get()
+    }
+
+    #[cfg(test)]
+    fn cached_summaries(&self) -> usize {
+        self.summaries.borrow().len()
+    }
+}
+
+impl Model for ArticleRows {
+    type Data = ArticleItem;
+
+    fn row_count(&self) -> usize {
+        self.rows.borrow().len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<ArticleItem> {
+        let rows = self.rows.borrow();
+        let r = rows.get(row)?;
+        let icons = self.icons.borrow();
+        Some(ArticleItem {
+            id: r.id as i32,
+            feed_id: r.feed_id as i32,
+            feed_name: self.names.borrow().get(&r.feed_id).map_or("", String::as_str).into(),
+            title: r.title.as_str().into(),
+            summary: self.summary(r).into(),
+            published_at: r.time.as_str().into(),
+            icon: icons.get(&r.feed_id).cloned().unwrap_or_default(),
+            has_icon: icons.contains_key(&r.feed_id),
+            is_read: r.is_read,
+            is_starred: r.is_starred,
+        })
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }
 
@@ -1590,7 +1810,7 @@ pub fn run() -> anyhow::Result<()> {
     let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel::<SyncCommand>();
 
     let feed_model: Rc<VecModel<FeedListItem>> = Rc::new(VecModel::default());
-    let article_model: Rc<VecModel<ArticleItem>> = Rc::new(VecModel::default());
+    let article_model = Rc::new(ArticleRows::default());
 
     let window = AppWindow::new()?;
     // Before the first layout, which reads the shown widths and the colors.
@@ -1605,6 +1825,7 @@ pub fn run() -> anyhow::Result<()> {
         store,
         feed_model,
         article_model,
+        dates: DateText::local(),
         tx_cmd,
         source_states: Vec::new(),
         feed_unread: HashMap::new(),
@@ -1806,12 +2027,26 @@ mod tests {
 
     use super::*;
 
+    /// The local time of the tests is 12:00 on 2026-06-10, in a zone 2 hours ahead of UTC.
+    fn test_now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 6, 10, 10, 0, 0).unwrap()
+    }
+
+    fn test_zone() -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(2 * 3600).unwrap()
+    }
+
+    fn test_dates() -> DateText {
+        DateText::new(test_now, test_zone())
+    }
+
     fn test_state() -> AppState {
         let (tx_cmd, _rx_cmd) = tmpsc::unbounded_channel();
         let mut state = AppState {
             store: SqliteStore::open_in_memory().unwrap(),
             feed_model: Rc::new(VecModel::default()),
-            article_model: Rc::new(VecModel::default()),
+            article_model: Rc::new(ArticleRows::default()),
+            dates: test_dates(),
             tx_cmd,
             source_states: Vec::new(),
             feed_unread: HashMap::new(),
@@ -5113,5 +5348,307 @@ mod tests {
         );
         let unfiled = unfiled_rows(&s);
         assert_eq!(unfiled.iter().map(|row| row.indent).collect::<Vec<_>>(), [1, 1]);
+    }
+
+    // ── Article rows ──────────────────────────────────────────────────────────
+
+    fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(year, month, day, hour, minute, 0).unwrap()
+    }
+
+    #[test]
+    fn a_row_shows_the_time_of_a_local_day_that_is_today_and_the_date_of_another_day() {
+        let (now, zone) = (test_now(), test_zone());
+        assert_eq!(row_time(Some(utc(2026, 6, 10, 18, 5)), now, &zone), "20:05");
+        assert_eq!(row_time(Some(utc(2024, 6, 5, 18, 5)), now, &zone), "Jun 05, 2024");
+        assert_eq!(row_time(Some(utc(2026, 6, 12, 8, 0)), now, &zone), "Jun 12, 2026", "a future day");
+        assert_eq!(row_time(None, now, &zone), "");
+    }
+
+    #[test]
+    fn the_row_text_follows_the_local_day_and_not_the_utc_day() {
+        let (now, zone) = (test_now(), test_zone());
+        // The UTC day is the 9th, and the local day is the 10th.
+        assert_eq!(row_time(Some(utc(2026, 6, 9, 23, 30)), now, &zone), "01:30");
+        // The UTC day is the 10th, and the local day is the 11th.
+        assert_eq!(row_time(Some(utc(2026, 6, 10, 22, 30)), now, &zone), "Jun 11, 2026");
+    }
+
+    #[test]
+    fn the_minute_before_local_midnight_is_yesterday_and_the_minute_after_is_today() {
+        let (now, zone) = (test_now(), test_zone());
+        assert_eq!(row_time(Some(utc(2026, 6, 9, 21, 59)), now, &zone), "Jun 09, 2026");
+        assert_eq!(row_time(Some(utc(2026, 6, 9, 22, 0)), now, &zone), "00:00");
+        assert_eq!(row_time(Some(utc(2026, 6, 10, 21, 59)), now, &zone), "23:59");
+        assert_eq!(row_time(Some(utc(2026, 6, 10, 22, 0)), now, &zone), "Jun 11, 2026");
+    }
+
+    #[test]
+    fn the_view_date_is_always_the_local_date_even_for_today() {
+        let zone = test_zone();
+        assert_eq!(view_date(Some(utc(2026, 6, 10, 18, 5)), &zone), "Jun 10, 2026");
+        assert_eq!(view_date(Some(utc(2026, 6, 10, 22, 30)), &zone), "Jun 11, 2026", "the local day");
+        assert_eq!(view_date(None, &zone), "");
+    }
+
+    fn rows_article(id: i64, feed_id: i64, body: &str) -> Article {
+        Article { id, feed_id, title: Some(format!("T{id}")), body: Some(body.into()), ..article(feed_id, &format!("g{id}")) }
+    }
+
+    fn load_rows(rows: &ArticleRows, articles: &[Article], covered: &[i64]) {
+        let covered = covered.iter().copied().collect();
+        rows.load(articles, HashMap::new(), HashMap::new(), &covered, &test_dates());
+    }
+
+    fn many_articles(count: i64) -> Vec<Article> {
+        (1..=count).map(|id| rows_article(id, 1, &format!("**Body** of {id}"))).collect()
+    }
+
+    #[test]
+    fn a_list_of_1000_articles_parses_only_the_rows_that_are_asked_for() {
+        let rows = ArticleRows::default();
+        load_rows(&rows, &many_articles(1000), &[1]);
+        assert_eq!(rows.row_count(), 1000);
+        assert_eq!(rows.parse_count(), 0);
+
+        let summaries: Vec<_> = (0..3).map(|i| rows.row_data(i).unwrap().summary.to_string()).collect();
+
+        assert_eq!(summaries, ["Body of 1", "Body of 2", "Body of 3"]);
+        assert_eq!(rows.parse_count(), 3);
+        for i in 0..3 {
+            rows.row_data(i);
+        }
+        assert_eq!(rows.parse_count(), 3, "the same rows again parse nothing");
+    }
+
+    #[test]
+    fn a_reload_parses_only_a_row_whose_stored_text_changed() {
+        let rows = ArticleRows::default();
+        let mut articles = many_articles(3);
+        load_rows(&rows, &articles, &[1]);
+        (0..3).for_each(|i| drop(rows.row_data(i)));
+        assert_eq!(rows.parse_count(), 3);
+
+        load_rows(&rows, &articles, &[1]);
+        (0..3).for_each(|i| drop(rows.row_data(i)));
+        assert_eq!(rows.parse_count(), 3, "an unchanged article is not parsed again");
+
+        articles[1].body = Some("new text".into());
+        load_rows(&rows, &articles, &[1]);
+        let shown: Vec<_> = (0..3).map(|i| rows.row_data(i).unwrap().summary.to_string()).collect();
+        assert_eq!(rows.parse_count(), 4);
+        assert_eq!(shown, ["Body of 1", "new text", "Body of 3"]);
+    }
+
+    #[test]
+    fn the_cache_drops_articles_that_a_list_no_longer_holds_and_keeps_those_of_another_list() {
+        let rows = ArticleRows::default();
+        let (one, two, other) = (rows_article(1, 1, "a"), rows_article(2, 1, "b"), rows_article(3, 2, "c"));
+        load_rows(&rows, &[one.clone(), two], &[1]);
+        (0..2).for_each(|i| drop(rows.row_data(i)));
+        load_rows(&rows, std::slice::from_ref(&other), &[2]);
+        drop(rows.row_data(0));
+        assert_eq!(rows.cached_summaries(), 3, "a selection of another list keeps the entries");
+
+        load_rows(&rows, std::slice::from_ref(&one), &[1]);
+
+        assert_eq!(rows.cached_summaries(), 2, "article 2 is gone, article 3 belongs to another list");
+        let parses = rows.parse_count();
+        drop(rows.row_data(0));
+        assert_eq!(rows.parse_count(), parses, "the entry of article 1 stayed");
+    }
+
+    #[test]
+    fn removing_a_feed_drops_the_cached_summaries_of_its_articles() {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.store.upsert_articles(&[rows_article(0, feed, "text")]).unwrap();
+        s.reload_sidebar();
+        s.load_feed(feed);
+        drop(s.article_model.row_data(0));
+        assert_eq!(s.article_model.cached_summaries(), 1);
+
+        s.remove_feed(feed, None).unwrap();
+
+        assert_eq!(s.article_model.cached_summaries(), 0);
+    }
+
+    #[test]
+    fn a_row_with_no_text_has_no_summary_and_parses_nothing() {
+        let rows = ArticleRows::default();
+        let mut bare = rows_article(1, 1, "");
+        load_rows(&rows, std::slice::from_ref(&bare), &[1]);
+        assert_eq!(rows.row_data(0).unwrap().summary, "");
+        bare.body = None;
+        load_rows(&rows, &[bare], &[1]);
+        assert_eq!(rows.row_data(0).unwrap().summary, "");
+        assert_eq!(rows.parse_count(), 0);
+    }
+
+    #[test]
+    fn article_rows_take_their_icons_from_the_cache() {
+        let mut s = test_state();
+        let with = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let without = s.store.insert_feed("https://b.example/feed", None).unwrap();
+        s.store.upsert_articles(&[article(with, "w"), article(without, "n")]).unwrap();
+        s.reload_sidebar();
+        s.icons.insert(with, slint::Image::load_from_data(&PNG_3X2, Some("png")).unwrap());
+
+        s.load_folder(LOCAL_SOURCE_ID, UNFILED_FOLDER_ID);
+
+        let shown = |feed: i64| s.article_model.iter().find(|item| item.feed_id == feed as i32).unwrap();
+        assert!(shown(with).has_icon);
+        assert_eq!((shown(with).icon.size().width, shown(with).icon.size().height), (3, 2));
+        assert!(!shown(without).has_icon);
+    }
+
+    #[test]
+    fn a_row_holds_the_time_text_and_the_feed_name() {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let today = Article { published_at: Some(utc(2026, 6, 10, 18, 5)), ..article(feed, "today") };
+        let old = Article { published_at: Some(utc(2024, 6, 5, 18, 5)), ..article(feed, "old") };
+        s.store.upsert_articles(&[today, old, article(feed, "undated")]).unwrap();
+        s.reload_sidebar();
+
+        s.load_feed(feed);
+
+        let shown: HashMap<String, String> =
+            s.article_model.iter().map(|item| (item.title.to_string(), item.published_at.to_string())).collect();
+        assert_eq!(shown["today"], "20:05");
+        assert_eq!(shown["old"], "Jun 05, 2024");
+        assert_eq!(shown["undated"], "");
+        assert!(s.article_model.iter().all(|item| item.feed_name == "https://a.example/feed"));
+    }
+
+    #[test]
+    fn the_article_view_shows_the_full_local_date_and_none_for_an_article_with_no_date() {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let today = Article { published_at: Some(utc(2026, 6, 10, 18, 5)), ..article(feed, "today") };
+        s.store.upsert_articles(&[today, article(feed, "undated")]).unwrap();
+        s.reload_sidebar();
+        s.load_feed(feed);
+        let id_of = |s: &AppState, title: &str| s.current_articles.iter().find(|a| a.title.as_deref() == Some(title)).unwrap().id;
+        let (today_id, undated_id) = (id_of(&s, "today"), id_of(&s, "undated"));
+        let state = RefCell::new(s);
+        let window = crate::ui_test::new_window();
+
+        select_article_in_window(&state, &window, today_id as i32);
+        assert_eq!(window.get_article_published_at(), "Jun 10, 2026");
+
+        select_article_in_window(&state, &window, undated_id as i32);
+        assert_eq!(window.get_article_published_at(), "");
+    }
+
+    /// Whether the window shows article icons after `select` changes the selection.
+    fn icons_shown_for(s: &mut AppState, select: impl Fn(&mut AppState)) -> bool {
+        let window = crate::ui_test::new_window();
+        select(s);
+        ui_state::refresh(&window, s);
+        window.get_list_show_icons()
+    }
+
+    #[test]
+    fn the_article_rows_show_icons_for_a_folder_unfiled_and_a_source_and_not_for_a_feed() {
+        for sources in [1, 2] {
+            let mut s = test_state();
+            let folder = s.store.insert_folder("News").unwrap();
+            let in_folder = s.store.insert_feed("https://a.example/feed", Some(folder)).unwrap();
+            let unfiled = s.store.insert_feed("https://b.example/feed", None).unwrap();
+            if sources == 2 {
+                let second = second_source(&s);
+                s.store.insert_feed_in_source("https://c.example/feed", None, second).unwrap();
+            }
+            s.reload_sidebar();
+
+            assert!(!icons_shown_for(&mut s, |_| {}), "nothing selected");
+            assert!(!icons_shown_for(&mut s, |s| s.select_feed(in_folder)), "a feed, {sources} sources");
+            assert!(!icons_shown_for(&mut s, |s| s.select_feed(unfiled)), "an unfiled feed");
+            assert!(icons_shown_for(&mut s, |s| s.select_folder(LOCAL_SOURCE_ID, folder)), "a folder with one feed");
+            assert!(
+                icons_shown_for(&mut s, |s| s.select_folder(LOCAL_SOURCE_ID, UNFILED_FOLDER_ID)),
+                "Unfiled, {sources} sources"
+            );
+            assert!(icons_shown_for(&mut s, |s| s.select_source(LOCAL_SOURCE_ID)), "a source, {sources} sources");
+        }
+    }
+
+    #[test]
+    fn a_window_with_a_list_of_1000_articles_parses_far_fewer_rows() {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let articles: Vec<Article> = (0..1000)
+            .map(|i| Article { guid: format!("g{i}"), ..rows_article(0, feed, &format!("Body {i}")) })
+            .collect();
+        s.store.upsert_articles(&articles).unwrap();
+        s.reload_sidebar();
+        s.load_feed(feed);
+        assert_eq!(s.article_model.row_count(), 1000);
+        let window = crate::ui_test::new_window();
+        window.set_article_items(ModelRc::from(s.article_model.clone()));
+        crate::ui_test::show(&window);
+
+        let parsed = s.article_model.parse_count();
+
+        assert!(parsed > 0, "the visible rows have a summary");
+        assert!(parsed < 30, "{parsed} of 1000 rows were parsed");
+    }
+
+    #[test]
+    fn one_load_reads_the_clock_once_so_all_rows_share_one_today() {
+        let calls = Rc::new(Cell::new(0));
+        let clock = calls.clone();
+        // Each reading is a day later than the one before.
+        let dates = DateText::new(
+            move || {
+                clock.set(clock.get() + 1);
+                test_now() + chrono::Duration::days(clock.get())
+            },
+            test_zone(),
+        );
+        let published = Some(utc(2026, 6, 11, 10, 5));
+        let articles: Vec<Article> =
+            (1..=3).map(|id| Article { published_at: published, ..rows_article(id, 1, "x") }).collect();
+        let rows = ArticleRows::default();
+
+        rows.load(&articles, HashMap::new(), HashMap::new(), &HashSet::new(), &dates);
+
+        assert_eq!(calls.get(), 1);
+        let times: Vec<_> = rows.iter().map(|item| item.published_at.to_string()).collect();
+        assert_eq!(times, ["12:05", "12:05", "12:05"]);
+    }
+
+    #[test]
+    fn a_text_that_grows_past_4_kb_with_the_same_head_is_parsed_again() {
+        let head = format!("{}\n{}", "a".repeat(100), "b".repeat(3995));
+        assert_eq!(head.len(), 4096);
+        let rows = ArticleRows::default();
+        let mut article = rows_article(1, 1, &head);
+        load_rows(&rows, std::slice::from_ref(&article), &[1]);
+        let whole = rows.row_data(0).unwrap().summary.to_string();
+        assert!(whole.contains('b'), "a text of 4096 bytes is read whole");
+
+        article.body = Some(format!("{head}{}", "c".repeat(100)));
+        load_rows(&rows, &[article], &[1]);
+        let cut = rows.row_data(0).unwrap().summary.to_string();
+
+        assert_eq!(rows.parse_count(), 2);
+        assert_eq!(cut, "a".repeat(100), "a longer text is cut at the last line break");
+    }
+
+    #[test]
+    fn a_click_on_a_sidebar_row_sets_whether_the_article_rows_show_icons() {
+        let f = sidebar_fixture();
+        assert!(!f.window.get_list_show_icons());
+
+        f.click_row(SidebarKind::Folder, f.folder);
+        assert!(f.window.get_list_show_icons(), "a folder");
+
+        f.click_row(SidebarKind::Feed, f.feed);
+        assert!(!f.window.get_list_show_icons(), "a feed");
+
+        f.click_row(SidebarKind::Source, f.second);
+        assert!(f.window.get_list_show_icons(), "a source, with two sources");
     }
 }

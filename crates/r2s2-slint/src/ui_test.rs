@@ -464,11 +464,6 @@ mod tests {
         element.testable_property_value(name).unwrap_or_else(|| panic!("no property {name}")).into()
     }
 
-    /// The two texts that an article row draws on its second line.
-    fn second_line(row: &ElementHandle) -> String {
-        property(row, "name-text") + &property(row, "tail-text")
-    }
-
     fn hex(color: slint::Color) -> String {
         format!(
             "#{:02x}{:02x}{:02x}{:02x}",
@@ -1937,6 +1932,7 @@ mod tests {
             published_at: "Jan 02, 2026".into(),
             is_read: read,
             is_starred: false,
+            ..Default::default()
         }
     }
 
@@ -2083,146 +2079,433 @@ mod tests {
         assert!(first() < list.absolute_position().y, "a scrolled row is clipped at the list, not at the header");
     }
 
-    #[test]
-    fn the_article_rows_are_48_pixels_high() {
+    /// A time text that is wide, so that a list of the minimum width has little room for the name.
+    const WIDE_TIME: &str = "Wednesday, September 30, 2026";
+
+    fn row_at(window: &AppWindow, index: usize) -> ElementHandle {
+        by_id(window, "ArticleList::row").remove(index)
+    }
+
+    /// The x of an element from the left edge of its row.
+    fn x_in_row(window: &AppWindow, element: &ElementHandle) -> f32 {
+        element.absolute_position().x - row_at(window, 0).absolute_position().x
+    }
+
+    fn text_of(window: &AppWindow, id: &str) -> ElementHandle {
+        by_id(window, &format!("ArticleList::{id}")).remove(0)
+    }
+
+    fn right_edge(element: &ElementHandle) -> f32 {
+        element.absolute_position().x + element.size().width
+    }
+
+    fn flag(element: &ElementHandle, name: &str) -> bool {
+        property(element, name) == "true"
+    }
+
+    fn number(element: &ElementHandle, name: &str) -> f32 {
+        property(element, name).parse().unwrap()
+    }
+
+    /// A window that shows one article row, with no icons.
+    fn window_with_row(row: crate::ArticleItem) -> AppWindow {
         let window = new_window();
-        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", true)]);
+        set_articles(&window, vec![row]);
         show(&window);
-
-        let heights: Vec<f32> = list_items(&window).iter().map(|row| row.size().height).collect();
-
-        assert_eq!(heights, [48.0, 48.0]);
+        window
     }
 
     #[test]
-    fn an_unread_row_has_an_8_pixel_dot_before_a_bold_title() {
+    fn the_article_rows_are_90_pixels_high_with_padding_10_10_and_12() {
+        let window = new_window();
+        let dated = crate::ArticleItem { published_at: "20:05".into(), ..article_row(2, "Two", true) };
+        set_articles(&window, vec![article_row(1, "One", false), dated]);
+        show(&window);
+
+        let heights: Vec<f32> = list_items(&window).iter().map(|row| row.size().height).collect();
+        assert_eq!(heights, [90.0, 90.0]);
+
+        let row = row_at(&window, 0);
+        let (top, right) = (row.absolute_position().y, right_edge(&row));
+        let column = text_of(&window, "col");
+        assert_eq!(column.absolute_position().y, top + 10.0, "padding at the top");
+        assert_eq!(column.size().height, 90.0 - 10.0 - 10.0, "padding at the bottom");
+        assert_eq!(right_edge(&column), right - 12.0, "padding at the right");
+        assert_eq!(right_edge(&text_of(&window, "time")), right - 12.0, "the time ends at the padding");
+    }
+
+    #[test]
+    fn the_dot_is_8_pixels_in_a_20_pixel_gutter_and_on_the_top_line_and_a_read_row_keeps_the_gutter() {
         let window = new_window();
         set_articles(&window, vec![article_row(1, "Unread", false), article_row(2, "Read", true)]);
         show(&window);
 
+        let gutters = by_id(&window, "ArticleList::gutter");
+        assert_eq!(gutters.iter().map(|g| g.size().width).collect::<Vec<_>>(), [20.0, 20.0]);
         let dots = by_id(&window, "ArticleList::dot");
         assert_eq!(dots.len(), 1, "a read row has no dot");
-        assert_eq!((dots[0].size().width, dots[0].size().height), (8.0, 8.0));
+        assert_eq!(size_of(&dots[0]), (8.0, 8.0));
+        let center_x = |e: &ElementHandle| e.absolute_position().x + e.size().width / 2.0;
+        let center_y = |e: &ElementHandle| e.absolute_position().y + e.size().height / 2.0;
+        assert_eq!(center_x(&dots[0]), center_x(&gutters[0]), "centered in the gutter");
+        let top_line = by_id(&window, "ArticleList::top-line").remove(0);
+        assert_eq!(size_of(&top_line).1, 16.0);
+        assert_eq!(center_y(&dots[0]), center_y(&top_line), "centered on the top line");
         let titles = by_id(&window, "ArticleList::title");
-        assert!(dots[0].absolute_position().x + 8.0 <= titles[0].absolute_position().x, "before the title");
+        assert_eq!(titles[0].absolute_position().x, titles[1].absolute_position().x, "a read title lines up");
         let rows = by_id(&window, "ArticleList::row");
         assert_eq!(property(&rows[0], "title-weight"), "700");
         assert_eq!(property(&rows[1], "title-weight"), "400");
-        assert_eq!(
-            titles[0].absolute_position().x,
-            titles[1].absolute_position().x,
-            "a read title lines up with an unread one"
-        );
-        let row_top = rows[0].absolute_position().y;
-        assert!(dots[0].absolute_position().y >= row_top && dots[0].absolute_position().y + 8.0 <= row_top + 48.0);
-        let middle = |e: &ElementHandle| e.absolute_position().y + e.size().height / 2.0;
-        assert!((middle(&dots[0]) - middle(&titles[0])).abs() <= 0.5, "the dot is centered on the title line");
     }
 
     #[test]
-    fn a_row_describes_its_state_its_feed_and_its_date_at_every_list_width() {
-        let window = new_window();
-        let no_feed = crate::ArticleItem { feed_name: "".into(), ..article_row(3, "Three", true) };
-        let no_date = crate::ArticleItem { published_at: "".into(), ..article_row(4, "Four", false) };
-        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", true), no_feed, no_date]);
-        show(&window);
-        resize(&window, 1100);
-        let descriptions = |window: &AppWindow| -> Vec<String> {
-            list_items(window).iter().map(|row| row.accessible_description().unwrap_or_default().to_string()).collect()
-        };
-        let expected = ["Unread, Alpha, Jan 02, 2026", "Alpha, Jan 02, 2026", "Jan 02, 2026", "Unread, Alpha"];
-
-        window.set_article_list_width(320.0);
-        assert_eq!(descriptions(&window), expected);
-        window.set_article_list_width(160.0);
-        assert_eq!(descriptions(&window), expected, "the description keeps the feed name in a narrow list");
-    }
-
-    #[test]
-    fn a_read_row_loses_its_dot_and_its_bold() {
+    fn a_read_row_loses_its_dot_and_its_bold_and_keeps_its_gutter() {
         let window = new_window();
         let model = Rc::new(VecModel::from(vec![article_row(1, "One", false)]));
         window.set_article_items(ModelRc::from(model.clone()));
         show(&window);
         assert_eq!(by_id(&window, "ArticleList::dot").len(), 1);
+        let title_x = text_of(&window, "title").absolute_position().x;
 
         model.set_row_data(0, article_row(1, "One", true));
 
         assert_eq!(by_id(&window, "ArticleList::dot").len(), 0);
-        assert_eq!(property(&by_id(&window, "ArticleList::row")[0], "title-weight"), "400");
+        assert_eq!(property(&row_at(&window, 0), "title-weight"), "400");
+        assert_eq!(text_of(&window, "title").absolute_position().x, title_x);
+        assert_eq!(size_of(&text_of(&window, "gutter")).0, 20.0);
     }
 
     #[test]
-    fn the_second_line_shows_the_feed_name_and_the_date_in_a_list_of_240_pixels_or_more() {
+    fn the_icon_is_46_pixels_with_radius_8_and_10_pixels_before_the_text() {
         let window = new_window();
-        set_articles(&window, vec![article_row(1, "One", false)]);
+        window.set_list_show_icons(true);
+        let mut row = article_row(1, "One", false);
+        row.icon = sample_icon(64, 64);
+        row.has_icon = true;
+        set_articles(&window, vec![row]);
         show(&window);
-        resize(&window, 1100);
 
-        window.set_article_list_width(240.0);
-        assert_eq!(shown(&window).1, 240.0);
-        assert_eq!(second_line(&by_id(&window, "ArticleList::row")[0]), "Alpha · Jan 02, 2026");
-
-        window.set_article_list_width(320.0);
-        assert_eq!(second_line(&by_id(&window, "ArticleList::row")[0]), "Alpha · Jan 02, 2026");
+        let icon = text_of(&window, "icon");
+        assert_eq!(size_of(&icon), (46.0, 46.0));
+        assert_eq!(property(&icon, "corner"), "8");
+        assert_eq!(x_in_row(&window, &icon), 20.0, "right after the gutter");
+        assert_eq!(x_in_row(&window, &text_of(&window, "col")), 20.0 + 46.0 + 10.0);
+        assert_eq!(icon.absolute_position().y, row_at(&window, 0).absolute_position().y + 10.0, "at the top padding");
     }
 
     #[test]
-    fn the_second_line_shows_the_date_only_in_a_list_under_240_pixels() {
+    fn the_icon_and_its_slot_show_only_while_show_icons_is_true() {
         let window = new_window();
-        set_articles(&window, vec![article_row(1, "One", false)]);
+        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", true)]);
         show(&window);
+
+        assert_eq!(by_id(&window, "ArticleList::icon").len(), 0, "no icon while show-icons is false");
+        assert_eq!(x_in_row(&window, &text_of(&window, "title")), 20.0, "the text starts after the gutter");
+
+        window.set_list_show_icons(true);
+
+        assert_eq!(by_id(&window, "ArticleList::icon").len(), 2);
+        assert_eq!(x_in_row(&window, &text_of(&window, "title")), 76.0);
+
+        window.set_list_show_icons(false);
+        assert_eq!(by_id(&window, "ArticleList::icon").len(), 0);
+        assert_eq!(x_in_row(&window, &text_of(&window, "title")), 20.0);
+    }
+
+    #[test]
+    fn a_row_with_no_icon_shows_the_glyph_and_a_row_with_an_icon_shows_it_as_given() {
+        let window = new_window();
+        window.set_list_show_icons(true);
+        let mut with = article_row(1, "With", false);
+        with.icon = sample_icon(16, 16);
+        with.has_icon = true;
+        set_articles(&window, vec![with, article_row(2, "Without", false)]);
+        show(&window);
+
+        assert_eq!(by_id(&window, "SiteIcon::art").len(), 1);
+        assert_eq!(by_id(&window, "SiteIcon::glyph").len(), 1);
+        assert_eq!(size_of(&find_by_id(&window, "SiteIcon::art")), (46.0, 46.0), "a 16 pixel icon is not capped");
+    }
+
+    #[test]
+    fn the_top_line_has_the_name_at_the_left_and_the_whole_time_at_the_right() {
+        let row = crate::ArticleItem { published_at: "Jan 02, 2026".into(), ..article_row(1, "One", false) };
+        let window = window_with_row(row);
+
+        let (name, time, column) = (text_of(&window, "name-text"), text_of(&window, "time"), text_of(&window, "col"));
+
+        assert_eq!(name.absolute_position().x, column.absolute_position().x, "the name starts the line");
+        assert_eq!(right_edge(&time), right_edge(&column), "the time ends the line");
+        assert!(time.size().width > 0.0);
+        assert!(right_edge(&name) <= time.absolute_position().x, "the name ends before the time");
+        assert!(flag(&row_at(&window, 0), "name-shown"));
+    }
+
+    #[test]
+    fn a_long_feed_name_is_cut_and_the_time_stays_whole() {
+        let mut row = article_row(1, "One", false);
+        let window = window_with_row(row.clone());
+        let whole = text_of(&window, "time").size().width;
+
+        row.feed_name = "https://a-very-long-feed-address.example.com/with/a/long/path/feed.xml".into();
+        set_articles(&window, vec![row]);
+
+        let (name, time) = (text_of(&window, "name-text"), text_of(&window, "time"));
+        assert!(whole > 0.0);
+        assert_eq!(time.size().width, whole, "the time keeps the width it has next to a short name");
+        assert!(right_edge(&name) <= time.absolute_position().x - 8.0 + 0.01, "the name ends 8 pixels before the time");
+        assert!(name.size().width < 300.0, "the name is cut");
+        assert!(flag(&row_at(&window, 0), "name-cut"));
+    }
+
+    /// A window with a row whose room for the feed name is `room` pixels, with no icons.
+    fn window_with_room(room: f32) -> AppWindow {
+        let row = crate::ArticleItem { published_at: WIDE_TIME.into(), ..article_row(1, "One", false) };
+        let window = window_with_row(row);
         resize(&window, 1100);
+        let time = text_of(&window, "time").size().width;
+        // The text column is the list less the gutter and the right padding.
+        window.set_article_list_width(20.0 + 12.0 + time + 8.0 + room);
+        window
+    }
 
-        window.set_article_list_width(239.0);
-        assert_eq!(shown(&window).1, 239.0);
-        assert_eq!(second_line(&by_id(&window, "ArticleList::row")[0]), "Jan 02, 2026");
+    #[test]
+    fn the_name_hides_under_14_pixels_of_room_and_shows_from_14() {
+        for (room, shown) in [(13.0, false), (14.0, true), (15.0, true)] {
+            let window = window_with_room(room);
+            let row = row_at(&window, 0);
 
+            let measured = number(&row, "name-room");
+
+            assert!((measured - room).abs() < 0.01, "room {measured} for {room}");
+            assert_eq!(flag(&row, "name-shown"), measured >= 14.0, "room {room}");
+            assert_eq!(flag(&row, "name-shown"), shown, "room {room}");
+            assert!(flag(&row, "name-cut"), "a name with no room is cut or hidden");
+        }
+    }
+
+    #[test]
+    fn the_8_pixel_gap_stays_when_the_row_has_no_date() {
+        let row = crate::ArticleItem { published_at: "".into(), ..article_row(1, "One", false) };
+        let window = window_with_row(row);
+
+        let (row, time, column) = (row_at(&window, 0), text_of(&window, "time"), text_of(&window, "col"));
+
+        assert_eq!(time.size().width, 0.0);
+        assert_eq!(number(&row, "name-room"), column.size().width - 8.0);
+        assert!(flag(&row, "name-shown"), "the name still shows");
+    }
+
+    #[test]
+    fn the_top_line_has_no_list_width_threshold() {
+        let window = window_with_row(article_row(1, "One", false));
+        resize(&window, 1100);
+        let mut seen = Vec::new();
+        for width in [239.0, 240.0] {
+            window.set_article_list_width(width);
+            let row = row_at(&window, 0);
+            seen.push((flag(&row, "name-shown"), number(&row, "name-room") + 1.0 - width));
+        }
+        assert_eq!(seen[0].0, seen[1].0);
+        assert_eq!(seen[0].1, seen[1].1, "the room follows the width at both");
+        assert!(seen[0].0);
+    }
+
+    #[test]
+    fn a_narrow_list_keeps_the_time_whole_and_hides_the_name() {
+        let row = crate::ArticleItem { published_at: "Jan 02, 2026".into(), ..article_row(1, "One", false) };
+        let window = new_window();
+        window.set_list_show_icons(true);
+        set_articles(&window, vec![row]);
+        show(&window);
         resize(&window, 640);
         assert_eq!(shown(&window).1, 160.0);
-        assert_eq!(second_line(&by_id(&window, "ArticleList::row")[0]), "Jan 02, 2026");
+
+        let (row, time, column) = (row_at(&window, 0), text_of(&window, "time"), text_of(&window, "col"));
+
+        assert_eq!(column.size().width, 160.0 - 20.0 - 46.0 - 10.0 - 12.0, "72 pixels");
+        assert!(!flag(&row, "name-shown"));
+        assert!(time.absolute_position().x >= column.absolute_position().x, "the time is not cut at the left");
+        assert_eq!(right_edge(&time), right_edge(&column));
+        assert!(right_edge(&column) <= right_edge(&row) - 12.0);
+    }
+
+    /// A title of many short words, which wraps to more than 3 lines in a list of any usual width.
+    fn long_title() -> String {
+        "word ".repeat(200)
     }
 
     #[test]
-    fn a_long_feed_name_is_cut_and_the_date_stays_whole() {
-        let window = new_window();
-        let model = Rc::new(VecModel::from(vec![article_row(1, "One", false)]));
-        window.set_article_items(ModelRc::from(model.clone()));
-        show(&window);
-        resize(&window, 1100);
-        window.set_article_list_width(320.0);
-        let full_date = by_id(&window, "ArticleList::meta-tail")[0].size().width;
+    fn a_short_title_leaves_two_lines_to_the_summary() {
+        let row = crate::ArticleItem { summary: "A summary".into(), ..article_row(1, "Short", false) };
+        let window = window_with_row(row);
 
-        let mut long = article_row(1, "One", false);
-        long.feed_name = "https://a-very-long-feed-address.example.com/with/a/long/path/feed.xml".into();
-        model.set_row_data(0, long);
+        let (row, title, summary) = (row_at(&window, 0), text_of(&window, "title-box"), text_of(&window, "summary-box"));
+        let line = number(&row, "line-height");
 
-        let row = &by_id(&window, "ArticleList::row")[0];
-        let name = &by_id(&window, "ArticleList::meta-text")[0];
-        let tail = &by_id(&window, "ArticleList::meta-tail")[0];
-        let right = |e: &ElementHandle| e.absolute_position().x + e.size().width;
-
-        assert!(full_date > 0.0);
-        assert_eq!(tail.size().width, full_date, "the date keeps the width it has next to a short name");
-        assert!(right(tail) <= right(row), "the date stays inside the row");
-        assert!(right(name) <= tail.absolute_position().x, "the feed name ends before the date");
-        assert!(name.size().width < 300.0, "the feed name is cut");
+        assert!(line > 0.0);
+        assert_eq!(title.size().height, line);
+        assert_eq!(summary.size().height, 2.0 * line);
+        assert!(flag(&row, "summary-shown"));
+        assert_eq!(summary.absolute_position().y, title.absolute_position().y + title.size().height);
     }
 
     #[test]
-    fn the_second_line_has_no_dangling_separator() {
-        let window = new_window();
-        let mut no_date = article_row(1, "One", false);
-        no_date.published_at = "".into();
-        let mut no_name = article_row(2, "Two", false);
-        no_name.feed_name = "".into();
-        set_articles(&window, vec![no_date, no_name]);
-        show(&window);
+    fn a_long_title_takes_3_lines_and_leaves_no_summary() {
+        let row = crate::ArticleItem { summary: "A summary".into(), ..article_row(1, &long_title(), false) };
+        let window = window_with_row(row);
 
+        let (row, title) = (row_at(&window, 0), text_of(&window, "title-box"));
+
+        assert_eq!(title.size().height, 3.0 * number(&row, "line-height"));
+        assert!(!flag(&row, "summary-shown"));
+        assert!(flag(&row, "title-cut"), "the title is longer than its lines");
+        assert!(by_id(&window, "ArticleList::summary").is_empty(), "no summary is drawn");
+    }
+
+    #[test]
+    fn a_title_of_exactly_3_lines_leaves_no_summary_and_is_not_cut() {
+        let row = crate::ArticleItem { summary: "A summary".into(), ..article_row(1, &"word ".repeat(20), false) };
+        let window = window_with_row(row);
+
+        let row = row_at(&window, 0);
+
+        assert!(!flag(&row, "summary-shown"));
+        assert!(!flag(&row, "title-cut"));
+    }
+
+    #[test]
+    fn a_title_of_two_lines_leaves_one_line_to_the_summary() {
+        let summary = "A summary that is long. ".repeat(20);
+        let row = crate::ArticleItem { summary: summary.into(), ..article_row(1, &"word ".repeat(10), false) };
+        let window = window_with_row(row);
+
+        let (row, title, summary) = (row_at(&window, 0), text_of(&window, "title-box"), text_of(&window, "summary-box"));
+        let line = number(&row, "line-height");
+
+        assert!(title.size().height > line && title.size().height < 2.0 * line + 1.0, "two lines");
+        assert_eq!(summary.size().height, 3.0 * line - title.size().height, "the summary takes the rest");
+        assert!(summary.size().height >= 0.9 * line);
+        assert!(flag(&row, "summary-shown"));
+    }
+
+    #[test]
+    fn an_empty_summary_shows_the_title_alone() {
+        let window = window_with_row(article_row(1, "Short", false));
+
+        let row = row_at(&window, 0);
+
+        assert!(!flag(&row, "summary-shown"));
+        assert_eq!(text_of(&window, "title-box").size().height, number(&row, "line-height"));
+    }
+
+    #[test]
+    fn an_unread_title_is_bold_a_read_title_is_regular_and_in_the_text_color_and_the_rest_is_secondary() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "Unread", false), article_row(2, "Read", true)]);
+        show(&window);
+        window.set_focused_panel(0);
         let rows = by_id(&window, "ArticleList::row");
 
-        assert_eq!(second_line(&rows[0]), "Alpha");
-        assert_eq!(second_line(&rows[1]), "Jan 02, 2026");
+        assert_eq!(property(&rows[0], "title-weight"), "700");
+        assert_eq!(property(&rows[1], "title-weight"), "400");
+        for row in &rows {
+            assert_eq!(hex(color_of(row, "title-color")), hex(color_of(&rows[0], "title-color")), "the same text color");
+            assert_ne!(hex(color_of(row, "title-color")), hex(secondary(&window)));
+            assert_eq!(hex(color_of(row, "meta-color")), hex(secondary(&window)), "the top line");
+            assert_eq!(hex(color_of(row, "summary-color")), hex(secondary(&window)), "the summary");
+        }
+    }
+
+    /// The Text items of the tooltip of the row under the pointer, as their labels.
+    fn row_tooltip(window: &AppWindow, row: &ElementHandle) -> Option<Vec<String>> {
+        unhover(window);
+        hover(window, row);
+        let texts = tooltip_texts(window)?;
+        let labels = texts.iter().map(|t| t.accessible_label().unwrap().to_string()).collect();
+        unhover(window);
+        Some(labels)
+    }
+
+    #[test]
+    fn the_tooltip_has_the_name_and_the_title_when_the_title_is_cut() {
+        let long = long_title();
+        let window = window_with_row(article_row(1, &long, false));
+
+        let tip = row_tooltip(&window, &row_at(&window, 0));
+
+        assert_eq!(tip, Some(vec!["Alpha".to_string(), long]));
+    }
+
+    #[test]
+    fn the_tooltip_shows_when_only_the_name_is_cut() {
+        let mut row = article_row(1, "Short", false);
+        row.feed_name = "https://a-very-long-feed-address.example.com/with/a/long/path/feed.xml".into();
+        let window = window_with_row(row.clone());
+
+        let tip = row_tooltip(&window, &row_at(&window, 0));
+
+        assert_eq!(tip, Some(vec![row.feed_name.to_string(), "Short".to_string()]));
+    }
+
+    #[test]
+    fn the_tooltip_shows_when_the_name_is_hidden() {
+        let window = window_with_room(10.0);
+        assert!(!flag(&row_at(&window, 0), "name-shown"));
+
+        let tip = row_tooltip(&window, &row_at(&window, 0));
+
+        assert_eq!(tip, Some(vec!["Alpha".to_string(), "One".to_string()]));
+    }
+
+    #[test]
+    fn there_is_no_tooltip_when_nothing_is_cut() {
+        let window = window_with_row(article_row(1, "Short", false));
+        let row = row_at(&window, 0);
+        assert!(!flag(&row, "title-cut") && !flag(&row, "name-cut"));
+
+        assert_eq!(row_tooltip(&window, &row), None);
+    }
+
+    #[test]
+    fn a_row_with_no_date_shows_no_time_and_still_shows_the_name() {
+        let row = crate::ArticleItem { published_at: "".into(), ..article_row(1, "One", false) };
+        let window = window_with_row(row);
+
+        assert_eq!(text_of(&window, "time").size().width, 0.0);
+        assert!(flag(&row_at(&window, 0), "name-shown"));
+        assert_eq!(row_at(&window, 0).accessible_description().unwrap(), "Unread, Alpha");
+    }
+
+    #[test]
+    fn a_row_describes_its_state_its_feed_and_its_time_at_every_list_width_and_the_icon_adds_nothing() {
+        let window = new_window();
+        let no_feed = crate::ArticleItem { feed_name: "".into(), ..article_row(3, "Three", true) };
+        let no_date = crate::ArticleItem { published_at: "".into(), ..article_row(4, "Four", false) };
+        let dated = crate::ArticleItem { published_at: "20:05".into(), ..article_row(1, "One", false) };
+        set_articles(&window, vec![dated, article_row(2, "Two", true), no_feed, no_date]);
+        show(&window);
+        resize(&window, 1100);
+        let descriptions = |window: &AppWindow| -> Vec<String> {
+            list_items(window).iter().map(|row| row.accessible_description().unwrap_or_default().to_string()).collect()
+        };
+        let labels = |window: &AppWindow| -> Vec<String> {
+            list_items(window).iter().map(|row| row.accessible_label().unwrap_or_default().to_string()).collect()
+        };
+        let expected = ["Unread, Alpha, 20:05", "Alpha, Jan 02, 2026", "Jan 02, 2026", "Unread, Alpha"];
+
+        for show_icons in [false, true] {
+            window.set_list_show_icons(show_icons);
+            window.set_article_list_width(320.0);
+            assert_eq!(descriptions(&window), expected, "icons {show_icons}");
+            window.set_article_list_width(160.0);
+            assert_eq!(descriptions(&window), expected, "narrow, icons {show_icons}");
+            assert_eq!(labels(&window), ["One", "Two", "Three", "Four"], "the label is the title");
+        }
+        let none = Some(i_slint_backend_testing::AccessibleRole::None);
+        for icon in by_id(&window, "ArticleList::icon").iter().chain(by_id(&window, "ArticleList::dot").iter()) {
+            assert_eq!(icon.accessible_role(), none);
+        }
     }
 
     /// The title and the count of the one feed row, with their positions.
@@ -2375,7 +2658,7 @@ mod tests {
         window.set_focused_panel(1);
 
         let rows = list_items(&window);
-        for name in ["title-color", "meta-color", "dot-color"] {
+        for name in ["title-color", "meta-color", "summary-color", "dot-color"] {
             assert_eq!(hex(color_of(&rows[0], name)), hex(sel_text(&window)), "selected {name}");
             assert_ne!(hex(color_of(&rows[1], name)), hex(sel_text(&window)), "unselected {name}");
         }
@@ -2393,6 +2676,7 @@ mod tests {
         assert_eq!(hex(color_of(&rows[0], "fill-color")), hex(unfocused(&window)));
         assert_eq!(hex(color_of(&rows[0], "title-color")), hex(color_of(&rows[1], "title-color")));
         assert_eq!(hex(color_of(&rows[0], "meta-color")), hex(secondary(&window)));
+        assert_eq!(hex(color_of(&rows[0], "summary-color")), hex(secondary(&window)));
         assert_eq!(hex(color_of(&rows[0], "dot-color")), hex(color_of(&rows[1], "dot-color")));
         assert_ne!(hex(color_of(&rows[0], "dot-color")), hex(sel_text(&window)));
     }
@@ -2442,7 +2726,8 @@ mod tests {
         assert!((178..=179).contains(&alpha), "alpha {alpha}");
         let articles = list_items(&window);
         assert_eq!(hex(color_of(&articles[0], "meta-color")), hex(secondary(&window)));
-        assert_eq!(hex(color_of(&articles[1], "title-color")), hex(secondary(&window)));
+        assert_eq!(hex(color_of(&articles[0], "summary-color")), hex(secondary(&window)));
+        assert_ne!(hex(color_of(&articles[1], "title-color")), hex(secondary(&window)), "a read title is in full color");
         assert_ne!(hex(color_of(&articles[0], "title-color")), hex(secondary(&window)), "an unread title is in full color");
     }
 

@@ -11,6 +11,7 @@ open       = { workspace = true }
 rfd        = "0.18"
 slint      = "1.19"
 tokio      = { workspace = true, features = ["sync"] }
+chrono     = "0.4"
 anyhow     = { workspace = true }
 log        = { workspace = true }
 env_logger = "0.11"

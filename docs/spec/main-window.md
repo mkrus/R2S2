@@ -97,7 +97,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The count is the unread articles in the list shown.
   It is the same number as the count of the selected row in the sidebar.
   The article view has no header.
-- Article rows are compact.
+- An article row has a fixed height, as the Article list section says.
 - In the sidebar, an unread count keeps its width, and only the title is cut.
 - With nothing selected, the list shows "Select a feed, folder or source to see its articles."
   With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."
@@ -322,27 +322,83 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - The list shows the articles of the selected feed or folder.
   With a source selected, it shows every article of that source's feeds, as a folder does.
-  A row is 48 pixels high.
-- An article row shows an unread dot before a bold title, for an unread article.
-  Its second line shows the feed name and the date.
-  A long feed name is cut, and the date stays whole.
-  When the list is narrower than 240 pixels, the line shows the date only.
-- An unread title is bold.
-  A read title is regular, in the secondary text color.
-  The second line is in the secondary text color too.
+- An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder or a source.
+  While a feed is selected, no row shows an icon, and there is no icon gutter.
+  The rule depends only on the kind of the selected row.
+  A folder that holds one feed still shows icons.
+- An article row has a fixed height of 90 pixels.
+  The icon size, and the gutter and dot sizes, are in the design record named in the Feed icons section.
+- The top line of an article row shows the feed name at the left, and the time or date at the right.
+  Every view has this one row layout, a single feed included.
+  The time or date, when the article has one, shows in full.
+  The feed name is cut with an ellipsis.
+  The room for the feed name is the width of the top line, less the time and an 8 pixel gap.
+  The 8 pixel gap stays when the article has no date.
+  The room is never below zero.
+  The feed name is hidden when less than 14 pixels remain for it.
+  There is no list width threshold, so only the room left for the name decides.
+- Below the top line, the title and the summary share 3 lines.
+  The title is bold when unread, and regular when read.
+  A read title is in the text color, not the secondary text color.
+  The summary is gray, in the secondary text color.
+  A long title takes all 3 lines, and a short title leaves the rest to the summary.
+  A title that does not fit ends in an ellipsis.
+  The summary is the stored text of the article, the same text the article view shows, from its start, with its Markdown removed.
+  A summary that does not fit in the lines that the title leaves ends in an ellipsis.
+  When the title takes all 3 lines, the row shows no summary.
+  An article whose stripped summary is empty shows the title alone.
+- The stored text of an article is its feed content first, else its entry summary.
+  A text longer than 4 KB is cut at the last line break within its first 4 KB.
+  With no line break there, or when the cut at the last line break leaves no summary text, the cut is at a character boundary.
+  The row reads that text as Markdown, with the parser options of the article view, plus tables.
+  Text that the cut leaves open shows as the parser gives it.
+  In that rare case, a mark or part of a URL can show.
+  The text of a heading, a list item, a quote, emphasis, inline code and a code block stays.
+  A link whose text is the same as its target is dropped whole, as an autolink is.
+  Other links keep their text, even when it looks like a URL.
+  Their target goes.
+  An autolink (`<https://…>`) is dropped.
+  An image is dropped with its alt text.
+  A link that holds only an image has no text left, so it shows nothing.
+  A rule (`---`) is dropped.
+  In raw HTML, inline tags go and the text between them stays.
+  A `<br>` is a line break.
+  An HTML block goes whole.
+  A table keeps its cell text, and its pipes and separator row go.
+  Each block boundary, line break, table cell and table row becomes one space.
+  Runs of white space collapse to one space.
+  The no-break space (U+00A0) counts as white space.
+- Times and dates use the local time zone.
+  An article from the local calendar day shows the time in 24 hour form, such as "20:05".
+  An article from another day, a future day included, shows the date as `%b %d, %Y`, such as "Jun 05, 2024".
+  The text is set when the list loads its rows.
+  A row shown across midnight keeps its text until the list next loads.
+  An article with no date shows no time or date on its top line.
+  The feed name still shows.
+- The unread dot sits in a narrow gutter before the icon, or before the text when the row has no icon.
+  A read row keeps the gutter, so the rows line up.
 - The selected row shows on the accent color while the article list is the focused pane.
-  Its title, its dot and its second line are then in the selected-row text color.
+  Its title, its dot, its feed name, its time or date and its summary are then in the selected-row text color.
 - While another pane is the focused pane, the selected row shows on gray.
-  Its title and its second line keep their normal colors, and its dot is on the accent.
+  Its title, its feed name, its time or date and its summary keep their normal colors, and its dot is on the accent.
 - A click on a row selects the article and marks it read.
-- A row whose title is cut off shows a tooltip with the full title.
-- The accessible label of a row is its title.
-  Its accessible description is the feed name and the date at every list width, after "Unread" on an unread row.
+- When the title is cut, or the feed name is cut or hidden, the tooltip of the row has two lines.
+  The first line is the full feed name in bold, and the second line is the full title.
+  This follows the two-line tooltip of a disabled toolbar button.
+- The feed icon and the folder icon are decorative.
+  They add no accessible label and no role, so the label of a row stays its title.
+  The accessible label of a row is its title.
+  Its accessible description is the feed name and the time or date, after "Unread" on an unread row.
+  The time or date is the same text as on the top line.
+  The description is the same at every list width.
+  No text is smaller than 12 pixels.
 
 ### Article view
 
 - With no article selected, the view shows "Select an article".
 - With an article selected, the view shows the title, the date and the body.
+  The date is the full date in the local time zone, in the format `%b %d, %Y`, and never the time alone.
+  An article with no date shows no date.
 - The body text can be selected.
   A click on a link in the body opens it in the browser.
 - The article title is 20 pixels.
@@ -449,6 +505,29 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - At start, the app reads the stored icon of each feed that has one.
   A stored icon that does not load as an image is logged and left out.
 
+### Feed icons
+
+- A feed with no stored icon shows a generic feed glyph on a square tile.
+  The same look applies in the sidebar and the article list, in the light theme and in the dark theme.
+  The tile is the selected-row text color at 6% on a selected row in the focused pane.
+  It is the text color at 8% on a selected row in a pane that is not the focused pane.
+  It is the text color at 12% on an unselected row.
+  The glyph is in the selected-row text color on a selected row in the focused pane.
+  It is in the secondary text color on any other row.
+  The glyph is 56% of the tile.
+  The feed glyph and the folder icon come from the upstream Lucide set, with its license, as the Toolbar section says.
+  The stand-in icons in `docs/design/feed-icons/icons/stand-in/` are not used.
+- A site icon shows as the site gives it, with no backing tile and no ring.
+  The same look applies in the sidebar and the article list.
+- The display draws an icon with its aspect kept and with rounded corners.
+  A non-square icon is one whose width differs from its height.
+  It is drawn whole, centered on a field in the text color at 12%, in the icon square.
+  The field is the text color at 12% on every row, a selected row included, and not the selected-row text color.
+  The display does not cap a small icon: it draws it at the icon size.
+- The sizes of the icons and the rows are in `docs/design/feed-icons/README.md`.
+  They are the "Sizes" table, column A, and the "Chosen" section, with the looks of this section.
+  The "Sizes" column A wins over any value read from a render.
+
 ### Appearance
 
 - The window uses Slint's std-widgets in the style of the platform, with no outside design guide.
@@ -459,16 +538,16 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The theme follows the system setting.
 - The text of a selected row is black or white, by the lightness of the accent.
   It meets 4.5:1 in every style.
-  It applies to the title, the second line, the unread dot, the unread count, the chevron and the folder icon of the selected row of the focused pane.
+  It applies to the title, the feed name, the time or date, the summary, the unread dot, the unread count, the chevron and the folder icon of the selected row of the focused pane.
 - The selected row of a pane that is not the focused pane shows on gray.
   The gray is the text color at 12% over the pane background, as an opaque color.
   It differs from the pane background by at least 1.2:1.
   Its title and its secondary text meet 4.5:1 on it, in fluent and cupertino, light and dark.
   A toolbar button or a splitter with the keyboard focus does not change which pane is the focused pane.
 - Secondary text is the text color at 70% alpha.
-  That covers dates, feed names, read titles, unread counts, header details and the empty-list texts.
-- The sidebar row and icon sizes are in `docs/design/feed-icons/README.md`.
-  The colors, the alpha values, the article row and icon sizes and the contrast figures are in `docs/design/main-window-cleanup/README.md`.
+  That covers dates, feed names, unread counts, header details and the empty-list texts.
+- The row and icon sizes of the sidebar and of the article list are in `docs/design/feed-icons/README.md`.
+  The colors, the alpha values and the contrast figures are in `docs/design/main-window-cleanup/README.md`.
   The code follows that page and its design B source.
   Two things differ from design B.
   The Sidebar button has no mark under its icon.
@@ -571,112 +650,3 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   So they show no busy indicator, and Refresh All and Refresh Feed stay enabled.
   The Behavior > Toolbar and Actions lines that disable them while the sync state is running stay true.
   They are "Refresh All and Refresh Feed, while a sync runs" and "Refresh All and Refresh Feed are disabled while the sync state is running."
-- **Not built**: A feed with no stored icon shows a generic feed glyph on a square tile.
-  The same look applies in the sidebar and the article list, in the light theme and in the dark theme.
-  The tile is the selected-row text color at 6% on a selected row in the focused pane.
-  It is the text color at 8% on a selected row in a pane that is not the focused pane.
-  It is the text color at 12% on an unselected row.
-  The glyph is in the selected-row text color on a selected row in the focused pane.
-  It is in the secondary text color on any other row.
-  The glyph is 56% of the tile.
-  The feed glyph and the folder icon come from the upstream Lucide set, with its license, as the Toolbar section says.
-  The stand-in icons in `docs/design/feed-icons/icons/stand-in/` are not used.
-- **Not built**: A site icon shows as the site gives it, with no backing tile and no ring.
-  The same look applies in the sidebar and the article list.
-- **Not built**: The display draws an icon with its aspect kept and with rounded corners.
-  A non-square icon is one whose width differs from its height.
-  It is drawn whole, centered on a field in the text color at 12%, in the icon square.
-  The field is the text color at 12% on every row, a selected row included, and not the selected-row text color.
-  The display does not cap a small icon: it draws it at the icon size.
-- **Not built**: The sizes of the icons and the rows are in `docs/design/feed-icons/README.md`.
-  They are the "Sizes" table, column A, and the "Chosen" section, with the looks above.
-  The "Sizes" column A wins over any value read from a render.
-
-### Article list rows
-
-- **Not built**: An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder or a source.
-  While a feed is selected, no row shows an icon, and there is no icon gutter.
-  The rule depends only on the kind of the selected row.
-  A folder that holds one feed still shows icons.
-- **Not built**: An article row has a fixed height of about 90 pixels.
-  The exact height, the icon size, and the gutter and dot sizes are in the design record named in the Feed icons section.
-  A test can check them then.
-  This changes the Behavior > Article list line "A row is 48 pixels high."
-  It also changes the Behavior > Layout line "Article rows are compact."
-  The Behavior > Appearance line sends the article row and icon sizes to `docs/design/main-window-cleanup/README.md`.
-  That line does not apply to the article rows.
-  Their sizes are in the design record named in the Feed icons section.
-- **Not built**: The top line of an article row shows the feed name at the left, and the time or date at the right.
-  Every view has this one row layout, a single feed included.
-  The time or date, when the article has one, shows in full.
-  The feed name is cut with an ellipsis.
-  The room for the feed name is the width of the top line, less the time and an 8 pixel gap.
-  The 8 pixel gap stays when the article has no date.
-  The room is never below zero.
-  The feed name is hidden when less than 14 pixels remain for it.
-  There is no list width threshold, so only the room left for the name decides.
-  This replaces the Behavior > Article list line "When the list is narrower than 240 pixels, the line shows the date only."
-- **Not built**: Below the top line, the title and the summary share 3 lines.
-  The title is bold when unread, and regular when read.
-  A read title is in the text color, not the secondary text color.
-  This changes the Behavior > Article list line "A read title is regular, in the secondary text color."
-  It also changes the Behavior > Appearance line "That covers dates, feed names, read titles, unread counts, header details and the empty-list texts."
-  That list drops "read titles".
-  The summary is gray, in the secondary text color.
-  A long title takes all 3 lines, and a short title leaves the rest to the summary.
-  A title that does not fit ends in an ellipsis.
-  The summary is the stored text of the article, the same text the article view shows, from its start, with its Markdown removed.
-  A summary that does not fit in the lines that the title leaves ends in an ellipsis.
-  When the title takes all 3 lines, the row shows no summary.
-  An article whose stripped summary is empty shows the title alone.
-- **Not built**: The stored text of an article is its feed content first, else its entry summary.
-  A text longer than 4 KB is cut at the last line break within its first 4 KB.
-  With no line break there, the cut is at a character boundary.
-  The row reads that text as Markdown, with the parser options of the article view, plus tables.
-  Text that the cut leaves open shows as the parser gives it.
-  In that rare case, a mark or part of a URL can show.
-  The text of a heading, a list item, a quote, emphasis, inline code and a code block stays.
-  A link whose text is the same as its target is dropped whole, as an autolink is.
-  Other links keep their text, even when it looks like a URL.
-  Their target goes.
-  An autolink (`<https://…>`) is dropped.
-  An image is dropped with its alt text.
-  A link that holds only an image has no text left, so it shows nothing.
-  A rule (`---`) is dropped.
-  In raw HTML, inline tags go and the text between them stays.
-  A `<br>` is a line break.
-  An HTML block goes whole.
-  A table keeps its cell text, and its pipes and separator row go.
-  Each block boundary, line break, table cell and table row becomes one space.
-  Runs of white space collapse to one space.
-  The no-break space (U+00A0) counts as white space.
-- **Not built**: The feed name, the time or date, and the summary are the text of the row below its title.
-  This replaces the Behavior > Article list line "Its second line shows the feed name and the date."
-  It changes the Behavior > Appearance line that lists "the second line" among the text of a selected row.
-  It changes the Behavior > Article list line "The second line is in the secondary text color too."
-  It changes the two selected-row lines that name "its second line" too.
-  The feed name, the time or date, and the summary keep those colors.
-- **Not built**: Times and dates use the local time zone.
-  An article from the local calendar day shows the time in 24 hour form, such as "20:05".
-  An article from another day, a future day included, shows the date as `%b %d, %Y`, such as "Jun 05, 2024".
-  The text is set when the list loads its rows.
-  A row shown across midnight keeps its text until the list next loads.
-  An article with no date shows no time or date on its top line, and no date in the view.
-  The feed name still shows.
-  The article view always shows the full date, in the same format and the local time zone, and never the time alone.
-  This changes the date of the Behavior > Article view line "the view shows the title, the date and the body."
-- **Not built**: The unread dot sits in a narrow gutter before the icon, or before the text when the row has no icon.
-  A read row keeps the gutter, so the rows line up.
-  This changes the Behavior > Article list line "An article row shows an unread dot before a bold title".
-- **Not built**: When the title is cut, or the feed name is cut or hidden, the tooltip of the row has two lines.
-  The first line is the full feed name in bold, and the second line is the full title.
-  This follows the two-line tooltip of a disabled toolbar button.
-  This changes the Behavior > Article list line "A row whose title is cut off shows a tooltip with the full title."
-- **Not built**: The feed icon and the folder icon are decorative.
-  They add no accessible label and no role, so the label of a row stays its title.
-  The description keeps the feed name and the time or date, after "Unread" on an unread row.
-  The time or date is the same text as on the top line.
-  The description is the same at every list width.
-  This changes the Behavior > Article list description line, which says "at every list width".
-  The selected-row colors of the Article list section stay.
-  No text is smaller than 12 pixels.

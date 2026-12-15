@@ -4,6 +4,12 @@ use slint::StyledText;
 // The same options that Slint uses to parse styled text.
 const PARSER_OPTIONS: Options = Options::ENABLE_STRIKETHROUGH;
 
+/// The most of a stored text that a row reads.
+const READ_LIMIT: usize = 4096;
+
+/// The most characters of a row summary, more than any row can show.
+const SUMMARY_LIMIT: usize = 1000;
+
 /// Builds styled text from an article body in Markdown.
 ///
 /// Falls back to plain text if Slint rejects the Markdown.
@@ -147,6 +153,124 @@ fn simplify(markdown: &str) -> anyhow::Result<String> {
     let mut out = String::new();
     pulldown_cmark_to_cmark::cmark(events.iter(), &mut out, PARSER_OPTIONS)?;
     Ok(out)
+}
+
+/// The first 4 KB of a stored text, cut at a `char` boundary, and whether the text was longer.
+pub(crate) fn read_head(text: &str) -> (&str, bool) {
+    if text.len() <= READ_LIMIT {
+        return (text, false);
+    }
+    let end = (0..=READ_LIMIT).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+    (&text[..end], true)
+}
+
+/// The part of the head that the summary reads.
+/// A longer text is cut at the last line break within its head.
+fn cut_head(head: &str, truncated: bool) -> &str {
+    if !truncated {
+        return head;
+    }
+    head.rfind('\n').map_or(head, |line_break| &head[..line_break])
+}
+
+/// The summary of an article row, from the head of its stored text.
+/// When the cut at a line break leaves no text, the cut is at the character boundary.
+pub(crate) fn head_summary(head: &str, truncated: bool) -> String {
+    let source = cut_head(head, truncated);
+    let summary = plain_summary(source);
+    if summary.is_empty() && source.len() < head.len() { plain_summary(head) } else { summary }
+}
+
+/// The summary of an article row: the stored text with its Markdown removed.
+#[cfg(test)]
+fn row_summary(body: Option<&str>) -> String {
+    let (head, truncated) = read_head(body.unwrap_or_default());
+    head_summary(head, truncated)
+}
+
+/// The part of a stored text that the summary reads.
+#[cfg(test)]
+fn summary_source(text: &str) -> &str {
+    let (head, truncated) = read_head(text);
+    cut_head(head, truncated)
+}
+
+/// Whether raw HTML is a `<br>` tag.
+fn is_line_break_tag(html: &str) -> bool {
+    let name = html.trim().trim_start_matches('<').trim_end_matches('>').trim_end_matches('/');
+    name.trim().eq_ignore_ascii_case("br")
+}
+
+/// The text of `source` with its Markdown removed, as one line.
+fn plain_summary(source: &str) -> String {
+    let options = PARSER_OPTIONS | Options::ENABLE_TABLES;
+    let mut out = String::new();
+    // The text and the target of the open link, unless it is dropped.
+    let mut link: Option<(String, String)> = None;
+    let mut dropped_link = false;
+    let mut image_depth = 0;
+    let push = |out: &mut String, link: &mut Option<(String, String)>, text: &str| match link {
+        Some((buffer, _)) => buffer.push_str(text),
+        None => out.push_str(text),
+    };
+
+    for event in Parser::new_ext(source, options) {
+        match event {
+            Event::Start(Tag::Image { .. }) => image_depth += 1,
+            Event::End(TagEnd::Image) => image_depth -= 1,
+            Event::Start(Tag::Link { link_type, dest_url, .. }) => {
+                if matches!(link_type, LinkType::Autolink | LinkType::Email) {
+                    dropped_link = true;
+                } else {
+                    link = Some((String::new(), dest_url.to_string()));
+                }
+            }
+            Event::End(TagEnd::Link) => {
+                dropped_link = false;
+                if let Some((text, target)) = link.take()
+                    && text != target
+                {
+                    out.push_str(&text);
+                }
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if image_depth == 0 && !dropped_link {
+                    push(&mut out, &mut link, &text);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => push(&mut out, &mut link, " "),
+            Event::InlineHtml(html) if is_line_break_tag(&html) => push(&mut out, &mut link, " "),
+            Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::Item
+                | TagEnd::BlockQuote(_)
+                | TagEnd::CodeBlock
+                | TagEnd::TableHead
+                | TagEnd::TableRow
+                | TagEnd::TableCell,
+            ) => out.push(' '),
+            _ => {}
+        }
+    }
+
+    let mut summary = String::new();
+    let mut count = 0;
+    for word in out.split(char::is_whitespace).filter(|word| !word.is_empty()) {
+        if !summary.is_empty() {
+            summary.push(' ');
+            count += 1;
+        }
+        summary.push_str(word);
+        count += word.chars().count();
+        if count >= SUMMARY_LIMIT {
+            break;
+        }
+    }
+    let cut = summary.char_indices().nth(SUMMARY_LIMIT).map_or(summary.len(), |(i, _)| i);
+    summary.truncate(cut);
+    summary.truncate(summary.trim_end().len());
+    summary
 }
 
 #[cfg(test)]
@@ -301,5 +425,141 @@ After",
         }
         assert_eq!(text, "Fish & chips, ~2x faster, a link.");
         assert_eq!(urls, ["https://example.com/?a=1&b=2"]);
+    }
+
+    fn summary(markdown: &str) -> String {
+        row_summary(Some(markdown))
+    }
+
+    #[test]
+    fn a_summary_keeps_the_text_of_each_block_kind() {
+        assert_eq!(summary("# Head"), "Head");
+        assert_eq!(summary("- one\n- two"), "one two");
+        assert_eq!(summary("> quoted"), "quoted");
+        assert_eq!(summary("some *emphasis* and **strong**"), "some emphasis and strong");
+        assert_eq!(summary("use `code` here"), "use code here");
+        assert_eq!(summary("```\nlet a = 1;\n```"), "let a = 1;");
+    }
+
+    #[test]
+    fn a_summary_keeps_the_text_of_a_link_and_drops_its_target() {
+        assert_eq!(summary("see [the post](https://example.com/x) now"), "see the post now");
+        assert_eq!(summary("see [example.com/x](https://other.example/y)"), "see example.com/x");
+    }
+
+    #[test]
+    fn a_summary_drops_a_link_whose_text_is_its_target() {
+        assert_eq!(summary("see [https://a.example](https://a.example) now"), "see now");
+        assert_eq!(summary("see <https://a.example> now"), "see now");
+        assert_eq!(summary("mail <me@a.example> now"), "mail now");
+    }
+
+    #[test]
+    fn a_summary_drops_an_image_with_its_alt_text_and_a_rule_and_raw_html() {
+        assert_eq!(summary("a ![alt text](https://a.example/i.png) b"), "a b");
+        assert_eq!(summary("[![alt](https://a.example/i.png)](https://a.example)"), "");
+        assert_eq!(summary("a\n\n---\n\nb"), "a b");
+        assert_eq!(summary("a\n\n<div>\nhidden\n</div>\n\nb"), "a b");
+        assert_eq!(summary("a <span>kept</span> b"), "a kept b");
+        assert_eq!(summary("---"), "");
+        assert_eq!(summary("<div>only html</div>"), "");
+    }
+
+    #[test]
+    fn a_summary_puts_one_space_at_each_break_and_block_end() {
+        assert_eq!(summary("one\ntwo"), "one two");
+        assert_eq!(summary("one  \ntwo"), "one two");
+        assert_eq!(summary("one\n\ntwo\n\n- a\n- b"), "one two a b");
+    }
+
+    #[test]
+    fn a_summary_collapses_white_space_and_trims_the_ends() {
+        assert_eq!(summary("  a \t\t b   "), "a b");
+        assert_eq!(summary("a\u{a0}\u{a0}b"), "a b");
+        assert_eq!(summary("\u{a0}a\u{a0}"), "a");
+    }
+
+    #[test]
+    fn a_missing_body_gives_an_empty_summary() {
+        assert_eq!(row_summary(None), "");
+        assert_eq!(row_summary(Some("")), "");
+    }
+
+    #[test]
+    fn a_summary_is_cut_at_1000_characters_on_a_character_boundary() {
+        let long = "é".repeat(3000);
+        let out = summary(&long);
+        assert_eq!(out.chars().count(), 1000);
+        assert!(out.chars().all(|c| c == 'é'));
+        let words = "日本 ".repeat(1500);
+        let out = summary(&words);
+        assert!(out.chars().count() <= 1000);
+        assert!(out.starts_with("日本 日本"));
+        assert!(!out.ends_with(' '));
+    }
+
+    #[test]
+    fn a_text_of_4_kb_or_less_is_read_whole() {
+        let text = format!("{}tail", "a".repeat(4092));
+        assert_eq!(text.len(), 4096);
+        assert_eq!(summary_source(&text), text);
+        assert!(summary(&format!("{} tail", "a ".repeat(400))).ends_with("tail"));
+    }
+
+    #[test]
+    fn a_longer_text_is_cut_at_the_last_line_break_within_4_kb() {
+        let text = format!("{}\n{}\n{}", "a".repeat(100), "b".repeat(3000), "c".repeat(2000));
+        let read = summary_source(&text);
+        assert_eq!(read, format!("{}\n{}", "a".repeat(100), "b".repeat(3000)));
+        let none = "d".repeat(5000);
+        assert_eq!(summary_source(&none).len(), 4096);
+    }
+
+    #[test]
+    fn a_cut_with_no_line_break_stays_on_a_character_boundary() {
+        let text = "é".repeat(3000);
+        let read = summary_source(&text);
+        assert_eq!(read.len(), 4096);
+        assert!(text.starts_with(read));
+        let odd = format!("a{}", "é".repeat(3000));
+        assert_eq!(summary_source(&odd).len(), 4095);
+    }
+
+    #[test]
+    fn a_cut_that_leaves_a_mark_open_shows_what_the_parser_gives() {
+        let cut = format!("{} [open link](https://exam{}", "y ".repeat(2030), "z".repeat(100));
+        let read = summary_source(&cut);
+        assert!(read.ends_with("[open link](https://examzzzzzzzzzzz"), "{read}");
+        assert_eq!(plain_summary("[open link](https://exam"), "[open link](https://exam");
+    }
+
+    #[test]
+    fn a_table_keeps_its_cell_text_with_one_space_between_cells_and_rows() {
+        assert_eq!(summary("| a | b |\n|---|---|\n| c | d |"), "a b c d");
+        assert_eq!(summary("a|b\n-|-\n1|2"), "a b 1 2");
+    }
+
+    #[test]
+    fn a_br_tag_is_a_line_break_in_any_spelling() {
+        assert_eq!(summary("a<br>b"), "a b");
+        assert_eq!(summary("a<br/>b"), "a b");
+        assert_eq!(summary("a<BR>b"), "a b");
+        assert_eq!(summary("a<br />b"), "a b");
+        assert_eq!(summary("a<brx>b"), "ab");
+    }
+
+    #[test]
+    fn a_link_that_holds_only_an_image_adds_nothing() {
+        assert_eq!(summary("x [![alt](https://a.example/i.png)](https://a.example) y"), "x y");
+    }
+
+    #[test]
+    fn a_line_break_cut_that_leaves_no_text_cuts_at_a_character_boundary_instead() {
+        let leading_break = format!("\n{}", "a".repeat(5000));
+        assert!(summary(&leading_break).starts_with("aaaa"));
+        let image_first = format!("![](x)\n\n{}", "b".repeat(5000));
+        assert!(summary(&image_first).starts_with("bbbb"));
+        let normal = format!("one\n{}", "c".repeat(5000));
+        assert_eq!(summary(&normal), "one", "a cut that leaves text stays at the line break");
     }
 }

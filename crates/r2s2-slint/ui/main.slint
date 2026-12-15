@@ -131,6 +131,8 @@ export component AppWindow inherits Window {
     in property <string> list-header-title: "No selection";
     in property <string> list-header-detail;
     in property <string> list-placeholder;
+    // True while a folder, "Unfiled" or a source is selected.
+    in property <bool> list-show-icons: false;
 
     callback article-selected(int);
 
@@ -551,6 +553,7 @@ export component AppWindow inherits Window {
                     height: parent.height;
                     width: root.list-drawn-width;
                     items: article-items;
+                    show-icons: root.list-show-icons;
                     selected-article-id: selected-article-id;
                     has-focus: root.focused-panel == 1;
                     header-title: root.list-header-title;

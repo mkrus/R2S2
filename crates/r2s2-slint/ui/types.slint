@@ -25,7 +25,13 @@ export struct ArticleItem {
     // The feed title, or its URL while it has no title.
     feed-name: string,
     title: string,
+    // The stored text of the article without its Markdown, or empty.
+    summary: string,
+    // The time of today, or the date, or empty.
     published-at: string,
+    // The icon of the feed, when `has-icon` is true.
+    icon: image,
+    has-icon: bool,
     is-read: bool,
     is-starred: bool,
 }

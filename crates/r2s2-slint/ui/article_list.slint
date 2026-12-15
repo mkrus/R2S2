@@ -2,11 +2,14 @@ import { ArticleItem } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { Sel, Placeholder } from "common.slint";
 import { PaneHeader } from "pane_header.slint";
+import { SiteIcon } from "site_icon.slint";
 
 export component ArticleList {
     in property <[ArticleItem]> items;
     in property <int> selected-article-id: -1;
     in property <bool> has-focus: false;
+    // True while a folder, "Unfiled" or a source is selected.
+    in property <bool> show-icons: false;
     // The name of the selection, and the text after it.
     in property <string> header-title;
     in property <string> header-detail;
@@ -37,23 +40,27 @@ export component ArticleList {
 
                 for item[index] in root.items : row := Rectangle {
                     property <bool> is-selected: item.id == root.selected-article-id;
-                    // The feed name drops below a list width of 240 pixels.
-                    property <bool> show-feed-name: root.width >= 240px && item.feed-name != "";
+                    property <bool> focused-sel: is-selected && root.has-focus;
+                    // The height of the top line, and of the line that the dot is centered on.
+                    property <length> top-height: 16px;
                     @testable out property <color> fill-color: !is-selected ? transparent : root.has-focus ? Palette.accent-background : Sel.unfocused;
-                    @testable out property <color> title-color: is-selected && root.has-focus ? Sel.text
-                        : item.is-read ? Sel.secondary : Palette.foreground;
-                    @testable out property <color> meta-color: is-selected && root.has-focus ? Sel.text : Sel.secondary;
-                    @testable out property <color> dot-color: is-selected && root.has-focus ? Sel.text : Palette.accent-background;
-                    @testable out property <string> name-text: show-feed-name ? item.feed-name : "";
-                    @testable out property <string> tail-text: show-feed-name
-                        ? (item.published-at != "" ? " · \{item.published-at}" : "")
-                        : item.published-at;
+                    @testable out property <color> title-color: focused-sel ? Sel.text : Palette.foreground;
+                    @testable out property <color> meta-color: focused-sel ? Sel.text : Sel.secondary;
+                    @testable out property <color> summary-color: focused-sel ? Sel.text : Sel.secondary;
+                    @testable out property <color> dot-color: focused-sel ? Sel.text : Palette.accent-background;
                     @testable out property <int> title-weight: item.is-read ? 400 : 700;
-                    // The second line for a screen reader, at every list width.
+                    // The feed name has room only when 14 pixels remain after the time and the 8 pixel gap.
+                    @testable out property <length> name-room: max(0px, name-box.width - 8px);
+                    @testable out property <bool> name-shown: item.feed-name != "" && name-box.width >= 22px;
+                    @testable out property <length> line-height: col.lh;
+                    @testable out property <bool> summary-shown: item.summary != "" && summary-box.height >= col.lh * 0.9;
+                    @testable out property <bool> title-cut: title.preferred-height > title-box.height;
+                    @testable out property <bool> name-cut: item.feed-name != "" && (!name-shown || name-text.preferred-width > name-text.width);
+                    // The line below the title for a screen reader, at every list width.
                     property <string> spoken-meta: item.feed-name == "" ? item.published-at
                         : item.published-at == "" ? item.feed-name : "\{item.feed-name}, \{item.published-at}";
 
-                    height: 48px;
+                    height: 90px;
                     background: row.fill-color;
 
                     accessible-role: list-item;
@@ -71,15 +78,16 @@ export component ArticleList {
                         clicked => { root.article-selected(item.id); }
 
                         HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            spacing: 8px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
+                            padding-right: 12px;
 
-                            // The dot space stays on a read row, so the titles line up.
-                            Rectangle {
-                                width: 8px;
+                            // The gutter stays on a read row, so the rows line up.
+                            gutter := Rectangle {
+                                width: 20px;
                                 if !item.is-read : dot := Rectangle {
-                                    y: title.y + (title.height - self.height) / 2;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (row.top-height - self.height) / 2;
                                     width: 8px;
                                     height: 8px;
                                     border-radius: 4px;
@@ -87,40 +95,107 @@ export component ArticleList {
                                 }
                             }
 
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 2px;
+                            if root.show-icons : VerticalLayout {
+                                alignment: start;
+                                padding-right: 10px;
 
-                                title := Text {
-                                    accessible-role: none;
-                                    text: item.title;
+                                icon := SiteIcon {
+                                    width: 46px;
+                                    height: 46px;
+                                    radius: 8px;
+                                    has-icon: item.has-icon;
+                                    source: item.icon;
+                                    on-accent: row.focused-sel;
+                                    on-selection: row.is-selected && !root.has-focus;
+                                }
+                            }
+
+                            col := Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                // The height of one line of 13 pixel text.
+                                property <length> lh: probe.preferred-height;
+
+                                probe := Text {
+                                    visible: false;
+                                    text: "Ag";
                                     font-size: 13px;
-                                    font-weight: row.title-weight;
-                                    overflow: elide;
-                                    color: row.title-color;
+                                    accessible-role: none;
                                 }
 
-                                // Only the feed name is cut, so the date stays whole.
-                                HorizontalLayout {
-                                    meta-text := Text {
-                                        accessible-role: none;
-                                        text: row.name-text;
-                                        font-size: 12px;
-                                        overflow: elide;
-                                        color: row.meta-color;
+                                // Only the feed name is cut, so the time stays whole.
+                                top-line := HorizontalLayout {
+                                    y: 0px;
+                                    height: row.top-height;
+                                    spacing: 0px;
+
+                                    // The name gets what is left after the time and an 8 pixel gap.
+                                    name-box := Rectangle {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        clip: true;
+
+                                        name-text := Text {
+                                            x: 0px;
+                                            width: max(0px, parent.width - 8px);
+                                            // Under 14 pixels not even an ellipsis fits.
+                                            visible: row.name-shown;
+                                            text: item.feed-name;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                            color: row.meta-color;
+                                            accessible-role: none;
+                                        }
                                     }
 
-                                    meta-tail := Text {
-                                        accessible-role: none;
-                                        text: row.tail-text;
+                                    time := Text {
+                                        text: item.published-at;
                                         font-size: 12px;
                                         horizontal-stretch: 0;
                                         min-width: self.preferred-width;
+                                        horizontal-alignment: right;
                                         color: row.meta-color;
+                                        accessible-role: none;
                                     }
+                                }
 
-                                    Rectangle {
-                                        horizontal-stretch: 1;
+                                // The title takes up to 3 lines, and the summary takes what is left.
+                                title-box := Rectangle {
+                                    y: row.top-height + 2px;
+                                    width: parent.width;
+                                    height: min(title.preferred-height, 3 * col.lh);
+                                    clip: true;
+
+                                    title := Text {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: item.title;
+                                        wrap: word-wrap;
+                                        overflow: elide;
+                                        font-size: 13px;
+                                        font-weight: row.title-weight;
+                                        color: row.title-color;
+                                        accessible-role: none;
+                                    }
+                                }
+
+                                summary-box := Rectangle {
+                                    y: title-box.y + title-box.height;
+                                    width: parent.width;
+                                    height: 3 * col.lh - title-box.height;
+                                    clip: true;
+                                    visible: row.summary-shown;
+
+                                    summary := Text {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: item.summary;
+                                        wrap: word-wrap;
+                                        overflow: elide;
+                                        font-size: 13px;
+                                        color: row.summary-color;
+                                        accessible-role: none;
                                     }
                                 }
                             }
@@ -135,9 +210,26 @@ export component ArticleList {
                     }
 
                     // The last child, so that it sees the pointer before the touch areas.
-                    // It shows the full title when the row is too narrow for it.
-                    if title.preferred-width > title.width : Tooltip {
-                        text: @markdown("\{item.title}");
+                    // It shows when the title is cut, or the feed name is cut or hidden.
+                    // The content is Text items, so that a test can read the tip that shows.
+                    if row.title-cut || row.name-cut : Tooltip {
+                        VerticalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+
+                            if item.feed-name != "" : Text {
+                                text: item.feed-name;
+                                font-weight: 700;
+                                color: Palette.foreground;
+                            }
+
+                            Text {
+                                text: item.title;
+                                color: Palette.foreground;
+                            }
+                        }
                     }
                 }
             }

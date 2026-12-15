@@ -3729,6 +3729,7 @@ name = "r2s2"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "env_logger",
  "i-slint-backend-testing",
  "log",
