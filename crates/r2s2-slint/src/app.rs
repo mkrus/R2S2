@@ -13,6 +13,7 @@ use tokio::sync::mpsc as tmpsc;
 use r2s2_core::db::SqliteStore;
 use r2s2_core::feed::fetcher::HttpFetcher;
 use r2s2_core::feed::icon::HttpIconFetcher;
+use r2s2_core::feed::parser::redacted;
 use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
 use r2s2_core::model::{Article, Feed, Selection, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
@@ -563,7 +564,7 @@ impl AppState {
             for url in folder.feed_urls {
                 match core_add_feed(&url, folder_id, &self.store) {
                     Ok(_) => added_urls.push(url),
-                    Err(e) => log::warn!("import_opml: {url}: {e}"),
+                    Err(e) => log::warn!("{}", import_failed_message(&url, &e)),
                 }
             }
         }
@@ -2064,11 +2065,23 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The log line for a feed of an OPML file that the store refused.
+fn import_failed_message(url: &str, error: &dyn Display) -> String {
+    format!("import_opml: {}: {error}", redacted(url))
+}
+
 #[cfg(test)]
 mod tests {
     use r2s2_core::model::SourceKind;
 
     use super::*;
+
+    #[test]
+    fn import_failed_message_hides_the_user_info() {
+        let message = import_failed_message("https://u:secret@example.com/feed.xml", &"refused");
+        assert!(message.contains("example.com/feed.xml") && message.contains("refused"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
+    }
 
     /// The local time of the tests is 12:00 on 2026-06-10, in a zone 2 hours ahead of UTC.
     fn test_now() -> DateTime<Utc> {

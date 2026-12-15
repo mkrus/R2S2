@@ -1,3 +1,4 @@
+use crate::feed::parser::redacted;
 use crate::model::{Feed, Folder, FolderState, Source, SourceState, UNFILED_FOLDER_ID};
 use crate::store::FeedStore;
 
@@ -7,7 +8,7 @@ pub fn validate_feed_url(url: &str) -> anyhow::Result<String> {
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         Ok(trimmed)
     } else {
-        anyhow::bail!("URL must start with http:// or https://: {url}")
+        anyhow::bail!("URL must start with http:// or https://: {}", redacted(url))
     }
 }
 
@@ -124,9 +125,18 @@ mod tests {
     }
 
     #[test]
+    fn validate_error_hides_the_user_info() {
+        let err = validate_feed_url("ftp://u:secret@example.com/rss").unwrap_err().to_string();
+        assert!(err.contains("example.com"), "{err}");
+        assert!(!err.contains("secret"), "{err}");
+    }
+
+    #[test]
     fn validate_rejects_bare_domain() {
         let err = validate_feed_url("example.com/rss").unwrap_err();
-        assert!(err.to_string().contains("http"));
+        let message = err.to_string();
+        assert!(message.contains("http"));
+        assert!(message.contains("example.com/rss"), "{message}");
     }
 
     #[test]

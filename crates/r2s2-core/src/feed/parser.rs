@@ -35,9 +35,17 @@ pub(crate) fn without_user_info(url: &Url) -> Url {
     url
 }
 
-/// A URL text for the log, with no user name and no password.
-pub(crate) fn redacted(text: &str) -> String {
-    Url::parse(text).map_or_else(|_| "<invalid url>".to_string(), |url| without_user_info(&url).into())
+/// The text of a URL for the log, with no user name and no password.
+/// The user name and password are the parts that the URL parser reads as user info.
+/// So an unencoded password that holds a `/`, `?` or `#` gives a different URL, and it is shown.
+/// Text that does not parse as a URL with a host is shown as it is, unless it holds an `@`.
+/// Text with an `@` is then hidden, on purpose, as it may hold user info.
+pub fn redacted(text: &str) -> String {
+    match Url::parse(text) {
+        Ok(url) if !url.cannot_be_a_base() => without_user_info(&url).into(),
+        _ if !text.contains('@') => text.to_string(),
+        _ => "<invalid url>".to_string(),
+    }
 }
 
 /// Resolve `href` against `base` to an absolute `http` or `https` URL.
@@ -321,8 +329,11 @@ mod tests {
     #[test]
     fn a_url_for_the_log_has_no_user_info() {
         assert_eq!(redacted("https://u:p@h.example/f.xml?a=1"), "https://h.example/f.xml?a=1");
-        assert_eq!(redacted("not a url"), "<invalid url>");
+        assert_eq!(redacted("not a url"), "not a url");
+        assert_eq!(redacted("u:p@host/feed"), "<invalid url>");
         assert_eq!(redacted("http://u:p@[bad"), "<invalid url>");
+        assert_eq!(redacted("http://u:1234/ab@h/feed"), "http://u:1234/ab@h/feed");
+        assert_eq!(redacted("mailto:u:p@h"), "<invalid url>");
     }
 
     #[test]

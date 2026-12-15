@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
 
-use crate::feed::parser::{parse_feed, resolve_images, site_link};
+use crate::feed::parser::{parse_feed, redacted, resolve_images, site_link};
 use crate::store::{FeedFetcher, FetchResult};
 
 /// HTTP implementation of [`FeedFetcher`].
@@ -49,7 +49,7 @@ impl FeedFetcher for HttpFetcher {
         }
 
         if !response.status().is_success() {
-            anyhow::bail!("fetch {url}: HTTP {}", response.status());
+            anyhow::bail!("fetch {}: HTTP {}", redacted(url), response.status());
         }
 
         let new_etag = response
@@ -116,6 +116,15 @@ mod tests {
         let message = e.to_string();
         assert!(message.contains("404 Not Found"), "{message}");
         assert!(message.contains(&url), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_status_hides_the_user_info() {
+        let url = serve_once("500 Internal Server Error").replace("http://", "http://u:secret@");
+        let e = local_fetcher().fetch(&url, None, None).await.err().expect("an error");
+        let message = e.to_string();
+        assert!(message.contains("500"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
     }
 
     #[tokio::test]

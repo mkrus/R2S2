@@ -145,7 +145,7 @@ async fn run_sync<F: FeedFetcher + 'static, I: IconFetcher>(
                                     if let Some(feed) = feeds.into_iter().find(|f| f.url == url) {
                                         refresh_feed(&feed, &store, &*fetcher, &mut icons, false, &tx_ui).await;
                                     } else {
-                                        log::warn!("sync: AddFeed: no feed found with url {url}");
+                                        log::warn!("{}", missing_feed_message(&url));
                                     }
                                 }
                                 Err(e) => log::error!("sync: AddFeed: get_feeds failed: {e}"),
@@ -480,6 +480,11 @@ fn send_or_log(tx: &tmpsc::UnboundedSender<UiUpdate>, update: UiUpdate) {
     if let Err(_e) = tx.send(update) {
         log::debug!("sync: UI update channel closed");
     }
+}
+
+/// The log line for an added feed that is not in the store.
+fn missing_feed_message(url: &str) -> String {
+    format!("sync: AddFeed: no feed found with url {}", redacted(url))
 }
 
 #[cfg(test)]
@@ -858,6 +863,13 @@ mod tests {
             out.push(u);
         }
         out
+    }
+
+    #[test]
+    fn missing_feed_message_hides_the_user_info() {
+        let message = missing_feed_message("https://u:secret@example.com/feed.xml");
+        assert!(message.contains("example.com/feed.xml"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
     }
 
     #[test]
