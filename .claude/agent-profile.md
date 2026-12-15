@@ -24,8 +24,7 @@ The file every agent reads first, and the sections in it that each kind of rule 
 ## Paths
 
 - Spec: `docs/spec/`, one file per area.
-  It doesn't exist yet.
-- Spec format: `docs/spec/README.md`, written with the first spec file
+- Spec format: `docs/spec/README.md`
 - Planned-rule marker: **Not built**
 - Decisions: none
 - Glossary: none
@@ -36,8 +35,7 @@ The file every agent reads first, and the sections in it that each kind of rule 
 - Designs: `docs/design/`, one folder per feature
 - Milestones: `docs/plan/milestones/`, archived to `docs/history/milestones/`
 - Milestone tables: `docs/plan/milestones/README.md`
-- Product summary: `README.md`.
-  It doesn't exist yet.
+- Product summary: `README.md`
 - Flakes registry: none
 
 ## Commands
@@ -181,8 +179,12 @@ Facts about this code base that cost time when forgotten.
 - Store tests use `SqliteStore::open_in_memory()`.
 - Sync loop tests run on paused tokio time, with `#[tokio::test(start_paused = true)]`.
 - Fetch tests use a one-request local server, and a client that ignores proxy settings (`local_fetcher` in `crates/r2s2-core/src/feed/fetcher.rs`).
-- No test runs the `.slint` files.
-  The Slint testing backend can drive them, but its element search needs `with_debug_info(true)` in the build.
+- Window tests drive the real `AppWindow` under the Slint testing backend, with no event loop.
+  They and their helpers are in `crates/r2s2-slint/src/ui_test.rs`.
+  They read sizes, colors, tooltips and accessible properties, and they click and press keys.
+  Element search needs debug info.
+  `crates/r2s2-slint/build.rs` turns it on for debug builds only, so window tests do not work with `--release`.
+  A pixel look in the real renderer is not tested, so it is an owner check.
 
 ## Progress log
 
