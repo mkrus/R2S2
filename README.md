@@ -2,6 +2,11 @@
 
 R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.dev) UI toolkit.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-window-dark.png">
+  <img alt="The R2S2 window on macOS: the sidebar with two folders of feeds and their icons, the articles of one feed, and the open article." src="docs/screenshots/main-window-light.png">
+</picture>
+
 ## Features
 
 - Reads RSS, Atom and JSON feeds.
