@@ -1,4 +1,5 @@
 use anyhow::Context;
+use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::model::{Article, Feed, Folder, Source, SourceKind, UNFILED_FOLDER_ID};
@@ -117,7 +118,8 @@ pub fn rename_folder(conn: &Connection, folder_id: i64, name: &str) -> anyhow::R
 pub fn get_feeds(conn: &Connection) -> anyhow::Result<Vec<Feed>> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, source_id, folder_id, url, title, site_url, etag, last_modified, position
+            "SELECT id, source_id, folder_id, url, title, site_url, etag, last_modified, position,
+                    icon_attempted_at
              FROM feeds ORDER BY position, id",
         )
         .context("prepare get_feeds")?;
@@ -132,6 +134,10 @@ pub fn get_feeds(conn: &Connection) -> anyhow::Result<Vec<Feed>> {
                 site_url: r.get(5)?,
                 etag: r.get(6)?,
                 last_modified: r.get(7)?,
+                icon_attempted_at: r
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|dt| dt.with_timezone(&Utc)),
                 position: r.get(8)?,
             })
         })
@@ -179,6 +185,27 @@ pub fn get_feed_icons(conn: &Connection) -> anyhow::Result<Vec<(i64, Vec<u8>)>> 
         .collect())
 }
 
+/// Store the result of an icon attempt for the feed with this id and URL.
+/// With a PNG, it replaces the icon.
+/// With none, only the time changes, so a failed attempt keeps the old icon.
+/// Returns false when no row has both the id and the URL.
+pub fn set_feed_icon(
+    conn: &Connection,
+    feed_id: i64,
+    feed_url: &str,
+    png: Option<&[u8]>,
+    attempted_at: DateTime<Utc>,
+) -> anyhow::Result<bool> {
+    let changed = conn
+        .execute(
+            "UPDATE feeds SET icon = COALESCE(?3, icon), icon_attempted_at = ?4
+             WHERE id = ?1 AND url = ?2",
+            params![feed_id, feed_url, png, attempted_at.to_rfc3339()],
+        )
+        .context("set_feed_icon")?;
+    Ok(changed > 0)
+}
+
 pub fn delete_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<()> {
     conn.execute("DELETE FROM feeds WHERE id = ?1", params![feed_id])
         .context("delete_feed")?;
@@ -207,7 +234,6 @@ pub fn update_feed_meta(
 // ── Articles ──────────────────────────────────────────────────────────────────
 
 fn row_to_article(r: &rusqlite::Row<'_>) -> rusqlite::Result<Article> {
-    use chrono::DateTime;
     let published_at = r
         .get::<_, Option<String>>(6)?
         .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
@@ -478,6 +504,63 @@ mod tests {
         assert_eq!(feeds[0].url, "https://example.com/rss");
         assert_eq!(feeds[0].folder_id, Some(folder_id));
         assert_eq!(feeds[0].source_id, 1);
+    }
+
+    fn at(rfc3339: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(rfc3339).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn set_feed_icon_stores_the_png_and_the_time() {
+        let db = test_db();
+        let id = insert_feed(&db, "https://a.example/rss", None).unwrap();
+
+        let matched = set_feed_icon(&db, id, "https://a.example/rss", Some(&[1, 2, 3]), at("2026-06-10T12:00:00Z")).unwrap();
+
+        assert!(matched);
+        assert_eq!(get_feed_icons(&db).unwrap(), vec![(id, vec![1u8, 2, 3])]);
+        assert_eq!(get_feeds(&db).unwrap()[0].icon_attempted_at, Some(at("2026-06-10T12:00:00Z")));
+    }
+
+    #[test]
+    fn set_feed_icon_with_no_png_stores_only_the_time_and_keeps_the_icon() {
+        let db = test_db();
+        let id = insert_feed(&db, "https://a.example/rss", None).unwrap();
+        set_feed_icon(&db, id, "https://a.example/rss", Some(&[1, 2, 3]), at("2026-06-10T12:00:00Z")).unwrap();
+
+        let matched = set_feed_icon(&db, id, "https://a.example/rss", None, at("2026-06-20T12:00:00Z")).unwrap();
+
+        assert!(matched);
+        assert_eq!(get_feed_icons(&db).unwrap(), vec![(id, vec![1u8, 2, 3])]);
+        assert_eq!(get_feeds(&db).unwrap()[0].icon_attempted_at, Some(at("2026-06-20T12:00:00Z")));
+    }
+
+    #[test]
+    fn set_feed_icon_with_a_wrong_url_or_id_changes_nothing() {
+        let db = test_db();
+        let id = insert_feed(&db, "https://a.example/rss", None).unwrap();
+
+        let wrong_url = set_feed_icon(&db, id, "https://b.example/rss", Some(&[1]), at("2026-06-10T12:00:00Z")).unwrap();
+        let wrong_id = set_feed_icon(&db, id + 1, "https://a.example/rss", Some(&[1]), at("2026-06-10T12:00:00Z")).unwrap();
+
+        assert!(!wrong_url);
+        assert!(!wrong_id);
+        assert!(get_feed_icons(&db).unwrap().is_empty());
+        assert_eq!(get_feeds(&db).unwrap()[0].icon_attempted_at, None);
+    }
+
+    #[test]
+    fn get_feeds_reads_the_attempt_time_and_a_text_that_is_not_a_time_gives_none() {
+        let db = test_db();
+        let timed = insert_feed(&db, "https://a.example/rss", None).unwrap();
+        let broken = insert_feed(&db, "https://b.example/rss", None).unwrap();
+        let fresh = insert_feed(&db, "https://c.example/rss", None).unwrap();
+        db.execute("UPDATE feeds SET icon_attempted_at = '2026-01-02T03:04:05+02:00' WHERE id = ?1", params![timed]).unwrap();
+        db.execute("UPDATE feeds SET icon_attempted_at = 'yesterday' WHERE id = ?1", params![broken]).unwrap();
+
+        let times: Vec<_> = get_feeds(&db).unwrap().into_iter().map(|f| (f.id, f.icon_attempted_at)).collect();
+
+        assert_eq!(times, [(timed, Some(at("2026-01-02T01:04:05Z"))), (broken, None), (fresh, None)]);
     }
 
     #[test]

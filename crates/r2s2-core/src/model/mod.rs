@@ -59,6 +59,8 @@ pub struct Feed {
     pub site_url: Option<String>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    /// When the last icon attempt ended, a success or not.
+    pub icon_attempted_at: Option<DateTime<Utc>>,
     pub position: i32,
 }
 

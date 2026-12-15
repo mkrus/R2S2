@@ -196,6 +196,7 @@ mod tests {
                     site_url: None,
                     etag: None,
                     last_modified: None,
+                    icon_attempted_at: None,
                     position: 0,
                 })
                 .collect(),

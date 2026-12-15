@@ -12,6 +12,7 @@ use tokio::sync::mpsc as tmpsc;
 
 use r2s2_core::db::SqliteStore;
 use r2s2_core::feed::fetcher::HttpFetcher;
+use r2s2_core::feed::icon::HttpIconFetcher;
 use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
 use r2s2_core::model::{Article, Feed, Selection, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
@@ -102,6 +103,29 @@ impl AppState {
             return;
         };
         self.icons = decode_icons(stored);
+    }
+
+    /// Show the icon of a feed in the sidebar rows and the article rows, or the glyph for `None`.
+    /// A feed that no source lists is ignored.
+    fn set_icon(&mut self, feed_id: i64, icon: Option<slint::Image>) {
+        if !listed_feed_ids(&self.source_states).contains(&feed_id) {
+            return;
+        }
+        match &icon {
+            Some(image) => self.icons.insert(feed_id, image.clone()),
+            None => self.icons.remove(&feed_id),
+        };
+        for row in 0..self.feed_model.row_count() {
+            if let Some(mut shown) = self.feed_model.row_data(row)
+                && shown.kind == SidebarKind::Feed
+                && shown.id == feed_id as i32
+            {
+                shown.has_icon = icon.is_some();
+                shown.icon = icon.clone().unwrap_or_default();
+                self.feed_model.set_row_data(row, shown);
+            }
+        }
+        self.article_model.set_icon(feed_id, icon);
     }
 
     /// Set the unread count of a feed, and update the counts in the sidebar.
@@ -493,6 +517,12 @@ impl AppState {
             }
             UiUpdate::SyncError { feed_id, message } => {
                 log::warn!("sync error for feed {feed_id}: {message}");
+            }
+            UiUpdate::FeedIconUpdated { feed_id, png } => {
+                match slint::Image::load_from_data(&png, Some("png")) {
+                    Ok(image) => self.set_icon(feed_id, Some(image)),
+                    Err(_) => log::warn!("feed {feed_id}: the new icon does not load"),
+                }
             }
             UiUpdate::SyncStarted => self.sync_running = true,
             UiUpdate::SyncDone => self.sync_running = false,
@@ -1559,6 +1589,18 @@ impl ArticleRows {
         }
     }
 
+    fn set_icon(&self, feed_id: i64, icon: Option<slint::Image>) {
+        match icon {
+            Some(image) => self.icons.borrow_mut().insert(feed_id, image),
+            None => self.icons.borrow_mut().remove(&feed_id),
+        };
+        let rows: Vec<usize> =
+            self.rows.borrow().iter().enumerate().filter(|(_, r)| r.feed_id == feed_id).map(|(i, _)| i).collect();
+        for row in rows {
+            self.notify.row_changed(row);
+        }
+    }
+
     fn set_feed_name(&self, feed_id: i64, name: &str) {
         self.names.borrow_mut().insert(feed_id, name.to_string());
         let rows: Vec<usize> =
@@ -1969,7 +2011,8 @@ pub fn run() -> anyhow::Result<()> {
     // ── Sync loop ─────────────────────────────────────────────────────────────
 
     let fetcher = Arc::new(HttpFetcher::new()?);
-    let mut rx_update = spawn_sync_loop(path, fetcher, rx_cmd);
+    let icon_fetcher = Arc::new(HttpIconFetcher::new()?);
+    let mut rx_update = spawn_sync_loop(path, fetcher, icon_fetcher, rx_cmd);
 
     // Updates go through `AppState`, so the models on screen stay the ones it holds.
     slint::spawn_local({
@@ -5269,6 +5312,72 @@ mod tests {
         s.reload_sidebar();
 
         assert_eq!(s.icons.keys().copied().collect::<Vec<_>>(), [kept]);
+    }
+
+    /// The number of drawn site icons in the window, in the sidebar and in the list.
+    fn drawn_icons(window: &AppWindow) -> usize {
+        i_slint_backend_testing::ElementQuery::from_root(window).match_id("SiteIcon::art").find_all().len()
+    }
+
+    #[test]
+    fn a_new_icon_shows_in_the_sidebar_row_and_in_the_article_rows_at_once() {
+        let f = sidebar_fixture();
+        f.click_row(SidebarKind::Folder, f.folder);
+        assert_eq!(drawn_icons(&f.window), 0);
+
+        let update = UiUpdate::FeedIconUpdated { feed_id: f.feed, png: PNG_3X2.to_vec() };
+        apply_update_to_window(&mut f.state.borrow_mut(), update, &f.window);
+
+        // One sidebar row, and the two articles of that feed.
+        assert_eq!(drawn_icons(&f.window), 3);
+        let s = f.state.borrow();
+        let shown = sidebar_feed_row(&s, f.feed);
+        assert!(shown.has_icon);
+        assert_eq!((shown.icon.size().width, shown.icon.size().height), (3, 2));
+        let article_icons: Vec<_> =
+            s.article_model.iter().filter(|a| a.feed_id == f.feed as i32).map(|a| a.has_icon).collect();
+        assert_eq!(article_icons, [true, true]);
+    }
+
+    #[test]
+    fn an_icon_for_an_unknown_feed_changes_nothing() {
+        let f = sidebar_fixture();
+        f.click_row(SidebarKind::Folder, f.folder);
+
+        let update = UiUpdate::FeedIconUpdated { feed_id: 9999, png: PNG_3X2.to_vec() };
+        apply_update_to_window(&mut f.state.borrow_mut(), update, &f.window);
+
+        assert_eq!(drawn_icons(&f.window), 0);
+        assert!(f.state.borrow().icons.is_empty());
+    }
+
+    #[test]
+    fn bytes_that_do_not_load_change_nothing() {
+        let f = sidebar_fixture();
+        let update = UiUpdate::FeedIconUpdated { feed_id: f.feed, png: b"broken".to_vec() };
+
+        apply_update_to_window(&mut f.state.borrow_mut(), update, &f.window);
+
+        assert!(f.state.borrow().icons.is_empty());
+        assert!(!sidebar_feed_row(&f.state.borrow(), f.feed).has_icon);
+    }
+
+    #[test]
+    fn no_icon_shows_the_glyph_again() {
+        let f = sidebar_fixture();
+        f.click_row(SidebarKind::Folder, f.folder);
+        let update = UiUpdate::FeedIconUpdated { feed_id: f.feed, png: PNG_3X2.to_vec() };
+        apply_update_to_window(&mut f.state.borrow_mut(), update, &f.window);
+        assert_eq!(drawn_icons(&f.window), 3);
+
+        f.state.borrow_mut().set_icon(f.feed, None);
+        ui_state::refresh(&f.window, &f.state.borrow());
+
+        assert_eq!(drawn_icons(&f.window), 0);
+        let s = f.state.borrow();
+        assert!(!sidebar_feed_row(&s, f.feed).has_icon);
+        assert!(s.article_model.iter().all(|a| !a.has_icon));
+        assert!(s.icons.is_empty());
     }
 
     #[test]

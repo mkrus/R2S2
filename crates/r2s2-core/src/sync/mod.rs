@@ -1,14 +1,15 @@
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
-use tokio::sync::mpsc as tmpsc;
+use chrono::{DateTime, TimeDelta, Utc};
+use tokio::sync::{mpsc as tmpsc, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::db::SqliteStore;
 use crate::model::{Article, Feed};
-use crate::store::{FeedFetcher, FeedMetaUpdate, FetchResult};
+use crate::store::{FeedFetcher, FeedMetaUpdate, FetchResult, IconError, IconFetcher, IconRequest};
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
@@ -28,6 +29,9 @@ pub enum UiUpdate {
     FeedMetaUpdated { feed_id: i64, title: String, site_url: Option<String> },
     UnreadCountChanged { feed_id: i64, unread: i32 },
     SyncError { feed_id: i64, message: String },
+    /// The icon of a feed is stored.
+    /// It can arrive inside a fetch run, and it does not count as a run.
+    FeedIconUpdated { feed_id: i64, png: Vec<u8> },
     /// A fetch run starts.
     /// Each one is followed by exactly one `SyncDone`.
     SyncStarted,
@@ -40,6 +44,15 @@ const SYNC_INTERVAL: Duration = Duration::from_mins(15);
 /// The number of feeds that a refresh fetches at the same time.
 const PARALLEL_FETCHES: usize = 8;
 
+/// The number of icon attempts that run at the same time.
+const PARALLEL_ICONS: usize = 4;
+
+/// The time that one icon attempt may run, from the moment it gets a slot.
+const ICON_ATTEMPT_LIMIT: Duration = Duration::from_secs(60);
+
+/// A feed is due for a new icon attempt this long after its last attempt.
+const ICON_RETRY: TimeDelta = TimeDelta::days(7);
+
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 /// Spawn the background sync loop on a dedicated OS thread.
@@ -48,9 +61,10 @@ const PARALLEL_FETCHES: usize = 8;
 /// Its `recv()` needs no tokio runtime, so a GUI event loop can await it.
 ///
 /// The loop shuts down cleanly when `rx_cmd` is dropped (channel closed).
-pub fn spawn_sync_loop<F: FeedFetcher + 'static>(
+pub fn spawn_sync_loop<F: FeedFetcher + 'static, I: IconFetcher>(
     db_path: PathBuf,
     fetcher: Arc<F>,
+    icon_fetcher: Arc<I>,
     rx_cmd: tmpsc::UnboundedReceiver<SyncCommand>,
 ) -> tmpsc::UnboundedReceiver<UiUpdate> {
     let (tx_ui, rx_ui) = tmpsc::unbounded_channel::<UiUpdate>();
@@ -70,7 +84,7 @@ pub fn spawn_sync_loop<F: FeedFetcher + 'static>(
             return;
         };
 
-        rt.block_on(run_sync(store, fetcher, rx_cmd, tx_ui));
+        rt.block_on(run_sync(store, fetcher, icon_fetcher, rx_cmd, tx_ui));
     });
 
     rx_ui
@@ -78,12 +92,15 @@ pub fn spawn_sync_loop<F: FeedFetcher + 'static>(
 
 // ── Async core ────────────────────────────────────────────────────────────────
 
-async fn run_sync<F: FeedFetcher + 'static>(
+async fn run_sync<F: FeedFetcher + 'static, I: IconFetcher>(
     store: SqliteStore,
     fetcher: Arc<F>,
+    icon_fetcher: Arc<I>,
     mut rx_cmd: tmpsc::UnboundedReceiver<SyncCommand>,
     tx_ui: tmpsc::UnboundedSender<UiUpdate>,
 ) {
+    let mut icons = IconScheduler::new(icon_fetcher, ICON_ATTEMPT_LIMIT);
+
     // Unlike `interval()`, the first tick doesn't fire at once,
     // so the initial sync below doesn't run twice.
     let mut interval =
@@ -91,23 +108,27 @@ async fn run_sync<F: FeedFetcher + 'static>(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // Kick off an initial sync immediately.
-    synced(&tx_ui, refresh_all(&store, &fetcher, &tx_ui)).await;
+    synced(&tx_ui, refresh_all(&store, &fetcher, &mut icons, &tx_ui)).await;
 
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                synced(&tx_ui, refresh_all(&store, &fetcher, &tx_ui)).await;
+                synced(&tx_ui, refresh_all(&store, &fetcher, &mut icons, &tx_ui)).await;
             }
+            done = icons.next_done() => icons.settle(done, &store, &tx_ui),
             cmd = rx_cmd.recv() => {
                 match cmd {
                     Some(SyncCommand::RefreshAll) => {
-                        synced(&tx_ui, refresh_all(&store, &fetcher, &tx_ui)).await;
+                        synced(&tx_ui, refresh_all(&store, &fetcher, &mut icons, &tx_ui)).await;
                     }
                     Some(SyncCommand::RefreshFeed(id)) => {
                         synced(&tx_ui, async {
+                            icons.forget_settled();
                             match store.get_feeds() {
                                 Ok(feeds) => match feeds.into_iter().find(|f| f.id == id) {
-                                    Some(feed) => refresh_feed(&feed, &store, &*fetcher, &tx_ui).await,
+                                    Some(feed) => {
+                                        refresh_feed(&feed, &store, &*fetcher, &mut icons, true, &tx_ui).await
+                                    }
                                     None => log::warn!("sync: RefreshFeed: no feed found with id {id}"),
                                 },
                                 Err(e) => log::error!("sync: RefreshFeed: get_feeds failed: {e}"),
@@ -117,10 +138,11 @@ async fn run_sync<F: FeedFetcher + 'static>(
                     }
                     Some(SyncCommand::AddFeed(url)) => {
                         synced(&tx_ui, async {
+                            icons.forget_settled();
                             match store.get_feeds() {
                                 Ok(feeds) => {
                                     if let Some(feed) = feeds.into_iter().find(|f| f.url == url) {
-                                        refresh_feed(&feed, &store, &*fetcher, &tx_ui).await;
+                                        refresh_feed(&feed, &store, &*fetcher, &mut icons, false, &tx_ui).await;
                                     } else {
                                         log::warn!("sync: AddFeed: no feed found with url {url}");
                                     }
@@ -151,11 +173,14 @@ async fn synced<T>(tx_ui: &tmpsc::UnboundedSender<UiUpdate>, run: impl Future<Ou
 
 /// Fetch every feed, up to `PARALLEL_FETCHES` at the same time.
 /// The results go to the store one by one, as the fetches finish.
-async fn refresh_all<F: FeedFetcher + 'static>(
+/// An icon result that arrives meanwhile goes to the store at once.
+async fn refresh_all<F: FeedFetcher + 'static, I: IconFetcher>(
     store: &SqliteStore,
     fetcher: &Arc<F>,
+    icons: &mut IconScheduler<I>,
     tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
+    icons.forget_settled();
     let Ok(feeds) = store
         .get_feeds()
         .inspect_err(|e| log::error!("sync: get_feeds failed: {e}"))
@@ -174,22 +199,42 @@ async fn refresh_all<F: FeedFetcher + 'static>(
                 (feed, result)
             });
         }
-        match fetches.join_next().await {
-            Some(Ok((feed, result))) => apply_fetch(&feed, result, store, tx_ui),
-            Some(Err(e)) => log::error!("sync: fetch task failed: {e}"),
-            None => break,
+        tokio::select! {
+            joined = fetches.join_next() => match joined {
+                Some(Ok((feed, result))) => {
+                    if let Some(request) = apply_fetch(&feed, result, store, tx_ui) {
+                        icons.schedule(&feed, request, false);
+                    }
+                }
+                Some(Err(e)) => log::error!("sync: fetch task failed: {e}"),
+                None => break,
+            },
+            done = icons.next_done() => icons.settle(done, store, tx_ui),
         }
     }
 }
 
-async fn refresh_feed(
+/// Fetch one feed.
+/// `force` skips the 7-day wait of the icon attempt.
+async fn refresh_feed<I: IconFetcher>(
     feed: &Feed,
     store: &SqliteStore,
     fetcher: &impl FeedFetcher,
+    icons: &mut IconScheduler<I>,
+    force: bool,
     tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
-    let result = fetch(feed, fetcher).await;
-    apply_fetch(feed, result, store, tx_ui);
+    let fetching = fetch(feed, fetcher);
+    tokio::pin!(fetching);
+    let result = loop {
+        tokio::select! {
+            result = &mut fetching => break result,
+            done = icons.next_done() => icons.settle(done, store, tx_ui),
+        }
+    };
+    if let Some(request) = apply_fetch(feed, result, store, tx_ui) {
+        icons.schedule(feed, request, force);
+    }
 }
 
 async fn fetch(feed: &Feed, fetcher: &impl FeedFetcher) -> anyhow::Result<FetchResult> {
@@ -198,19 +243,24 @@ async fn fetch(feed: &Feed, fetcher: &impl FeedFetcher) -> anyhow::Result<FetchR
 }
 
 /// Store the result of a fetch, and tell the UI what changed.
+/// Returns the icon request of the feed, after a 200 that was saved or after a 304.
+/// A failed fetch and a failed save give none, so they start no icon attempt.
 fn apply_fetch(
     feed: &Feed,
     result: anyhow::Result<FetchResult>,
     store: &SqliteStore,
     tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
-) {
+) -> Option<IconRequest> {
     let feed_id = feed.id;
     match result {
         Ok(FetchResult::NotModified) => {
             log::debug!("sync: feed {feed_id} not modified");
+            Some(icon_request(feed, feed.site_url.clone()))
         }
         Ok(FetchResult::Feed { mut parsed, etag, last_modified }) => {
             let now = Utc::now().to_rfc3339();
+            // The store keeps the old link when the new answer has none.
+            let site_url = parsed.site_url.clone().or_else(|| feed.site_url.clone());
 
             // Stamp articles with the correct feed_id (fetcher sets it to 0).
             for a in &mut parsed.articles {
@@ -228,7 +278,7 @@ fn apply_fetch(
             if let Err(e) = store.save_fetch(feed_id, meta_update, &parsed.articles) {
                 log::error!("sync: save_fetch for feed {feed_id}: {e}");
                 send_or_log(tx_ui, UiUpdate::SyncError { feed_id, message: e.to_string() });
-                return;
+                return None;
             }
 
             if let Some(title) = parsed.title {
@@ -253,10 +303,172 @@ fn apply_fetch(
                 Ok(unread) => send_or_log(tx_ui, UiUpdate::UnreadCountChanged { feed_id, unread }),
                 Err(e) => log::warn!("sync: unread_count_for_feed {feed_id}: {e}"),
             }
+            Some(icon_request(feed, site_url))
         }
         Err(e) => {
             log::warn!("sync: fetch failed for feed {feed_id}: {e}");
             send_or_log(tx_ui, UiUpdate::SyncError { feed_id, message: e.to_string() });
+            None
+        }
+    }
+}
+
+/// The request of an icon attempt.
+/// A stored link that is not an absolute `http` or `https` URL counts as none.
+fn icon_request(feed: &Feed, site_url: Option<String>) -> IconRequest {
+    let usable = |link: &String| {
+        url::Url::parse(link).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+    };
+    IconRequest { feed_url: feed.url.clone(), site_url: site_url.filter(usable) }
+}
+
+// ── Icon attempts ─────────────────────────────────────────────────────────────
+
+/// The end of one icon attempt.
+struct IconDone {
+    feed_id: i64,
+    feed_url: String,
+    /// The icon, when the attempt found one.
+    png: Option<Vec<u8>>,
+    /// Why the attempt found none.
+    error: Option<IconError>,
+}
+
+/// Sends the end of an attempt when the task ends, also when the task panics.
+struct DoneGuard {
+    done: IconDone,
+    tx: tmpsc::UnboundedSender<IconDone>,
+}
+
+impl DoneGuard {
+    /// Send the end of the attempt, with its result.
+    fn end(mut self, result: Result<Vec<u8>, IconError>) {
+        match result {
+            Ok(png) => {
+                self.done.png = Some(png);
+                self.done.error = None;
+            }
+            Err(error) => self.done.error = Some(error),
+        }
+    }
+}
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        let done = IconDone {
+            feed_id: self.done.feed_id,
+            feed_url: std::mem::take(&mut self.done.feed_url),
+            png: self.done.png.take(),
+            error: self.done.error.take(),
+        };
+        let _ = self.tx.send(done);
+    }
+}
+
+/// Runs the icon attempts apart from the article fetches.
+/// A task never touches the store.
+/// It reports to the loop, and the loop writes the result.
+struct IconScheduler<I> {
+    fetcher: Arc<I>,
+    slots: Arc<Semaphore>,
+    /// How long one attempt may run, from the moment it gets a slot.
+    limit: Duration,
+    running: HashSet<(i64, String)>,
+    /// When each attempt settled in the current run, by feed id and feed URL.
+    /// A run works on a list of feeds that an attempt can outlive.
+    /// Each run clears the map before it reads its list.
+    settled: HashMap<(i64, String), DateTime<Utc>>,
+    tx: tmpsc::UnboundedSender<IconDone>,
+    rx: tmpsc::UnboundedReceiver<IconDone>,
+}
+
+impl<I: IconFetcher> IconScheduler<I> {
+    fn new(fetcher: Arc<I>, limit: Duration) -> Self {
+        let (tx, rx) = tmpsc::unbounded_channel();
+        Self {
+            fetcher,
+            slots: Arc::new(Semaphore::new(PARALLEL_ICONS)),
+            limit,
+            running: HashSet::new(),
+            settled: HashMap::new(),
+            tx,
+            rx,
+        }
+    }
+
+    /// Start an attempt for a feed, unless one runs or the feed is not due.
+    /// `force` skips the 7-day wait.
+    fn schedule(&mut self, feed: &Feed, request: IconRequest, force: bool) {
+        if self.running.contains(&(feed.id, feed.url.clone())) {
+            return;
+        }
+        if !force && !self.is_due(feed, Utc::now()) {
+            return;
+        }
+        self.running.insert((feed.id, feed.url.clone()));
+        let fetcher = self.fetcher.clone();
+        let slots = self.slots.clone();
+        let limit = self.limit;
+        let guard = DoneGuard {
+            // Until the task ends in `end`, the attempt counts as a task failure.
+            done: IconDone { feed_id: feed.id, feed_url: feed.url.clone(), png: None, error: Some(IconError::Task) },
+            tx: self.tx.clone(),
+        };
+        tokio::spawn(async move {
+            let Ok(_slot) = slots.acquire_owned().await else {
+                return;
+            };
+            let result = match tokio::time::timeout(limit, fetcher.fetch_icon(request)).await {
+                Ok(result) => result,
+                Err(_) => Err(IconError::Timeout),
+            };
+            guard.end(result);
+        });
+    }
+
+    /// The last attempt is the time that settled in this loop, else the stored time.
+    /// This loop is the only writer, so a settled time is newer than the stored time of an old list.
+    /// A time in the future counts as due.
+    fn is_due(&self, feed: &Feed, now: DateTime<Utc>) -> bool {
+        let settled = self.settled.get(&(feed.id, feed.url.clone())).copied();
+        match settled.or(feed.icon_attempted_at) {
+            Some(last) => last > now || now - last >= ICON_RETRY,
+            None => true,
+        }
+    }
+
+    /// Start a run: a list that is read from now on already holds the stored times.
+    fn forget_settled(&mut self) {
+        self.settled.clear();
+    }
+
+    /// The next attempt that ended.
+    async fn next_done(&mut self) -> IconDone {
+        match self.rx.recv().await {
+            Some(done) => done,
+            // The scheduler holds a sender, so the channel stays open.
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Store the result of an attempt, and tell the UI about a new icon.
+    /// A feed that is gone, or whose id a new feed took, changes nothing.
+    fn settle(&mut self, done: IconDone, store: &SqliteStore, tx_ui: &tmpsc::UnboundedSender<UiUpdate>) {
+        let IconDone { feed_id, feed_url, png, error } = done;
+        self.running.remove(&(feed_id, feed_url.clone()));
+        if let Some(error) = error {
+            log::debug!("sync: no icon for feed {feed_id} ({feed_url}): {error}");
+        }
+        let now = Utc::now();
+        match store.set_feed_icon(feed_id, &feed_url, png.as_deref(), now) {
+            Ok(true) => {
+                self.settled.insert((feed_id, feed_url), now);
+                if let Some(png) = png {
+                    send_or_log(tx_ui, UiUpdate::FeedIconUpdated { feed_id, png });
+                }
+            }
+            Ok(false) => log::debug!("sync: feed {feed_id} is gone, its icon attempt is dropped"),
+            Err(e) => log::error!("sync: set_feed_icon for feed {feed_id}: {e}"),
         }
     }
 }
@@ -271,10 +483,21 @@ fn send_or_log(tx: &tmpsc::UnboundedSender<UiUpdate>, update: UiUpdate) {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     use super::*;
     use crate::feed::parser::ParsedFeed;
+
+    /// An icon fetcher that finds nothing.
+    struct NoIcons;
+
+    impl IconFetcher for NoIcons {
+        async fn fetch_icon(&self, _: IconRequest) -> Result<Vec<u8>, IconError> {
+            Err(IconError::Fetch)
+        }
+    }
 
     /// Takes a second per fetch, and gives each feed its URL as the title.
     #[derive(Default)]
@@ -322,7 +545,7 @@ mod tests {
         let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel();
         let (tx_ui, mut rx_ui) = tmpsc::unbounded_channel();
 
-        let sync = run_sync(store, fetcher.clone(), rx_cmd, tx_ui);
+        let sync = run_sync(store, fetcher.clone(), Arc::new(NoIcons), rx_cmd, tx_ui);
         let stop = async move {
             tokio::time::sleep(Duration::from_mins(minutes)).await;
             drop(tx_cmd);
@@ -364,7 +587,18 @@ mod tests {
     enum Seen {
         Started,
         Done,
+        /// An icon update, which may sit anywhere.
+        Icon,
         Other,
+    }
+
+    fn seen_of(update: &UiUpdate) -> Seen {
+        match update {
+            UiUpdate::SyncStarted => Seen::Started,
+            UiUpdate::SyncDone => Seen::Done,
+            UiUpdate::FeedIconUpdated { .. } => Seen::Icon,
+            _ => Seen::Other,
+        }
     }
 
     /// A database file that goes away, with its `-wal` and `-shm` files, when the test ends.
@@ -401,7 +635,7 @@ mod tests {
         for command in commands {
             tx_cmd.send(command).unwrap();
         }
-        let sync = run_sync(store, Arc::new(fetcher), rx_cmd, tx_ui);
+        let sync = run_sync(store, Arc::new(fetcher), Arc::new(NoIcons), rx_cmd, tx_ui);
         let stop = async move {
             tokio::time::sleep(Duration::from_mins(minutes)).await;
             drop(tx_cmd);
@@ -410,11 +644,7 @@ mod tests {
 
         let mut seen = Vec::new();
         while let Ok(update) = rx_ui.try_recv() {
-            seen.push(match update {
-                UiUpdate::SyncStarted => Seen::Started,
-                UiUpdate::SyncDone => Seen::Done,
-                _ => Seen::Other,
-            });
+            seen.push(seen_of(&update));
         }
         seen
     }
@@ -428,12 +658,14 @@ mod tests {
     }
 
     /// The runs, each as the number of other updates between its two events.
+    /// An icon update is not counted.
     /// It fails when the events do not form whole pairs that never nest.
     fn runs(seen: &[Seen]) -> Vec<usize> {
         let mut runs = Vec::new();
         let mut open: Option<usize> = None;
         for event in seen {
             match (event, &mut open) {
+                (Seen::Icon, _) => {}
                 (Seen::Started, None) => open = Some(0),
                 (Seen::Other, Some(n)) => *n += 1,
                 (Seen::Done, Some(n)) => {
@@ -731,5 +963,648 @@ mod tests {
         assert_eq!(feed_row(&db.0, feed.id), before);
         assert_eq!(before.1.as_deref(), Some("https://old.example/"));
         assert!(drain(&mut rx).is_empty());
+    }
+
+    // ── Icon attempts ─────────────────────────────────────────────────────────
+
+    #[derive(Default, Clone, Copy)]
+    enum IconMode {
+        #[default]
+        Found,
+        Missing,
+        Panic,
+    }
+
+    /// A fake icon fetcher.
+    /// It records the requests, and takes `delay` per attempt, or the time that `delays` names for the feed URL.
+    #[derive(Default)]
+    struct FakeIcons {
+        mode: IconMode,
+        delay: Duration,
+        delays: HashMap<String, Duration>,
+        requests: Mutex<Vec<IconRequest>>,
+        running: AtomicUsize,
+        most_running: AtomicUsize,
+    }
+
+    /// Counts an attempt as running while it lives, also when the attempt is cut off.
+    struct Running<'a>(&'a AtomicUsize);
+
+    impl Drop for Running<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    impl FakeIcons {
+        fn new(mode: IconMode, delay_secs: u64) -> Self {
+            Self { mode, delay: Duration::from_secs(delay_secs), ..Self::default() }
+        }
+
+        fn delay_for(mut self, feed_url: &str, secs: u64) -> Self {
+            self.delays.insert(feed_url.into(), Duration::from_secs(secs));
+            self
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.requests.lock().unwrap().iter().map(|r| r.feed_url.clone()).collect()
+        }
+    }
+
+    impl IconFetcher for FakeIcons {
+        async fn fetch_icon(&self, request: IconRequest) -> Result<Vec<u8>, IconError> {
+            let delay = self.delays.get(&request.feed_url).copied().unwrap_or(self.delay);
+            let png = format!("png:{}", request.feed_url).into_bytes();
+            self.requests.lock().unwrap().push(request);
+            let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_running.fetch_max(now, Ordering::SeqCst);
+            let _running = Running(&self.running);
+            tokio::time::sleep(delay).await;
+            match self.mode {
+                IconMode::Found => Ok(png),
+                IconMode::Missing => Err(IconError::Status(404)),
+                IconMode::Panic => panic!("the icon fetcher panics"),
+            }
+        }
+    }
+
+    #[derive(Default, Clone, Copy)]
+    enum Answer {
+        #[default]
+        NotModified,
+        Fresh,
+        Fail,
+    }
+
+    /// A fake feed fetcher.
+    /// The nth call for a URL takes the nth time of `delays` for that URL, and the last time repeats.
+    #[derive(Default)]
+    struct Feeds {
+        answer: Answer,
+        delays: HashMap<String, Vec<Duration>>,
+        calls: Mutex<HashMap<String, usize>>,
+    }
+
+    impl Feeds {
+        fn new(answer: Answer) -> Self {
+            Self { answer, ..Self::default() }
+        }
+
+        fn delays(mut self, url: &str, secs: &[u64]) -> Self {
+            self.delays.insert(url.into(), secs.iter().map(|s| Duration::from_secs(*s)).collect());
+            self
+        }
+    }
+
+    impl FeedFetcher for Feeds {
+        async fn fetch(&self, url: &str, _: Option<&str>, _: Option<&str>) -> anyhow::Result<FetchResult> {
+            let call = {
+                let mut calls = self.calls.lock().unwrap();
+                let call = calls.entry(url.to_string()).or_insert(0);
+                *call += 1;
+                *call - 1
+            };
+            if let Some(delays) = self.delays.get(url) {
+                tokio::time::sleep(delays[call.min(delays.len() - 1)]).await;
+            }
+            match self.answer {
+                Answer::NotModified => Ok(FetchResult::NotModified),
+                Answer::Fresh => answer(&["a"]),
+                Answer::Fail => anyhow::bail!("no network"),
+            }
+        }
+    }
+
+    enum Step {
+        Command(SyncCommand),
+        /// Something that happens to the database while the loop runs.
+        Do(Box<dyn FnOnce()>),
+    }
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    /// Runs the loop with each step at its time, and stops it after `run_for`.
+    /// Returns each update with the time that it came.
+    async fn play<F: FeedFetcher + 'static, I: IconFetcher>(
+        store: SqliteStore,
+        feeds: F,
+        icons: Arc<I>,
+        script: Vec<(Duration, Step)>,
+        run_for: Duration,
+    ) -> Vec<(Duration, UiUpdate)> {
+        let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel();
+        let (tx_ui, mut rx_ui) = tmpsc::unbounded_channel();
+        let start = tokio::time::Instant::now();
+        let sync = run_sync(store, Arc::new(feeds), icons, rx_cmd, tx_ui);
+        let driver = async move {
+            for (at, step) in script {
+                tokio::time::sleep_until(start + at).await;
+                match step {
+                    Step::Command(command) => tx_cmd.send(command).unwrap(),
+                    Step::Do(action) => action(),
+                }
+            }
+            tokio::time::sleep_until(start + run_for).await;
+            drop(tx_cmd);
+        };
+        let collect = async {
+            let mut out = Vec::new();
+            while let Some(update) = rx_ui.recv().await {
+                out.push((start.elapsed(), update));
+            }
+            out
+        };
+        let (_, _, out) = tokio::join!(sync, driver, collect);
+        out
+    }
+
+    fn kinds(events: &[(Duration, UiUpdate)]) -> Vec<Seen> {
+        events.iter().map(|(_, update)| seen_of(update)).collect()
+    }
+
+    fn icon_updates(events: &[(Duration, UiUpdate)]) -> Vec<(i64, Vec<u8>)> {
+        events
+            .iter()
+            .filter_map(|(_, update)| match update {
+                UiUpdate::FeedIconUpdated { feed_id, png } => Some((*feed_id, png.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A database file with `count` feeds, and the id and URL of each.
+    fn icon_db(name: &str, count: usize) -> (TempDb, SqliteStore, Vec<(i64, String)>) {
+        let db = TempDb(std::env::temp_dir().join(format!("r2s2-sync-icons-{name}-{}.db", std::process::id())));
+        let store = SqliteStore::open(&db.0).unwrap();
+        let feeds = (0..count)
+            .map(|i| {
+                let url = format!("https://{i}.example/feed");
+                (store.insert_feed(&url, None).unwrap(), url)
+            })
+            .collect();
+        (db, store, feeds)
+    }
+
+    fn sql(path: &Path, statement: &str) {
+        rusqlite::Connection::open(path).unwrap().execute_batch(statement).unwrap();
+    }
+
+    fn ago(days: i64) -> String {
+        (Utc::now() - TimeDelta::days(days)).to_rfc3339()
+    }
+
+    fn seed_attempt(path: &Path, id: i64, time: &str) {
+        sql(path, &format!("UPDATE feeds SET icon_attempted_at = '{time}' WHERE id = {id}"));
+    }
+
+    /// The stored icon and attempt time of a feed.
+    fn icon_row(path: &Path, id: i64) -> (Option<Vec<u8>>, Option<String>) {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row("SELECT icon, icon_attempted_at FROM feeds WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    }
+
+    fn command(command: SyncCommand) -> Step {
+        Step::Command(command)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_runs_for_a_feed_with_no_time_and_for_one_8_days_old_but_not_for_one_6_days_old() {
+        let (db, store, feeds) = icon_db("due", 3);
+        seed_attempt(&db.0, feeds[1].0, &ago(6));
+        seed_attempt(&db.0, feeds[2].0, &ago(8));
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+
+        play(store, Feeds::default(), icons.clone(), vec![], secs(60)).await;
+
+        let mut urls = icons.urls();
+        urls.sort();
+        assert_eq!(urls, [feeds[0].1.clone(), feeds[2].1.clone()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_time_in_the_future_counts_as_due() {
+        let (db, store, feeds) = icon_db("future", 1);
+        seed_attempt(&db.0, feeds[0].0, &(Utc::now() + TimeDelta::days(30)).to_rfc3339());
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+
+        play(store, Feeds::default(), icons.clone(), vec![], secs(60)).await;
+
+        assert_eq!(icons.urls(), [feeds[0].1.clone()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refresh_feed_runs_the_attempt_at_once_though_the_time_is_a_day_old() {
+        let (db, store, feeds) = icon_db("force", 1);
+        seed_attempt(&db.0, feeds[0].0, &ago(1));
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+        let script = vec![(secs(5), command(SyncCommand::RefreshFeed(feeds[0].0)))];
+
+        play(store, Feeds::default(), icons.clone(), script, secs(60)).await;
+
+        assert_eq!(icons.urls(), [feeds[0].1.clone()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refresh_all_the_first_refresh_and_the_timed_refresh_keep_the_7_day_wait() {
+        let (db, store, feeds) = icon_db("wait", 1);
+        seed_attempt(&db.0, feeds[0].0, &ago(1));
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+        let script = vec![(secs(5), command(SyncCommand::RefreshAll))];
+
+        // The first refresh runs at 0, the command at 5 s, and the timed refresh at 15 minutes.
+        play(store, Feeds::default(), icons.clone(), script, Duration::from_mins(16)).await;
+
+        assert!(icons.urls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feed_that_was_added_gets_its_attempt_at_its_first_sync() {
+        let (db, store, _) = icon_db("added", 0);
+        let path = db.0.clone();
+        let script = vec![
+            (secs(5), Step::Do(Box::new(move || sql(&path, "INSERT INTO feeds (url) VALUES ('https://new.example/feed')")))),
+            (secs(5), command(SyncCommand::AddFeed("https://new.example/feed".into()))),
+        ];
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+
+        play(store, Feeds::default(), icons.clone(), script, secs(60)).await;
+
+        assert_eq!(icons.urls(), ["https://new.example/feed"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn add_feed_keeps_the_7_day_wait() {
+        let (db, store, feeds) = icon_db("add-wait", 1);
+        seed_attempt(&db.0, feeds[0].0, &ago(1));
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+        let script = vec![(secs(5), command(SyncCommand::AddFeed(feeds[0].1.clone())))];
+
+        play(store, Feeds::default(), icons.clone(), script, secs(60)).await;
+
+        assert!(icons.urls().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_request_holds_the_feed_url_and_the_site_link_after_a_200() {
+        let (_db, store, feeds) = icon_db("request", 1);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+
+        play(store, Feeds::new(Answer::Fresh), icons.clone(), vec![], secs(60)).await;
+
+        let requests = icons.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].feed_url, feeds[0].1);
+        assert_eq!(requests[0].site_url.as_deref(), Some("https://new.example/"));
+    }
+
+    #[test]
+    fn after_a_200_the_request_holds_the_new_link_else_the_kept_one() {
+        let (_db, store, feed) = stored_feed("request-200");
+        let (tx, _rx) = tmpsc::unbounded_channel();
+
+        let request = apply_fetch(&feed, answer(&["a"]), &store, &tx).unwrap();
+        assert_eq!(request.feed_url, "https://0.example/feed");
+        assert_eq!(request.site_url.as_deref(), Some("https://new.example/"));
+
+        let Ok(FetchResult::Feed { mut parsed, etag, last_modified }) = answer(&["a"]) else { panic!() };
+        parsed.site_url = None;
+        let request = apply_fetch(&feed, Ok(FetchResult::Feed { parsed, etag, last_modified }), &store, &tx).unwrap();
+        assert_eq!(request.site_url.as_deref(), Some("https://old.example/"));
+    }
+
+    #[test]
+    fn after_a_304_the_request_holds_the_stored_link_or_none() {
+        let (_db, store, mut feed) = stored_feed("request-304");
+        let (tx, _rx) = tmpsc::unbounded_channel();
+
+        let request = apply_fetch(&feed, Ok(FetchResult::NotModified), &store, &tx).unwrap();
+        assert_eq!(request.site_url.as_deref(), Some("https://old.example/"));
+
+        feed.site_url = None;
+        let request = apply_fetch(&feed, Ok(FetchResult::NotModified), &store, &tx).unwrap();
+        assert_eq!(request.site_url, None);
+    }
+
+    #[test]
+    fn a_stored_link_that_is_relative_empty_or_not_http_counts_as_none() {
+        let (_db, store, mut feed) = stored_feed("request-unusable");
+        let (tx, _rx) = tmpsc::unbounded_channel();
+        for link in ["/about", "", "mailto:a@b.example", "javascript:void(0)", "ftp://a.example/"] {
+            feed.site_url = Some(link.into());
+            let request = apply_fetch(&feed, Ok(FetchResult::NotModified), &store, &tx).unwrap();
+            assert_eq!(request.site_url, None, "{link:?}");
+        }
+        feed.site_url = Some("http://a.example/".into());
+        let request = apply_fetch(&feed, Ok(FetchResult::NotModified), &store, &tx).unwrap();
+        assert_eq!(request.site_url.as_deref(), Some("http://a.example/"));
+    }
+
+    #[test]
+    fn a_failed_fetch_and_a_failed_save_give_no_request() {
+        let (db, store, feed) = stored_feed("request-failed");
+        let (tx, _rx) = tmpsc::unbounded_channel();
+        assert!(apply_fetch(&feed, Err(anyhow::anyhow!("no network")), &store, &tx).is_none());
+
+        fail_article_inserts(&db.0);
+        assert!(apply_fetch(&feed, answer(&["a"]), &store, &tx).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_article_fetch_starts_no_attempt_and_stores_no_time_also_for_refresh_feed() {
+        let (db, store, feeds) = icon_db("fetch-failed", 1);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+        let script = vec![(secs(5), command(SyncCommand::RefreshFeed(feeds[0].0)))];
+
+        play(store, Feeds::new(Answer::Fail), icons.clone(), script, secs(60)).await;
+
+        assert!(icons.urls().is_empty());
+        assert_eq!(icon_row(&db.0, feeds[0].0), (None, None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_save_starts_no_attempt_and_stores_no_time() {
+        let (db, store, feeds) = icon_db("save-failed", 1);
+        fail_article_inserts(&db.0);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+        let script = vec![(secs(5), command(SyncCommand::RefreshFeed(feeds[0].0)))];
+
+        play(store, Feeds::new(Answer::Fresh), icons.clone(), script, secs(60)).await;
+
+        assert!(icons.urls().is_empty());
+        assert_eq!(icon_row(&db.0, feeds[0].0), (None, None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_success_stores_the_png_and_the_time_and_sends_the_update() {
+        let (db, store, feeds) = icon_db("success", 1);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+
+        let events = play(store, Feeds::default(), icons, vec![], secs(60)).await;
+
+        let (png, time) = icon_row(&db.0, feeds[0].0);
+        assert_eq!(png.as_deref(), Some(format!("png:{}", feeds[0].1).as_bytes()));
+        assert!(time.is_some());
+        assert_eq!(icon_updates(&events), [(feeds[0].0, format!("png:{}", feeds[0].1).into_bytes())]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_stores_only_the_time_keeps_the_old_icon_and_sends_nothing() {
+        let (db, store, feeds) = icon_db("failure", 1);
+        sql(&db.0, &format!("UPDATE feeds SET icon = x'0102' WHERE id = {}", feeds[0].0));
+        let icons = Arc::new(FakeIcons::new(IconMode::Missing, 1));
+
+        let events = play(store, Feeds::default(), icons.clone(), vec![], secs(60)).await;
+
+        let (png, time) = icon_row(&db.0, feeds[0].0);
+        assert_eq!(png, Some(vec![1, 2]));
+        assert!(time.is_some());
+        assert_eq!(icons.urls().len(), 1);
+        assert!(icon_updates(&events).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_most_one_attempt_runs_for_a_feed_and_refresh_feed_during_it_makes_one_fetch() {
+        let (_db, store, feeds) = icon_db("one", 1);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 10));
+        let id = feeds[0].0;
+        let script = vec![
+            (secs(2), command(SyncCommand::RefreshFeed(id))),
+            (secs(3), command(SyncCommand::RefreshFeed(id))),
+        ];
+
+        let events = play(store, Feeds::default(), icons.clone(), script, secs(60)).await;
+
+        assert_eq!(icons.urls().len(), 1);
+        assert_eq!(icon_updates(&events).len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_most_4_attempts_run_at_once_over_10_feeds() {
+        let (_db, store, _) = icon_db("four", 10);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 5));
+
+        let events = play(store, Feeds::default(), icons.clone(), vec![], secs(120)).await;
+
+        assert_eq!(icons.urls().len(), 10);
+        assert_eq!(icons.most_running.load(Ordering::SeqCst), 4);
+        assert_eq!(icon_updates(&events).len(), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_60_seconds_start_at_the_slot_and_not_at_the_schedule() {
+        let (_db, store, _) = icon_db("slot", 5);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 50));
+
+        let events = play(store, Feeds::default(), icons, vec![], secs(300)).await;
+
+        // The fifth attempt waits 50 s for a slot, then runs 50 s.
+        assert_eq!(icon_updates(&events).len(), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_whose_list_predates_a_settled_attempt_does_not_start_it_again() {
+        let (_db, store, feeds) = icon_db("stale", 1);
+        let url = feeds[0].1.clone();
+        // The first fetch takes 1 s, and the fetch of the second run 20 s.
+        let feed_fetcher = Feeds::default().delays(&url, &[1, 20]);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 10));
+        let script = vec![(secs(2), command(SyncCommand::RefreshAll))];
+
+        // The attempt of the first run settles at 11 s, inside the second run.
+        play(store, feed_fetcher, icons.clone(), script, secs(120)).await;
+
+        assert_eq!(icons.urls(), [url]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_over_60_seconds_counts_as_failed_and_the_retry_waits_7_days() {
+        let (db, store, feeds) = icon_db("cut", 1);
+        sql(&db.0, &format!("UPDATE feeds SET icon = x'0102' WHERE id = {}", feeds[0].0));
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 70));
+        let script = vec![(secs(300), command(SyncCommand::RefreshAll))];
+
+        let events = play(store, Feeds::default(), icons.clone(), script, secs(360)).await;
+
+        let (png, time) = icon_row(&db.0, feeds[0].0);
+        assert_eq!(png, Some(vec![1, 2]));
+        assert!(time.is_some());
+        assert!(icon_updates(&events).is_empty());
+        assert_eq!(icons.urls().len(), 1);
+        assert_eq!(icons.running.load(Ordering::SeqCst), 0, "the request was dropped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_of_50_seconds_does_not_delay_the_article_sync() {
+        let (_db, store, _) = icon_db("fifty", 1);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 50));
+        let script = vec![(secs(1), command(SyncCommand::RefreshAll))];
+
+        let events = play(store, Feeds::default(), icons, script, secs(120)).await;
+
+        let seen = kinds(&events);
+        assert_eq!(runs(&seen).len(), 2);
+        let done_times: Vec<_> =
+            events.iter().filter(|(_, u)| matches!(u, UiUpdate::SyncDone)).map(|(t, _)| *t).collect();
+        assert!(done_times.iter().all(|t| *t < secs(5)), "{done_times:?}");
+        assert_eq!(icon_updates(&events).len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_icon_reaches_the_ui_before_sync_done_while_a_slow_article_fetch_runs() {
+        let (_db, store, feeds) = icon_db("before-done-all", 2);
+        let (slow, quick) = (feeds[0].1.clone(), feeds[1].1.clone());
+        let feed_fetcher = Feeds::default().delays(&slow, &[100]);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+
+        let events = play(store, feed_fetcher, icons, vec![], secs(300)).await;
+
+        let seen = kinds(&events);
+        assert_eq!(seen[..3], [Seen::Started, Seen::Icon, Seen::Done], "{seen:?}");
+        assert!(events[1].0 < secs(5));
+        assert!(events[2].0 >= secs(100));
+        assert_eq!(icon_updates(&events)[0].1, format!("png:{quick}").into_bytes());
+        assert_eq!(runs(&seen), [0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_icon_reaches_the_ui_before_sync_done_in_refresh_feed_too() {
+        let (_db, store, feeds) = icon_db("before-done-one", 2);
+        let (slow, other) = (feeds[0].1.clone(), feeds[1].1.clone());
+        // The first fetch is quick, and the fetch of Refresh Feed takes 100 s.
+        let feed_fetcher = Feeds::default().delays(&slow, &[0, 100]);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1).delay_for(&other, 50));
+        let script = vec![(secs(10), command(SyncCommand::RefreshFeed(feeds[0].0)))];
+
+        let events = play(store, feed_fetcher, icons, script, secs(600)).await;
+
+        let seen = kinds(&events);
+        // The first run, the icon of the slow feed, then the pair of Refresh Feed with the icon of the other feed in it.
+        assert_eq!(seen[..6], [Seen::Started, Seen::Done, Seen::Icon, Seen::Started, Seen::Icon, Seen::Done], "{seen:?}");
+        assert_eq!(icon_updates(&events)[1].1, format!("png:{other}").into_bytes());
+        assert!(events[4].0 >= secs(50) && events[4].0 < secs(100));
+        assert!(events[5].0 >= secs(110));
+        assert!(runs(&seen).iter().all(|n| *n == 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feed_deleted_while_its_attempt_runs_gets_no_write_and_no_update() {
+        let (db, store, feeds) = icon_db("deleted", 2);
+        let (gone, kept) = (feeds[0].0, feeds[1].0);
+        let path = db.0.clone();
+        let script = vec![(secs(5), Step::Do(Box::new(move || sql(&path, &format!("DELETE FROM feeds WHERE id = {gone}")))))];
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 10));
+
+        let events = play(store, Feeds::default(), icons, script, secs(60)).await;
+
+        let updated: Vec<i64> = icon_updates(&events).iter().map(|(id, _)| *id).collect();
+        assert_eq!(updated, [kept]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_feed_that_takes_the_id_of_a_settled_feed_gets_its_attempt() {
+        let (db, store, feeds) = icon_db("reused", 1);
+        let id = feeds[0].0;
+        let path = db.0.clone();
+        let swap = format!(
+            "DELETE FROM feeds WHERE id = {id};
+             INSERT INTO feeds (id, url) VALUES ({id}, 'https://reused.example/feed');"
+        );
+        let script = vec![
+            (secs(5), Step::Do(Box::new(move || sql(&path, &swap)))),
+            (secs(10), command(SyncCommand::RefreshAll)),
+        ];
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+
+        play(store, Feeds::default(), icons.clone(), script, secs(60)).await;
+
+        assert_eq!(icons.urls(), [feeds[0].1.clone(), "https://reused.example/feed".to_string()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_of_a_deleted_feed_does_not_block_or_change_a_new_feed_with_the_same_id() {
+        let (db, store, feeds) = icon_db("reused-running", 1);
+        let (id, old) = (feeds[0].0, feeds[0].1.clone());
+        let new = "https://reused.example/feed".to_string();
+        let path = db.0.clone();
+        let swap = format!(
+            "DELETE FROM feeds WHERE id = {id};
+             INSERT INTO feeds (id, url) VALUES ({id}, '{new}');"
+        );
+        let script = vec![
+            (secs(5), Step::Do(Box::new(move || sql(&path, &swap)))),
+            (secs(6), command(SyncCommand::AddFeed(new.clone()))),
+        ];
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1).delay_for(&old, 10));
+
+        let events = play(store, Feeds::default(), icons.clone(), script, secs(60)).await;
+
+        assert_eq!(icons.urls(), [old, new.clone()], "the new feed gets its own attempt");
+        let (png, _) = icon_row(&db.0, id);
+        assert_eq!(png, Some(format!("png:{new}").into_bytes()));
+        assert_eq!(icon_updates(&events), [(id, format!("png:{new}").into_bytes())]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_settled_attempt_shields_a_stale_list_also_when_the_stored_time_is_in_the_future() {
+        let (db, store, feeds) = icon_db("stale-future", 1);
+        seed_attempt(&db.0, feeds[0].0, &(Utc::now() + TimeDelta::days(30)).to_rfc3339());
+        let url = feeds[0].1.clone();
+        let feed_fetcher = Feeds::default().delays(&url, &[1, 20]);
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 10));
+        let script = vec![(secs(2), command(SyncCommand::RefreshAll))];
+
+        play(store, feed_fetcher, icons.clone(), script, secs(120)).await;
+
+        assert_eq!(icons.urls(), [url]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fetcher_that_panics_ends_its_attempt_with_a_task_failure() {
+        let (_db, store, _) = icon_db("panic-kind", 1);
+        let feed = store.get_feeds().unwrap().remove(0);
+        let mut icons = IconScheduler::new(Arc::new(FakeIcons::new(IconMode::Panic, 1)), secs(60));
+        let request = IconRequest { feed_url: feed.url.clone(), site_url: None };
+
+        icons.schedule(&feed, request, false);
+        let done = icons.next_done().await;
+
+        assert_eq!((done.png, done.error), (None, Some(IconError::Task)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feed_that_is_added_again_with_the_same_id_and_url_gets_a_new_attempt() {
+        let (db, store, feeds) = icon_db("readded", 1);
+        let (id, url) = (feeds[0].0, feeds[0].1.clone());
+        let path = db.0.clone();
+        let swap = format!(
+            "DELETE FROM feeds WHERE id = {id};
+             INSERT INTO feeds (id, url) VALUES ({id}, '{url}');"
+        );
+        let script = vec![
+            (secs(5), Step::Do(Box::new(move || sql(&path, &swap)))),
+            (secs(6), command(SyncCommand::AddFeed(url.clone()))),
+        ];
+        let icons = Arc::new(FakeIcons::new(IconMode::Found, 1));
+
+        play(store, Feeds::default(), icons.clone(), script, secs(60)).await;
+
+        assert_eq!(icons.urls(), [feeds[0].1.clone(), feeds[0].1.clone()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fetcher_that_panics_frees_its_feed_and_the_time_is_stored() {
+        let (db, store, feeds) = icon_db("panic", 1);
+        let icons = Arc::new(FakeIcons::new(IconMode::Panic, 1));
+        let script = vec![(secs(10), command(SyncCommand::RefreshFeed(feeds[0].0)))];
+
+        let events = play(store, Feeds::default(), icons.clone(), script, secs(60)).await;
+
+        assert_eq!(icons.urls().len(), 2, "the second schedule ran");
+        assert!(icon_row(&db.0, feeds[0].0).1.is_some());
+        assert!(icon_updates(&events).is_empty());
     }
 }

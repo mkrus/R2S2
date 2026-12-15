@@ -549,6 +549,17 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The core makes one PNG per feed, at most 128 by 128 pixels.
   The PNG keeps the aspect of the image.
   A smaller icon keeps its own size, and is not enlarged.
+- The core stores the time of each icon attempt, a success or not.
+  Any feed with no attempt time gets an icon attempt at its next sync.
+  That covers existing, imported and added feeds.
+  It tries again 7 days after the last attempt, so a site with no icon is tried once per 7 days.
+  An attempt time in the future counts as due, so a clock set back does not stop icon attempts.
+  Refresh Feed also tries the icon of that one feed again, and ignores the 7-day wait.
+  Refresh All, the refresh at start and the 15-minute refresh keep the 7-day wait.
+- Each new icon shows in the sidebar rows and the article rows as soon as it is stored.
+  Icon fetches do not count toward the sync state "running".
+  So they show no busy indicator, and Refresh All and Refresh Feed stay enabled.
+  The Toolbar and Actions sections disable them only while the sync state is running.
 
 ### Appearance
 
@@ -620,13 +631,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A failed candidate moves to the next one.
   A failed fetch keeps the old icon.
   The window shows no error, as the Sync status section says.
-- **Not built**: The core stores the time of each icon attempt, a success or not.
-  Any feed with no attempt time gets an icon attempt at its next sync.
-  That covers existing, imported and added feeds.
-  It tries again 7 days after the last attempt, so a site with no icon is tried once per 7 days.
-  An attempt time in the future counts as due, so a clock set back does not stop icon attempts.
-  Refresh Feed also tries the icon of that one feed again, and ignores the 7-day wait.
-  Refresh All, the refresh at start and the 15-minute refresh keep the 7-day wait.
 - **Not built**: The icon attempt for a feed follows that feed's article fetch in the same sync, and does not block the article sync.
   After a fresh download (200), it uses the `site_url` as stored after that 200, and the parsed feed image.
   That `site_url` is the new usable link, else the kept one.
@@ -647,8 +651,3 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Only `http` and `https` URLs are fetched, at every redirect too.
   LAN and loopback addresses are allowed.
   An image wider or taller than 1024 pixels is refused before it is decoded.
-- **Not built**: Each new icon shows in the sidebar rows and the article rows as soon as it is stored.
-  Icon fetches do not count toward the sync state "running".
-  So they show no busy indicator, and Refresh All and Refresh Feed stay enabled.
-  The Behavior > Toolbar and Actions lines that disable them while the sync state is running stay true.
-  They are "Refresh All and Refresh Feed, while a sync runs" and "Refresh All and Refresh Feed are disabled while the sync state is running."

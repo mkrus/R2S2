@@ -5,6 +5,7 @@ pub mod session;
 use std::path::Path;
 
 use anyhow::Context;
+use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 
 use crate::model::{Article, Feed, Folder, Source, SourceKind};
@@ -76,6 +77,16 @@ impl SqliteStore {
 
     pub fn get_feed_icons(&self) -> anyhow::Result<Vec<(i64, Vec<u8>)>> {
         queries::get_feed_icons(&self.conn)
+    }
+
+    pub fn set_feed_icon(
+        &self,
+        feed_id: i64,
+        feed_url: &str,
+        png: Option<&[u8]>,
+        attempted_at: DateTime<Utc>,
+    ) -> anyhow::Result<bool> {
+        queries::set_feed_icon(&self.conn, feed_id, feed_url, png, attempted_at)
     }
 
     pub fn insert_feed(&self, url: &str, folder_id: Option<i64>) -> anyhow::Result<i64> {

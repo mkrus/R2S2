@@ -201,10 +201,10 @@ mod tests {
         ];
         let feeds = vec![
             Feed { id: 10, source_id: 1, folder_id: Some(1), url: "https://a.com/rss".into(),
-                   title: None, site_url: None, etag: None, last_modified: None,
+                   title: None, site_url: None, etag: None, last_modified: None, icon_attempted_at: None,
                    position: 0 },
             Feed { id: 20, source_id: 1, folder_id: None, url: "https://b.com/rss".into(),
-                   title: None, site_url: None, etag: None, last_modified: None,
+                   title: None, site_url: None, etag: None, last_modified: None, icon_attempted_at: None,
                    position: 0 },
         ];
         let states = build_folder_states(1, folders, feeds, &store).unwrap();
@@ -221,7 +221,7 @@ mod tests {
         let folders = vec![Folder { id: 1, source_id: 1, name: "Tech".into(), position: 0 }];
         let feeds = vec![
             Feed { id: 10, source_id: 1, folder_id: Some(1), url: "https://a.com/rss".into(),
-                   title: None, site_url: None, etag: None, last_modified: None,
+                   title: None, site_url: None, etag: None, last_modified: None, icon_attempted_at: None,
                    position: 0 },
         ];
         let states = build_folder_states(1, folders, feeds, &store).unwrap();
@@ -231,7 +231,7 @@ mod tests {
 
     fn unfiled_feed(id: i64, source_id: i64) -> Feed {
         Feed { id, source_id, folder_id: None, url: format!("https://{id}.example/rss"),
-               title: None, site_url: None, etag: None, last_modified: None,
+               title: None, site_url: None, etag: None, last_modified: None, icon_attempted_at: None,
                position: 0 }
     }
 
