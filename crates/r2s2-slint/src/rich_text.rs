@@ -151,8 +151,92 @@ fn simplify(markdown: &str) -> anyhow::Result<String> {
     }
 
     let mut out = String::new();
-    pulldown_cmark_to_cmark::cmark(events.iter(), &mut out, PARSER_OPTIONS)?;
+    pulldown_cmark_to_cmark::cmark(tighten_lists(events).iter(), &mut out, PARSER_OPTIONS)?;
     Ok(out)
+}
+
+/// For each list, in the order they start: whether it can be tight.
+///
+/// A block after a nested list or quote needs a blank line before it, which makes the list loose.
+fn tight_lists(events: &[Event<'_>]) -> Vec<bool> {
+    let mut tight = Vec::new();
+    // For each open list or quote: the index of the list, and whether its open item holds a nested one.
+    let mut open: Vec<(Option<usize>, bool)> = Vec::new();
+    for event in events {
+        if let Event::Start(Tag::Paragraph | Tag::List(_) | Tag::BlockQuote(_)) = event
+            && let Some(&(Some(list), true)) = open.last()
+        {
+            tight[list] = false;
+        }
+        match event {
+            Event::Start(Tag::List(_)) => {
+                open.push((Some(tight.len()), false));
+                tight.push(true);
+            }
+            Event::Start(Tag::BlockQuote(_)) => open.push((None, false)),
+            Event::Start(Tag::Item) => {
+                if let Some((_, has_nested)) = open.last_mut() {
+                    *has_nested = false;
+                }
+            }
+            Event::End(TagEnd::List(_) | TagEnd::BlockQuote(_)) => {
+                open.pop();
+                if let Some((_, has_nested)) = open.last_mut() {
+                    *has_nested = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    tight
+}
+
+fn is_break(event: &Event<'_>) -> bool {
+    matches!(event, Event::SoftBreak | Event::HardBreak)
+}
+
+/// Makes each list tight where Markdown allows it, with line breaks between the paragraphs of an item.
+///
+/// `StyledText` starts a new line for each paragraph, also for the first one of a list item.
+/// So the bullet of a loose list is alone on its line (slint-ui/slint#14586).
+fn tighten_lists(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
+    let mut tight_lists = tight_lists(&events).into_iter();
+    // For each open list or quote: whether it is a tight list.
+    let mut open = Vec::new();
+    let mut out = Vec::with_capacity(events.len());
+    for event in events {
+        let in_tight_list = open.last() == Some(&true);
+        let event = match event {
+            Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) if in_tight_list => {
+                Event::HardBreak
+            }
+            event => event,
+        };
+        // Two breaks in a row leave a blank line, which makes the list loose.
+        if in_tight_list
+            && is_break(&event)
+            && out.last().is_some_and(|last| is_break(last) || matches!(last, Event::Start(Tag::Item)))
+        {
+            continue;
+        }
+        match event {
+            Event::Start(Tag::List(_)) => open.push(tight_lists.next().unwrap_or(false)),
+            Event::Start(Tag::BlockQuote(_)) => open.push(false),
+            Event::End(TagEnd::List(_) | TagEnd::BlockQuote(_)) => {
+                open.pop();
+            }
+            _ => {}
+        }
+        // The last line of an item, or the line before a nested block, has no break after it.
+        if matches!(
+            event,
+            Event::Start(Tag::List(_) | Tag::BlockQuote(_)) | Event::End(TagEnd::Item)
+        ) {
+            out.pop_if(|last| is_break(last));
+        }
+        out.push(event);
+    }
+    out
 }
 
 /// The first 4 KB of a stored text, cut at a `char` boundary, and whether the text was longer.
@@ -392,6 +476,68 @@ After",
     fn lists_are_accepted() {
         accepted("* one\n* two\n  * nested\n\n1. first\n2. second");
         accepted("* loose\n\n* list\n\n  with paragraphs");
+    }
+
+    #[test]
+    fn an_item_text_starts_on_the_line_of_its_bullet_or_number() {
+        assert_eq!(accepted("- one\n\n- two"), "* one\n* two");
+        assert_eq!(article_body("- one\n\n- two"), article_body("- one\n- two"));
+        assert_eq!(article_body("3. one\n\n4. two"), article_body("3. one\n4. two"));
+        assert_eq!(
+            article_body("- one\n\n  - inner\n\n  - last\n\n- two"),
+            article_body("- one\n  - inner\n  - last\n- two")
+        );
+        assert_eq!(article_body("> - one\n>\n> - two"), article_body("> - one\n> - two"));
+    }
+
+    #[test]
+    fn each_more_block_of_an_item_starts_a_line() {
+        let lines = article_body("- one\n  more\n- two");
+        assert_eq!(article_body("- one\n\n  more\n\n- two"), lines);
+        assert_eq!(
+            article_body("- # Title\n\n  text\n\n- two"),
+            article_body("- **Title**\n  text\n- two")
+        );
+        assert_eq!(
+            article_body("- one\n\n  ```\n  a\n\n  b\n  ```\n\n  more"),
+            article_body("- one\n  `a`\n  `b`\n  more")
+        );
+    }
+
+    #[test]
+    fn a_line_of_dropped_html_in_an_item_leaves_no_blank_line() {
+        let lines = article_body("- one\n  more\n- two");
+        assert_eq!(article_body("- one\n\n  <i></i>\n\n  more\n\n- two"), lines);
+        assert_eq!(article_body("- one\n  <i></i>\n\n  more\n\n- two"), lines);
+        assert_eq!(article_body("- one\n  <i></i>\n  more\n\n- two"), lines);
+        assert_eq!(article_body("- <i></i>\n\n  one\n\n  more\n\n- two"), lines);
+    }
+
+    #[test]
+    fn a_heading_of_two_lines_in_an_item_is_accepted() {
+        let html = "<ul><li><h3>Title<br>Subtitle</h3></li></ul>";
+        let markdown = r2s2_core::feed::html::html_to_display_text(html);
+        assert_eq!(accepted(&markdown), "* **Title**  \n  Subtitle");
+    }
+
+    #[test]
+    fn a_quote_at_the_end_of_an_item_keeps_the_list_tight() {
+        let out = accepted("- one\n\n  > A\n  >\n  > B\n\n- two");
+        assert!(out.starts_with("* one\n"), "{out:?}");
+        assert!(out.ends_with("\n* two"), "{out:?}");
+        assert!(!out.contains("\n\n"), "{out:?}");
+    }
+
+    #[test]
+    fn a_block_after_a_nested_list_or_quote_stays_out_of_it() {
+        assert_eq!(
+            accepted("- one\n\n  - inner\n\n  **after**\n\n- two"),
+            "* one\n  \n  * inner\n  \n  **after**\n\n* two"
+        );
+        let quotes = accepted("- **one**\n\n  > A\n\n  > B\n\n- two");
+        let starts = Parser::new_ext(&quotes, PARSER_OPTIONS)
+            .filter(|event| matches!(event, Event::Start(Tag::BlockQuote(_))));
+        assert_eq!(starts.count(), 2, "{quotes:?}");
     }
 
     #[test]

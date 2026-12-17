@@ -401,6 +401,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   An article with no date shows no date.
 - The body text can be selected.
   A click on a link in the body opens it in the browser.
+- In a list in the body, the text of an item starts on the line of its bullet or number.
+  Each more paragraph, heading or code line of the item starts on a new line.
+  This does not apply to a list where an item has more content after a nested list or quote.
+  Each bullet or number of such a list can be alone on its line.
 - The article title is 20 pixels.
 - The body column is 680 pixels at most, and is centered.
   The view keeps a 16 pixel padding on each side at any width.

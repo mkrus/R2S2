@@ -57,6 +57,10 @@ Each gap below is known and open.
 
 ## Layout
 
+- In some lists in an article, each bullet or number is alone on its line, with the text of the item below it.
+  This happens when an item has more content after a nested list or quote.
+  Slint's `StyledText` breaks the line after the bullet when the Markdown list has blank lines between its blocks.
+  The app writes its lists without blank lines, but Markdown needs one after a nested list or quote.
 - The article row has a fixed height of 90 pixels, and its top line has a fixed height of 16 pixels.
   The title and the summary take up to 3 lines, and a line is as tall as one line of 13 pixel text.
   A font with a taller line, such as a fallback font for CJK text or emoji, makes the lines taller.
