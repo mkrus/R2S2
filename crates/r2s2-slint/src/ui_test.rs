@@ -973,7 +973,7 @@ mod tests {
 
         window.set_sidebar_visible(false);
         assert_eq!(items(&window)[0], "Show Sidebar");
-        assert_eq!(items(&window).len(), 4);
+        assert_eq!(items(&window).len(), 5);
     }
 
     #[test]
@@ -1337,7 +1337,7 @@ mod tests {
 
     /// Sets the action states and the tooltips, as the app does.
     fn apply_inputs(window: &AppWindow, inputs: ActionInputs) {
-        ui_state::apply(window, &UiState::new(inputs.sync_running, actions::actions(&inputs)));
+        ui_state::apply(window, &UiState::new(inputs.sync_running, false, actions::actions(&inputs)));
         slint::platform::update_timers_and_animations();
     }
 
@@ -1595,7 +1595,7 @@ mod tests {
         let window = new_window();
         show(&window);
         apply_inputs(&window, all_on());
-        let t = UiState::new(false, actions::actions(&all_on())).tooltips;
+        let t = UiState::new(false, false, actions::actions(&all_on())).tooltips;
         let names = [t.refresh_all, t.refresh_feed, t.next_unread, t.mark_all_read, t.open_in_browser]
             .map(|tip| tip.name);
 

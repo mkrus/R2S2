@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -54,6 +55,10 @@ pub(crate) struct AppState {
     /// It is `None` whenever `selected_article` is.
     current_article_link: Option<String>,
     selected: Selection,
+    /// True while the list shows unread articles only.
+    pub(crate) unread_only: bool,
+    /// True when the selection holds at least one article, read or unread.
+    selection_has_articles: bool,
     /// True from `UiUpdate::SyncStarted` to `UiUpdate::SyncDone`.
     pub(crate) sync_running: bool,
 }
@@ -175,19 +180,22 @@ impl AppState {
     fn load_feed(&mut self, feed_id: i64) {
         self.selected = Selection::Feed(feed_id);
         self.close_article();
-        self.reload_articles();
+        self.unread_only = ui_state::hides_read_by_default(&self.selected);
+        self.load_articles(&HashSet::new());
     }
 
     fn load_folder(&mut self, source_id: i64, folder_id: i64) {
         self.selected = Selection::Folder { source_id, folder_id };
         self.close_article();
-        self.reload_articles();
+        self.unread_only = ui_state::hides_read_by_default(&self.selected);
+        self.load_articles(&HashSet::new());
     }
 
     fn load_source(&mut self, source_id: i64) {
         self.selected = Selection::Source(source_id);
         self.close_article();
-        self.reload_articles();
+        self.unread_only = ui_state::hides_read_by_default(&self.selected);
+        self.load_articles(&HashSet::new());
     }
 
     fn select_feed(&mut self, feed_id: i64) {
@@ -284,6 +292,8 @@ impl AppState {
     /// The saved keys stay as they are.
     fn clear_selection(&mut self) {
         self.selected = Selection::None;
+        self.unread_only = false;
+        self.selection_has_articles = false;
         self.close_article();
         self.current_articles.clear();
         self.article_model.clear();
@@ -301,7 +311,15 @@ impl AppState {
     }
 
     /// Read the articles of the current selection from the DB into `article_model`.
+    /// The read articles that the list holds now stay, and the filter stays as it is.
     fn reload_articles(&mut self) {
+        let keep = self.current_articles.iter().filter(|a| a.is_read).map(|a| a.id).collect();
+        self.load_articles(&keep);
+    }
+
+    /// Load the articles of the current selection into `article_model`.
+    /// While the list shows unread articles only, a read article stays when `keep` holds its id.
+    fn load_articles(&mut self, keep: &HashSet<i64>) {
         let articles = match self.selected {
             Selection::Feed(feed_id) => self.store.get_articles_for_feed(feed_id),
             Selection::Folder { source_id, folder_id } => {
@@ -310,9 +328,11 @@ impl AppState {
             Selection::Source(source_id) => self.store.get_articles_for_source(source_id),
             Selection::None => return,
         };
-        self.current_articles = articles
-            .inspect_err(|e| log::warn!("reload_articles: {e}"))
+        let articles = articles
+            .inspect_err(|e| log::warn!("load_articles: {e}"))
             .unwrap_or_default();
+        self.selection_has_articles = !articles.is_empty();
+        self.current_articles = if self.unread_only { unread_view(articles, keep) } else { articles };
         self.article_model.load(
             &self.current_articles,
             feed_names(&self.source_states),
@@ -320,6 +340,19 @@ impl AppState {
             &self.selection_feed_ids(),
             &self.dates,
         );
+    }
+
+    /// Switch between unread articles only and all articles.
+    /// With the filter on, only the open article stays among the read ones.
+    /// Returns false when nothing is selected.
+    fn toggle_unread_filter(&mut self) -> bool {
+        if self.selected == Selection::None {
+            return false;
+        }
+        self.unread_only = !self.unread_only;
+        let keep = self.selected_article.into_iter().collect();
+        self.load_articles(&keep);
+        true
     }
 
     /// The texts of the headers and the placeholders.
@@ -331,7 +364,14 @@ impl AppState {
             list_title: name,
             list_detail: unread.map(unread_text).unwrap_or_default(),
             sidebar_placeholder: sidebar_placeholder(has_feeds).to_string(),
-            list_placeholder: list_placeholder(has_feeds, &self.selected, self.current_articles.len()).to_string(),
+            list_placeholder: list_placeholder(
+                has_feeds,
+                &self.selected,
+                self.current_articles.len(),
+                self.unread_only,
+                self.selection_has_articles,
+            )
+            .to_string(),
         }
     }
 
@@ -715,6 +755,7 @@ fn restore_saved_selection(state: &RefCell<AppState>, window: &AppWindow, saved:
         Selection::Source(id) => window.invoke_source_selected(id as i32),
     }
     if saved.article >= 0 {
+        state.borrow_mut().load_articles(&HashSet::from([i64::from(saved.article)]));
         window.invoke_article_selected(saved.article);
     }
 }
@@ -1113,6 +1154,48 @@ fn connect_mark_all_read(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+/// Connect J and K in the article list: step to the next or the previous article.
+fn connect_navigate_article(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_navigate_article({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |delta| {
+            let s = state.borrow();
+            if s.current_articles.is_empty() { return; }
+            let Some(win) = window_weak.upgrade() else { return };
+            let current_id = win.get_selected_article_id();
+            let current_idx = s.current_articles.iter().position(|a| a.id == current_id as i64);
+            let next_idx = step(current_idx, delta, s.current_articles.len());
+            let next_id = s.current_articles[next_idx].id;
+            // Release the borrow before firing the shared on_article_selected logic.
+            drop(s);
+            win.invoke_article_selected(next_id as i32);
+        }
+    });
+}
+
+/// Connect the filter item of the View menu and its key.
+/// After the switch, the list scrolls to the open article, or to the top when none is open.
+fn connect_unread_filter(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_toggle_unread_filter({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let Some(win) = window_weak.upgrade() else { return };
+            let mut s = state.borrow_mut();
+            if !s.toggle_unread_filter() {
+                return;
+            }
+            ui_state::refresh(&win, &s);
+            let row = s
+                .selected_article
+                .and_then(|id| s.current_articles.iter().position(|a| a.id == id))
+                .unwrap_or(0);
+            win.invoke_show_article_row(row as i32);
+        }
+    });
+}
+
 /// Connect Next Unread.
 /// It selects through the window callbacks, so a hidden sidebar does not matter.
 fn connect_next_unread(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -1392,13 +1475,22 @@ pub(crate) fn list_header(
 /// The text that the article list shows while it has no rows.
 /// It is empty while the list has articles.
 /// With no feeds, "No articles yet." wins over the text for nothing selected.
-pub(crate) fn list_placeholder(has_feeds: bool, selection: &Selection, article_count: usize) -> &'static str {
+/// An empty filtered list of a selection that holds articles says that none is unread.
+pub(crate) fn list_placeholder(
+    has_feeds: bool,
+    selection: &Selection,
+    article_count: usize,
+    unread_only: bool,
+    selection_has_articles: bool,
+) -> &'static str {
     if article_count > 0 {
         ""
     } else if !has_feeds {
         "No articles yet."
     } else if *selection == Selection::None {
         "Select a feed, folder or source to see its articles."
+    } else if unread_only && selection_has_articles {
+        "No unread articles."
     } else {
         "No articles yet."
     }
@@ -1712,6 +1804,16 @@ fn center_dialog_on_parent(
 }
 
 
+/// The articles of a list that shows unread articles only, newest first.
+/// A read article stays when `keep` holds its id.
+/// An article with no date comes last, and equal dates go by id, highest first.
+fn unread_view(articles: Vec<Article>, keep: &HashSet<i64>) -> Vec<Article> {
+    let mut view: Vec<Article> =
+        articles.into_iter().filter(|a| !a.is_read || keep.contains(&a.id)).collect();
+    view.sort_by_key(|a| Reverse((a.published_at, a.id)));
+    view
+}
+
 /// The id of the first unread article of the list, or of the top article when all are read.
 fn first_unread_or_top(articles: &[Article]) -> Option<i64> {
     articles.iter().find(|a| !a.is_read).or(articles.first()).map(|a| a.id)
@@ -1877,6 +1979,8 @@ pub fn run() -> anyhow::Result<()> {
         selected_article: None,
         current_article_link: None,
         selected: Selection::None,
+        unread_only: false,
+        selection_has_articles: false,
         sync_running: false,
     }));
 
@@ -1964,26 +2068,13 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
-    window.on_navigate_article({
-        let state = state.clone();
-        let window_weak = window.as_weak();
-        move |delta| {
-            let s = state.borrow();
-            if s.current_articles.is_empty() { return; }
-            let Some(win) = window_weak.upgrade() else { return };
-            let current_id = win.get_selected_article_id();
-            let current_idx = s.current_articles.iter().position(|a| a.id == current_id as i64);
-            let next_idx = step(current_idx, delta, s.current_articles.len());
-            let next_id = s.current_articles[next_idx].id;
-            // Release the borrow before firing the shared on_article_selected logic.
-            drop(s);
-            win.invoke_article_selected(next_id as i32);
-        }
-    });
+    connect_navigate_article(&window, &state);
 
     connect_mark_all_read(&window, &state);
 
     connect_next_unread(&window, &state);
+
+    connect_unread_filter(&window, &state);
 
     window.on_open_in_browser({
         let state = state.clone();
@@ -2111,6 +2202,8 @@ mod tests {
             selected_article: None,
             current_article_link: None,
             selected: Selection::None,
+            unread_only: false,
+            selection_has_articles: false,
             sync_running: false,
         };
         state.load_icons();
@@ -4189,13 +4282,14 @@ mod tests {
         assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Remove Source"]);
         assert_eq!(
             items("View"),
-            ["Hide Sidebar", "Refresh All", "Refresh Feed", "Reset Pane Widths"]
+            ["Hide Sidebar", "Hide Read Articles", "Refresh All", "Refresh Feed", "Reset Pane Widths"]
         );
         let view_keys = labels(&fixture.window, "MenuItemBase::shortcut");
         assert!(view_keys[0].ends_with('S'), "{view_keys:?}");
-        assert!(view_keys[1].ends_with('R') && view_keys[2].ends_with('R'), "{view_keys:?}");
-        assert_ne!(view_keys[1], view_keys[2]);
-        assert!(view_keys[3].ends_with('0'), "{view_keys:?}");
+        assert!(view_keys[1].ends_with('H'), "{view_keys:?}");
+        assert!(view_keys[2].ends_with('R') && view_keys[3].ends_with('R'), "{view_keys:?}");
+        assert_ne!(view_keys[2], view_keys[3]);
+        assert!(view_keys[4].ends_with('0'), "{view_keys:?}");
         assert_eq!(items("Article"), ["Next Unread", "Mark All Read", "Open in Browser"]);
         assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut"), ["N", "L", ""]);
     }
@@ -4684,14 +4778,14 @@ mod tests {
         let folder = Selection::Folder { source_id: 1, folder_id: 2 };
         let source = Selection::Source(1);
         // With no feeds and nothing selected, the first-run text wins.
-        assert_eq!(list_placeholder(false, &Selection::None, 0), EMPTY);
-        assert_eq!(list_placeholder(true, &Selection::None, 0), NONE_TEXT);
-        assert_eq!(list_placeholder(true, &feed, 0), EMPTY);
-        assert_eq!(list_placeholder(true, &folder, 0), EMPTY);
-        assert_eq!(list_placeholder(true, &source, 0), EMPTY);
-        assert_eq!(list_placeholder(true, &feed, 3), "");
-        assert_eq!(list_placeholder(true, &folder, 1), "");
-        assert_eq!(list_placeholder(true, &source, 1), "");
+        assert_eq!(list_placeholder(false, &Selection::None, 0, false, false), EMPTY);
+        assert_eq!(list_placeholder(true, &Selection::None, 0, false, false), NONE_TEXT);
+        assert_eq!(list_placeholder(true, &feed, 0, false, false), EMPTY);
+        assert_eq!(list_placeholder(true, &folder, 0, false, false), EMPTY);
+        assert_eq!(list_placeholder(true, &source, 0, false, false), EMPTY);
+        assert_eq!(list_placeholder(true, &feed, 3, false, false), "");
+        assert_eq!(list_placeholder(true, &folder, 1, false, false), "");
+        assert_eq!(list_placeholder(true, &source, 1, false, false), "");
     }
 
     #[test]
@@ -5063,6 +5157,7 @@ mod tests {
     struct JumpFixture {
         f: SidebarFixture,
         news: i64,
+        empty: i64,
         tech: i64,
         news_feed: i64,
         tech_feed: i64,
@@ -5098,7 +5193,7 @@ mod tests {
         ui_state::refresh(&window, &state.borrow());
         crate::ui_test::show(&window);
         let f = SidebarFixture { state, window, folder: news, feed: news_feed, second, empty_feed };
-        JumpFixture { f, news, tech, news_feed, tech_feed, second_feed, second }
+        JumpFixture { f, news, empty, tech, news_feed, tech_feed, second_feed, second }
     }
 
     impl JumpFixture {
@@ -5772,5 +5867,639 @@ mod tests {
 
         f.click_row(SidebarKind::Source, f.second);
         assert!(f.window.get_list_show_icons(), "a source, with two sources");
+    }
+
+    // ── The unread filter ────────────────────────────────────────────────────
+
+    fn listed(id: i64, day: Option<u32>, is_read: bool) -> Article {
+        Article { id, published_at: day.map(|d| utc(2026, 6, d, 8, 0)), is_read, ..article(1, "x") }
+    }
+
+    fn view_ids(articles: Vec<Article>, keep: &[i64]) -> Vec<i64> {
+        let keep: HashSet<i64> = keep.iter().copied().collect();
+        unread_view(articles, &keep).iter().map(|a| a.id).collect()
+    }
+
+    #[test]
+    fn unread_view_keeps_unread_articles_and_the_kept_read_ones() {
+        let list = vec![listed(1, Some(3), false), listed(2, Some(2), true), listed(3, Some(1), true)];
+        assert_eq!(view_ids(list, &[3]), [1, 3]);
+    }
+
+    #[test]
+    fn unread_view_orders_by_date_newest_first_with_no_date_last() {
+        let list = vec![
+            listed(1, Some(1), false),
+            listed(2, None, false),
+            listed(3, Some(5), true),
+            listed(4, Some(3), false),
+        ];
+        assert_eq!(view_ids(list, &[3]), [3, 4, 1, 2]);
+    }
+
+    #[test]
+    fn equal_dates_and_no_dates_go_by_id_highest_first() {
+        let list = vec![
+            listed(5, Some(2), false),
+            listed(9, Some(2), false),
+            listed(7, Some(2), false),
+            listed(2, None, false),
+            listed(4, None, false),
+        ];
+        assert_eq!(view_ids(list, &[]), [9, 7, 5, 4, 2]);
+    }
+
+    #[test]
+    fn unread_view_drops_a_read_article_that_is_not_kept() {
+        let list = vec![listed(1, Some(3), true), listed(2, Some(2), false), listed(3, Some(1), true)];
+        assert_eq!(view_ids(list, &[]), [2]);
+        let list = vec![listed(1, Some(3), true), listed(2, Some(2), false)];
+        assert_eq!(view_ids(list, &[99]), [2], "an id that the list does not hold shows nothing");
+    }
+
+    /// A folder "News" with one feed.
+    /// The feed holds the unread articles "d1" to "d5", dated June 1 to June 5, so "d5" is the newest.
+    fn dated_folder(s: &mut AppState) -> (i64, i64) {
+        let folder = s.store.insert_folder("News").unwrap();
+        let feed = s.store.insert_feed("https://a.example/feed", Some(folder)).unwrap();
+        let batch: Vec<Article> = (1..=5)
+            .map(|day| Article {
+                published_at: Some(utc(2026, 6, day, 8, 0)),
+                ..article(feed, &format!("d{day}"))
+            })
+            .collect();
+        s.store.upsert_articles(&batch).unwrap();
+        s.reload_sidebar();
+        (folder, feed)
+    }
+
+    fn guids(s: &AppState) -> Vec<String> {
+        s.current_articles.iter().map(|a| a.guid.clone()).collect()
+    }
+
+    /// The id of an article of the store, by its guid.
+    fn stored_id(s: &AppState, feed: i64, guid: &str) -> i64 {
+        s.store.get_articles_for_feed(feed).unwrap().iter().find(|a| a.guid == guid).unwrap().id
+    }
+
+    /// A new article between "d4" and "d5", announced as a sync does.
+    fn sync_in_a_dated_article(s: &mut AppState, feed: i64) {
+        let new = Article { published_at: Some(utc(2026, 6, 4, 12, 0)), ..article(feed, "new") };
+        s.store.upsert_articles(&[new]).unwrap();
+        s.apply_update(UiUpdate::ArticlesAdded { feed_id: feed, articles: Vec::new() });
+    }
+
+    #[test]
+    fn a_read_article_stays_after_a_sync_reload_and_a_new_article_comes_in_by_date() {
+        let mut s = test_state();
+        let (folder, feed) = dated_folder(&mut s);
+        s.load_folder(1, folder);
+        let newest = s.current_articles[0].id;
+        s.mark_read_and_update(newest);
+
+        sync_in_a_dated_article(&mut s, feed);
+
+        assert_eq!(guids(&s), ["d5", "new", "d4", "d3", "d2", "d1"]);
+        assert!(s.current_articles[0].is_read);
+        assert_eq!(s.article_model.row_count(), 6);
+    }
+
+    #[test]
+    fn a_sync_reload_with_the_filter_on_keeps_the_filter_on_and_the_list_filtered() {
+        let mut s = test_state();
+        let (folder, feed) = dated_folder(&mut s);
+        let oldest = stored_id(&s, feed, "d1");
+        s.store.mark_read(oldest).unwrap();
+        s.load_folder(1, folder);
+        assert_eq!(guids(&s), ["d5", "d4", "d3", "d2"]);
+
+        sync_in_a_dated_article(&mut s, feed);
+
+        assert!(s.unread_only);
+        assert_eq!(guids(&s), ["d5", "new", "d4", "d3", "d2"]);
+    }
+
+    #[test]
+    fn reading_an_article_never_moves_its_row() {
+        let mut s = test_state();
+        let (folder, _) = dated_folder(&mut s);
+        s.load_folder(1, folder);
+        for guid in ["d5", "d3"] {
+            let id = s.current_articles.iter().find(|a| a.guid == guid).unwrap().id;
+            s.mark_read_and_update(id);
+            assert_eq!(guids(&s), ["d5", "d4", "d3", "d2", "d1"], "after reading {guid}");
+            s.reload_articles();
+            assert_eq!(guids(&s), ["d5", "d4", "d3", "d2", "d1"], "after the reload");
+        }
+        assert!(s.current_articles[0].is_read && s.current_articles[2].is_read);
+    }
+
+    #[test]
+    fn removing_a_feed_drops_its_kept_articles_and_keeps_the_others() {
+        for by_source in [false, true] {
+            let mut s = test_state();
+            let (folder, a, b) = folder_with_two_feeds(&mut s);
+            if by_source {
+                s.load_source(1);
+            } else {
+                s.load_folder(1, folder);
+            }
+            for id in s.current_articles.iter().map(|a| a.id).collect::<Vec<_>>() {
+                s.mark_read_and_update(id);
+            }
+            assert_eq!(s.current_articles.len(), 2);
+
+            assert_eq!(s.remove_feed(a, None), Some(FeedRemoval::Kept));
+
+            let feeds: Vec<i64> = s.current_articles.iter().map(|x| x.feed_id).collect();
+            assert_eq!(feeds, [b], "by source: {by_source}");
+            assert!(s.current_articles[0].is_read);
+        }
+    }
+
+    #[test]
+    fn turning_the_filter_on_keeps_the_open_article_and_drops_the_other_read_ones() {
+        let mut s = test_state();
+        let (_, feed) = dated_folder(&mut s);
+        for guid in ["d1", "d2", "d3"] {
+            s.store.mark_read(stored_id(&s, feed, guid)).unwrap();
+        }
+        s.load_feed(feed);
+        assert!(!s.unread_only);
+        assert_eq!(s.current_articles.len(), 5);
+        s.open_article(stored_id(&s, feed, "d2"), None);
+
+        assert!(s.toggle_unread_filter());
+
+        assert!(s.unread_only);
+        assert_eq!(guids(&s), ["d5", "d4", "d2"]);
+        assert_eq!(s.article_model.row_count(), 3);
+    }
+
+    #[test]
+    fn turning_the_filter_off_shows_all_articles_in_the_old_order() {
+        let mut s = test_state();
+        let (folder, feed) = dated_folder(&mut s);
+        s.store.mark_read(stored_id(&s, feed, "d1")).unwrap();
+        s.load_folder(1, folder);
+        let fourth = stored_id(&s, feed, "d4");
+        s.mark_read_and_update(fourth);
+        assert_eq!(guids(&s), ["d5", "d4", "d3", "d2"]);
+
+        assert!(s.toggle_unread_filter());
+
+        assert!(!s.unread_only);
+        assert_eq!(guids(&s), ["d5", "d3", "d2", "d4", "d1"]);
+        assert_eq!(s.article_model.row_count(), 5);
+        let stored: Vec<i64> = s.store.get_articles_for_folder(folder, 1).unwrap().iter().map(|a| a.id).collect();
+        let shown: Vec<i64> = s.current_articles.iter().map(|a| a.id).collect();
+        assert_eq!(shown, stored);
+    }
+
+    #[test]
+    fn nothing_selected_has_the_filter_off_and_the_toggle_does_nothing() {
+        let mut s = test_state();
+        dated_folder(&mut s);
+        assert!(!s.unread_only);
+
+        assert!(!s.toggle_unread_filter());
+
+        assert!(!s.unread_only);
+        assert!(s.current_articles.is_empty());
+    }
+
+    #[test]
+    fn removing_the_selected_feed_turns_the_filter_off() {
+        let mut s = test_state();
+        let (_, feed) = dated_folder(&mut s);
+        s.load_feed(feed);
+        assert!(s.toggle_unread_filter());
+        assert!(s.unread_only);
+        assert!(s.selection_has_articles);
+
+        assert_eq!(s.remove_feed(feed, None), Some(FeedRemoval::SelectionCleared));
+
+        assert!(!s.unread_only);
+        assert!(!s.selection_has_articles);
+    }
+
+    #[test]
+    fn the_placeholder_says_no_unread_articles_only_while_the_selection_holds_an_article() {
+        const NO_UNREAD: &str = "No unread articles.";
+        const NONE_YET: &str = "No articles yet.";
+        let folder = Selection::Folder { source_id: 1, folder_id: 2 };
+        assert_eq!(list_placeholder(true, &folder, 0, true, true), NO_UNREAD);
+        assert_eq!(list_placeholder(true, &folder, 0, true, false), NONE_YET);
+        assert_eq!(list_placeholder(true, &folder, 0, false, true), NONE_YET);
+        assert_eq!(list_placeholder(true, &folder, 0, false, false), NONE_YET);
+        assert_eq!(list_placeholder(true, &folder, 2, true, true), "");
+        assert_eq!(list_placeholder(false, &folder, 0, true, true), NONE_YET);
+        assert_eq!(
+            list_placeholder(true, &Selection::None, 0, true, true),
+            "Select a feed, folder or source to see its articles."
+        );
+    }
+
+    #[test]
+    fn the_selection_holds_an_article_comes_from_the_unfiltered_load() {
+        let mut s = test_state();
+        let (folder, feed) = dated_folder(&mut s);
+        let empty_folder = s.store.insert_folder("Empty").unwrap();
+        s.store.insert_feed("https://e.example/feed", Some(empty_folder)).unwrap();
+        s.reload_sidebar();
+        for guid in ["d1", "d2", "d3", "d4", "d5"] {
+            s.store.mark_read(stored_id(&s, feed, guid)).unwrap();
+        }
+
+        s.load_folder(1, folder);
+        assert!(s.current_articles.is_empty());
+        assert!(s.selection_has_articles);
+        assert_eq!(s.pane_texts().list_placeholder, "No unread articles.");
+
+        s.load_folder(1, empty_folder);
+        assert!(!s.selection_has_articles);
+        assert_eq!(s.pane_texts().list_placeholder, "No articles yet.");
+
+        s.load_feed(feed);
+        assert_eq!(s.current_articles.len(), 5, "a feed lists its read articles");
+        assert_eq!(s.pane_texts().list_placeholder, "");
+    }
+
+    #[test]
+    fn the_list_header_count_equals_the_sidebar_count_while_filtered() {
+        let mut s = test_state();
+        let (folder, a, _) = folder_with_two_feeds(&mut s);
+        s.store.upsert_articles(&[article(a, "a2"), article(a, "a3")]).unwrap();
+        s.reload_sidebar();
+        s.load_folder(1, folder);
+        let sidebar = |s: &AppState| format!("{} unread", shown_unread(s, SidebarKind::Folder, folder));
+        assert_eq!(s.pane_texts().list_detail, sidebar(&s));
+        assert_eq!(s.pane_texts().list_detail, "4 unread");
+
+        let first = s.current_articles[0].id;
+        s.mark_read_and_update(first);
+
+        assert_eq!(s.current_articles.len(), 4, "the read article stays");
+        assert_eq!(s.pane_texts().list_detail, "3 unread");
+        assert_eq!(s.pane_texts().list_detail, sidebar(&s));
+    }
+
+    /// The jump fixture with the filter and the article steps wired.
+    fn filter_jump_fixture() -> JumpFixture {
+        let j = jump_fixture();
+        connect_unread_filter(&j.f.window, &j.f.state);
+        connect_next_unread(&j.f.window, &j.f.state);
+        connect_navigate_article(&j.f.window, &j.f.state);
+        j
+    }
+
+    #[test]
+    fn each_way_to_select_sets_the_default_again() {
+        let j = filter_jump_fixture();
+        let w = &j.f.window;
+        let set = |on: bool| j.f.state.borrow_mut().unread_only = on;
+        let filtered = || j.f.state.borrow().unread_only;
+
+        w.invoke_folder_selected(LOCAL_SOURCE_ID as i32, j.news as i32);
+        set(false);
+        j.f.click_row(SidebarKind::Folder, j.tech);
+        assert!(filtered(), "a click on another folder");
+
+        set(false);
+        j.f.click_row(SidebarKind::Folder, j.tech);
+        assert!(filtered(), "a click on the selected folder");
+
+        set(true);
+        j.f.click_row(SidebarKind::Feed, j.news_feed);
+        assert!(!filtered(), "a click on a feed");
+
+        set(false);
+        j.f.click_row(SidebarKind::Source, j.second);
+        assert!(filtered(), "a click on a source");
+
+        j.f.click_row(SidebarKind::Feed, j.news_feed);
+        w.set_focused_panel(0);
+        set(false);
+        crate::ui_test::press_key(w, "k");
+        assert_eq!(j.selected(), Selection::Folder { source_id: LOCAL_SOURCE_ID, folder_id: j.news });
+        assert!(filtered(), "a key step");
+
+        let j = filter_jump_fixture();
+        j.f.window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, j.news as i32);
+        j.f.state.borrow_mut().unread_only = false;
+        j.mark_all_read();
+        assert_eq!(j.selected(), Selection::Folder { source_id: LOCAL_SOURCE_ID, folder_id: j.tech });
+        assert!(j.f.state.borrow().unread_only, "the jump of Mark All Read");
+
+        let j = filter_jump_fixture();
+        j.f.window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, j.empty as i32);
+        assert!(j.f.state.borrow().current_articles.is_empty());
+        j.f.state.borrow_mut().unread_only = false;
+        j.f.window.invoke_next_unread();
+        assert_eq!(j.selected(), Selection::Folder { source_id: LOCAL_SOURCE_ID, folder_id: j.tech });
+        assert!(j.f.state.borrow().unread_only, "the jump of Next Unread");
+    }
+
+    #[test]
+    fn mark_all_read_keeps_the_articles_as_read_when_the_selection_stays() {
+        let j = filter_jump_fixture();
+        for feed in [j.news_feed, j.tech_feed] {
+            j.f.state.borrow().store.mark_all_read_feed(feed).unwrap();
+        }
+        j.f.state.borrow_mut().reload_sidebar();
+        j.f.window.invoke_folder_selected(j.second as i32, UNFILED_FOLDER_ID as i32);
+        assert_eq!(j.f.state.borrow().current_articles.len(), 1);
+
+        j.mark_all_read();
+
+        let s = j.f.state.borrow();
+        assert_eq!(s.selected, Selection::Folder { source_id: j.second, folder_id: UNFILED_FOLDER_ID });
+        assert!(s.unread_only);
+        assert_eq!(s.current_articles.len(), 1);
+        assert!(s.current_articles[0].is_read);
+        assert_eq!(s.article_model.row_count(), 1);
+        assert!(s.article_model.row_data(0).unwrap().is_read);
+    }
+
+    #[test]
+    fn a_click_on_a_folder_opens_the_first_unread_article_and_on_a_folder_with_only_read_articles_opens_nothing() {
+        let j = filter_jump_fixture();
+
+        j.f.click_row(SidebarKind::Folder, j.news);
+        let first = j.f.state.borrow().current_articles[0].id;
+        assert_eq!(j.f.window.get_selected_article_id(), first as i32);
+        assert!(j.f.state.borrow().current_articles.iter().all(|a| a.id == first || !a.is_read));
+
+        j.f.click_row(SidebarKind::Folder, j.empty);
+        assert!(j.f.state.borrow().current_articles.is_empty());
+        assert_eq!(j.f.window.get_selected_article_id(), -1);
+        assert!(!j.f.window.get_article_has_content());
+        assert_eq!(j.f.state.borrow().pane_texts().list_placeholder, "No unread articles.");
+    }
+
+    #[test]
+    fn a_click_on_a_feed_with_only_read_articles_opens_its_top_article() {
+        let j = filter_jump_fixture();
+
+        j.f.click_row(SidebarKind::Feed, j.f.empty_feed);
+
+        let top = j.f.state.borrow().current_articles[0].id;
+        assert_eq!(j.f.state.borrow().current_articles.len(), 1);
+        assert_eq!(j.f.window.get_selected_article_id(), top as i32);
+        assert!(j.f.window.get_article_has_content());
+    }
+
+    #[test]
+    fn restore_lists_a_read_saved_article_of_a_folder_and_opens_it() {
+        let f = sidebar_fixture();
+        let a1 = stored_id(&f.state.borrow(), f.feed, "a1");
+        f.state.borrow().store.mark_read(a1).unwrap();
+        let saved = SavedSelection {
+            folder: f.folder as i32,
+            folder_source: LOCAL_SOURCE_ID as i32,
+            article: a1 as i32,
+            ..SavedSelection::NONE
+        };
+
+        restore_saved_selection(&f.state, &f.window, &saved);
+
+        assert_eq!(f.window.get_selected_article_id(), a1 as i32);
+        assert!(f.window.get_article_has_content());
+        let s = f.state.borrow();
+        assert!(s.unread_only);
+        assert_eq!(guids(&s).len(), 2);
+        assert!(s.current_articles.iter().any(|a| a.id == a1 && a.is_read));
+    }
+
+    #[test]
+    fn restore_of_a_saved_article_outside_the_selection_opens_nothing() {
+        let f = sidebar_fixture();
+        let other = f.state.borrow().store.get_articles_for_source(f.second).unwrap()[0].id;
+        let saved = SavedSelection {
+            folder: f.folder as i32,
+            folder_source: LOCAL_SOURCE_ID as i32,
+            article: other as i32,
+            ..SavedSelection::NONE
+        };
+
+        restore_saved_selection(&f.state, &f.window, &saved);
+
+        assert_eq!(f.window.get_selected_article_id(), -1);
+        assert!(!f.window.get_article_has_content());
+        assert_eq!(f.state.borrow().current_articles.len(), 2);
+    }
+
+    /// A window with a dated folder of 30 unread articles, and the filter and the steps wired.
+    fn filter_window(articles: i64) -> (AppWindow, Rc<RefCell<AppState>>, i64, i64) {
+        let mut s = test_state();
+        let folder = s.store.insert_folder("News").unwrap();
+        let feed = s.store.insert_feed("https://a.example/feed", Some(folder)).unwrap();
+        let batch: Vec<Article> = (1..=articles)
+            .map(|n| Article {
+                published_at: Some(utc(2026, 6, 1, 0, 0) + chrono::Duration::hours(n)),
+                ..article(feed, &format!("d{n}"))
+            })
+            .collect();
+        s.store.upsert_articles(&batch).unwrap();
+        s.reload_sidebar();
+        let window = crate::ui_test::new_window();
+        window.set_feed_items(ModelRc::from(s.feed_model.clone()));
+        window.set_article_items(ModelRc::from(s.article_model.clone()));
+        let state = Rc::new(RefCell::new(s));
+        connect_selection(&window, &state);
+        connect_unread_filter(&window, &state);
+        connect_navigate_article(&window, &state);
+        ui_state::refresh(&window, &state.borrow());
+        crate::ui_test::show(&window);
+        (window, state, folder, feed)
+    }
+
+    #[test]
+    fn the_toggle_changes_no_article_and_not_the_pane_focus_and_saves_nothing() {
+        let (window, state, folder, feed) = filter_window(5);
+        window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
+        let opened = stored_id(&state.borrow(), feed, "d3") as i32;
+        window.invoke_article_selected(opened);
+        window.set_focused_panel(0);
+        let before = |state: &Rc<RefCell<AppState>>| {
+            let s = state.borrow();
+            (
+                s.store.get_articles_for_feed(feed).unwrap().iter().filter(|a| a.is_read).count(),
+                s.store.session_load("selected_article_id").unwrap(),
+                s.selected_article,
+                s.feed_unread.get(&feed).copied(),
+            )
+        };
+        let (read, saved, open, unread) = before(&state);
+        assert_eq!((read, open, unread), (1, Some(opened as i64), Some(4)));
+
+        window.invoke_toggle_unread_filter();
+        assert!(!state.borrow().unread_only);
+        window.invoke_toggle_unread_filter();
+        assert!(state.borrow().unread_only);
+
+        assert_eq!(before(&state), (read, saved, open, unread));
+        assert_eq!(window.get_selected_article_id(), opened);
+        assert_eq!(window.get_focused_panel(), 0);
+    }
+
+    #[test]
+    fn j_and_k_step_on_from_the_open_article_after_the_filter_turns_on() {
+        let (window, state, _, feed) = filter_window(5);
+        let id = |guid: &str| stored_id(&state.borrow(), feed, guid) as i32;
+        state.borrow().store.mark_read(id("d4") as i64).unwrap();
+        window.invoke_feed_selected(feed as i32);
+        assert_eq!(state.borrow().current_articles.len(), 5);
+        window.invoke_article_selected(id("d3"));
+
+        window.invoke_toggle_unread_filter();
+        assert_eq!(guids(&state.borrow()), ["d5", "d3", "d2", "d1"]);
+
+        window.invoke_navigate_article(1);
+        assert_eq!(window.get_selected_article_id(), id("d2"));
+        window.invoke_article_selected(id("d3"));
+        window.invoke_navigate_article(-1);
+        assert_eq!(window.get_selected_article_id(), id("d5"));
+    }
+
+    #[test]
+    fn j_and_k_step_back_to_an_article_that_was_just_read() {
+        let (window, state, folder, feed) = filter_window(5);
+        window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
+        window.invoke_open_first_article();
+        let first = stored_id(&state.borrow(), feed, "d5") as i32;
+        assert_eq!(window.get_selected_article_id(), first);
+
+        window.invoke_navigate_article(1);
+        assert_eq!(window.get_selected_article_id(), stored_id(&state.borrow(), feed, "d4") as i32);
+        window.invoke_navigate_article(-1);
+
+        assert_eq!(window.get_selected_article_id(), first);
+        assert_eq!(guids(&state.borrow()), ["d5", "d4", "d3", "d2", "d1"]);
+    }
+
+    /// The titles that the window menu "View" shows.
+    fn view_menu_labels(window: &AppWindow) -> Vec<String> {
+        crate::ui_test::open_menu(window, "View");
+        let labels = i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_id("MenuItemBase::label")
+            .find_all()
+            .iter()
+            .filter_map(|e| e.accessible_label())
+            .map(|l| l.to_string())
+            .collect();
+        crate::ui_test::close_menu(window);
+        labels
+    }
+
+    #[test]
+    fn the_view_menu_item_is_titled_by_the_state_and_says_hide_read_articles_with_nothing_selected() {
+        let (window, state, folder, feed) = filter_window(3);
+        assert_eq!(view_menu_labels(&window)[1], "Hide Read Articles", "nothing selected");
+
+        window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
+        assert_eq!(view_menu_labels(&window)[1], "Show Read Articles", "a folder");
+
+        window.invoke_toggle_unread_filter();
+        assert_eq!(view_menu_labels(&window)[1], "Hide Read Articles", "all articles");
+
+        window.invoke_feed_selected(feed as i32);
+        assert_eq!(view_menu_labels(&window)[1], "Hide Read Articles", "a feed");
+        assert!(!state.borrow().unread_only);
+    }
+
+    #[test]
+    fn the_view_menu_item_has_no_check_mark_and_runs_the_toggle() {
+        let (window, state, folder, _) = filter_window(3);
+        window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
+        let before = view_menu_labels(&window);
+        assert_eq!(before.len(), 5);
+        assert_eq!(before[1], "Show Read Articles");
+
+        crate::ui_test::click_menu_item(&window, "View", "Show Read Articles");
+
+        assert!(!state.borrow().unread_only);
+        assert_eq!(state.borrow().current_articles.len(), 3);
+        let after = view_menu_labels(&window);
+        assert_eq!(after.len(), 5);
+        assert_eq!(after[1], "Hide Read Articles");
+        assert!(after.iter().all(|label| !label.contains('✓')), "{after:?}");
+
+        crate::ui_test::click_menu_item(&window, "View", "Hide Read Articles");
+        assert!(state.borrow().unread_only);
+    }
+
+    #[test]
+    fn control_shift_h_toggles_and_does_nothing_while_the_item_is_disabled() {
+        let (window, state, folder, _) = filter_window(3);
+        let runs = Rc::new(Cell::new(0));
+        window.on_toggle_unread_filter({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        assert!(!window.get_unread_filter_action().enabled);
+        crate::ui_test::press_chord(&window, "H", true);
+        assert_eq!(runs.get(), 0, "nothing selected");
+
+        window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
+        assert!(window.get_unread_filter_action().enabled);
+        crate::ui_test::press_chord(&window, "H", true);
+        assert_eq!(runs.get(), 1);
+        assert!(state.borrow().unread_only, "the replaced callback does not toggle");
+    }
+
+    #[test]
+    fn control_shift_h_runs_the_toggle() {
+        let (window, state, folder, _) = filter_window(3);
+        window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
+
+        crate::ui_test::press_chord(&window, "H", true);
+        assert!(!state.borrow().unread_only);
+        crate::ui_test::press_chord(&window, "H", true);
+        assert!(state.borrow().unread_only);
+    }
+
+    /// The rows of the article list that the ListView realizes, as their titles and y positions.
+    fn listed_rows(window: &AppWindow) -> Vec<(String, f32)> {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_id("ArticleList::row")
+            .find_all()
+            .iter()
+            .map(|e| (e.accessible_label().unwrap().to_string(), e.absolute_position().y))
+            .collect()
+    }
+
+    fn article_list_view(window: &AppWindow) -> (f32, f32) {
+        let list = i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_id("ArticleList::list")
+            .find_first()
+            .unwrap();
+        (list.absolute_position().y, list.absolute_position().y + list.size().height)
+    }
+
+    #[test]
+    fn after_a_switch_the_list_scrolls_to_the_open_article_or_to_the_top() {
+        let (window, state, folder, feed) = filter_window(30);
+        window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
+        let (top, bottom) = article_list_view(&window);
+
+        // The newest article is "d30", so "d2" is row 28 of the filtered list.
+        let open = stored_id(&state.borrow(), feed, "d2") as i32;
+        window.invoke_article_selected(open);
+        window.invoke_toggle_unread_filter();
+        // Unfiltered, the read article "d2" is the last row.
+        assert_eq!(state.borrow().current_articles.last().unwrap().guid, "d2");
+        let shown = listed_rows(&window);
+        let (_, y) = shown.iter().find(|(title, _)| title == "d2").expect("the open row is realized");
+        assert!(*y >= top && *y + 90.0 <= bottom + 0.5, "the open row is in view: {y} in {top}..{bottom}");
+
+        // With no open article, the list scrolls to the top.
+        window.invoke_show_article_row(29);
+        state.borrow_mut().close_article();
+        window.set_selected_article_id(-1);
+        window.invoke_toggle_unread_filter();
+        let shown = listed_rows(&window);
+        let first = shown.iter().find(|(title, _)| title == "d30").expect("the first row is realized");
+        assert_eq!(first.1, top, "the first row is at the top");
     }
 }

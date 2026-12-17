@@ -18,6 +18,8 @@ export component AppWindow inherits Window {
     preferred-height: 700px;
 
     in property <bool> sync-running: false;
+    // True while the article list shows unread articles only.
+    in property <bool> unread-only: false;
     out property <length> minimum-window-width: root.min-width;
     out property <length> minimum-window-height: root.min-height;
     out property <length> preferred-window-width: root.preferred-width;
@@ -156,6 +158,7 @@ export component AppWindow inherits Window {
     callback quit();
     callback refresh-all();
     callback refresh-feed();
+    callback toggle-unread-filter();
     // The Edit menu acts on the selected row.
     callback rename-selected-folder();
     callback remove-selected-feed();
@@ -169,6 +172,7 @@ export component AppWindow inherits Window {
     in property <ActionState> remove-source-action;
     in property <ActionState> refresh-all-action;
     in property <ActionState> refresh-feed-action;
+    in property <ActionState> unread-filter-action;
     in property <ToolbarTips> toolbar-tips;
 
     // ── Navigation ───────────────────────────────────────────────────────────
@@ -197,6 +201,8 @@ export component AppWindow inherits Window {
             root.set-pane(1);
         }
     }
+
+    property <string> unread-filter-title: root.unread-only ? "Show Read Articles" : "Hide Read Articles";
 
     // ── Menu bar ──────────────────────────────────────────────────────────────
     MenuBar {
@@ -261,6 +267,15 @@ export component AppWindow inherits Window {
                 shortcut: @keys(Control + Alt + S);
                 activated => {
                     root.toggle-sidebar();
+                }
+            }
+
+            MenuItem {
+                title: root.unread-filter-title;
+                shortcut: @keys(Control + Shift + H);
+                enabled: root.unread-filter-action.enabled;
+                activated => {
+                    root.toggle-unread-filter();
                 }
             }
 

@@ -102,7 +102,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - With nothing selected, the list shows "Select a feed, folder or source to see its articles."
   With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."
   With no feeds, the list shows "No articles yet."
-  When the selected feed, folder or source has no articles, the list shows "No articles yet." too.
+  While the filter leaves the list empty, and the selection holds at least one article, read or unread, the list shows "No unread articles."
+  A selection with no articles at all shows "No articles yet."
 - No text in the window is smaller than 12 pixels.
 
 ### Menu bar
@@ -112,7 +113,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O) and Quit (Control+Q).
   Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed and Remove Source.
-- View holds the sidebar item (Control+Alt+S), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
+- View holds the sidebar item (Control+Alt+S), the filter item (Control+Shift+H), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
 - Article holds Next Unread (N), Mark All Read (L) and Open in Browser.
   N and L are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
   Neither key fires while a text field of a dialog has focus.
@@ -175,7 +176,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Actions
 
 - The menus and the toolbar offer only these actions.
-  Add Feed, Import OPML, Quit, Open in Browser, Next Unread, Mark All Read, Remove Feed, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle and Reset Pane Widths.
+  Add Feed, Import OPML, Quit, Open in Browser, Next Unread, Mark All Read, Remove Feed, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
   Star, mark as unread and search are not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu and the toolbar call the same code as the key and the context menu.
@@ -239,7 +240,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The chevron is a 24 pixel click target.
 - A click on any row also opens an article of the list that it shows.
   That article is the first unread article, in the order the list shows.
-  When no article of the list is unread, it is the top article.
+  A click on a folder, the "Unfiled" folder or a source opens the first unread article of the list it shows, and nothing when the list is empty.
+  A feed keeps the fallback to the top article.
   An empty list opens nothing.
   The article opens as a click on its row does: the view shows it, the list scrolls to it, the app saves `selected_article_id`, and the article becomes read.
   A click on the selected row loads the list again, and opens the first unread article.
@@ -312,6 +314,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A saved source whose header is hidden, because it is the only source, restores nothing either.
   When the restore selects nothing, the saved article is not restored either.
   The restore opens no article other than the saved one.
+- After a restart, the saved article is in the list although it is read, in its place by date.
+  This holds only when the restored selection holds the article.
+  The restore opens it.
 - The selected row, a source row too, shows on the accent color while the sidebar is the focused pane.
   Its title, its unread count, its chevron and its folder icon are then in the selected-row text color.
   The icon of a feed row keeps its own colors.
@@ -320,8 +325,25 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Article list
 
-- The list shows the articles of the selected feed or folder.
-  With a source selected, it shows every article of that source's feeds, as a folder does.
+- A folder shows only its unread articles by default, and a feed shows all its articles.
+  The "Unfiled" folder and a source count as folders.
+  Each selection of a sidebar row sets this default again.
+  That covers a click, a click on the selected row, a key step, the jump of Mark All Read or Next Unread, and the restore at start.
+- While the list shows unread articles only, an article that becomes read stays in its place, shown as read.
+  A sync adds new articles to the list and removes none.
+  The View item and the key switch the list between unread articles only and all articles.
+- When the filter changes to unread articles only, the open article keeps its row.
+  It stays in its place by date, shown as read, and all other read articles leave the list.
+  The article view does not change.
+  J and K step on from it.
+- A list that shows unread articles only is in date order, newest first.
+  Articles with no date come last.
+  Articles with the same date, or with no date, are in order of their id, highest first, so that a reload never swaps them.
+  Reading an article never changes its position.
+  New articles from a sync go in at their date.
+  While the list stays filtered, the open article stays between the same neighbors, except for new articles that arrive.
+  A list that shows all articles stays in the order of today: unread first, then by date, newest first.
+  The Sidebar line "the first unread article, in the order the list shows" holds for both.
 - An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder or a source.
   While a feed is selected, no row shows an icon, and there is no icon gutter.
   The rule depends only on the kind of the selected row.
@@ -663,11 +685,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Unread filter
 
-- **Not built**: A folder shows only its unread articles by default, and a feed shows all its articles (#4).
-  The "Unfiled" folder and a source count as folders.
-  Each selection of a sidebar row sets this default again.
-  That covers a click, a click on the selected row, a key step, the jump of Mark All Read or Next Unread, and the restore at start.
-  This changes the Article list lines "The list shows the articles of the selected feed or folder." and "With a source selected, it shows every article of that source's feeds, as a folder does."
 - **Not built**: The header of the article list has a button that switches the filter between unread articles only and all articles (#4).
   It changes only the list on screen, and nothing is saved.
   The choice lasts until the next selection of a sidebar row.
@@ -734,28 +751,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Mark All Read does the same: when the selection stays, its articles stay in the list, shown as read.
   This agrees with the Actions line "When no other row of that kind has unread articles, the selection stays, and the list shows its articles as read."
   Removing a feed while a folder or a source is selected removes the kept read articles of that feed, and keeps those of the other feeds.
-- **Not built**: When the filter changes to unread articles only, the open article keeps its row (#4).
-  It stays in its place by date, shown as read, and all other read articles leave the list.
-  The article view does not change.
-  J and K step on from it.
-- **Not built**: A list that shows unread articles only is in date order, newest first (#4).
-  Articles with no date come last.
-  Articles with the same date, or with no date, are in order of their id, highest first, so that a reload never swaps them.
-  Reading an article never changes its position.
-  New articles from a sync go in at their date.
-  While the list stays filtered, the open article stays between the same neighbors, except for new articles that arrive.
-  A list that shows all articles stays in the order of today: unread first, then by date, newest first.
-  The Sidebar line "the first unread article, in the order the list shows" holds for both.
 - **Not built**: After a switch of the filter, by the button, the item or the key, the list scrolls so that the row of the open article is visible (#4).
   With no open article, it scrolls to the top.
   No other article opens, and the focused pane does not change.
-- **Not built**: After a restart, the saved article is in the list although it is read, in its place by date (#4).
-  This holds only when the restored selection holds the article.
-  The restore opens it as it does today.
-- **Not built**: A click on a folder, the "Unfiled" folder or a source opens the first unread article of the list it shows, and nothing when the list is empty (#4).
-  A feed keeps the fallback to the top article.
-  This changes the Sidebar line "When no article of the list is unread, it is the top article" for a folder and a source, where the list holds no read article.
-  The line "An empty list opens nothing" stays true.
-- **Not built**: While the filter leaves the list empty, and the selection holds at least one article, read or unread, the list shows "No unread articles." (#4).
-  A selection with no articles at all still shows "No articles yet."
-  This changes the Layout line "When the selected feed, folder or source has no articles, the list shows "No articles yet." too."

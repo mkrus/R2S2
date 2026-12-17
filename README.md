@@ -18,6 +18,8 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
   The app fetches each icon in the background, and keeps it with the feed.
   A feed with no icon shows a generic feed glyph.
 - Keeps unread counts, and marks an article read when it opens.
+- Shows only the unread articles of a folder or a source, and all the articles of a feed.
+  A View item switches it.
 - Works with the keyboard as well as with the mouse.
 
 ## Build and run
@@ -66,6 +68,7 @@ The app fetches that address.
 | Control+N | Add a feed |
 | Control+R | Refresh all feeds |
 | Control+Alt+S | Hide or show the sidebar |
+| Control+Shift+H | Hide or show the read articles |
 
 On macOS, Control is Command.
 The menus show the other shortcuts.

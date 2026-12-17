@@ -48,6 +48,7 @@ pub struct Actions {
     pub remove_source: ActionState,
     pub refresh_all: ActionState,
     pub refresh_feed: ActionState,
+    pub toggle_unread_filter: ActionState,
 }
 
 const SYNC_RUNNING: &str = "A sync is running.";
@@ -80,6 +81,10 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
         ),
         refresh_all: ActionState::unless(inputs.sync_running, SYNC_RUNNING),
         refresh_feed,
+        toggle_unread_filter: ActionState::unless(
+            *selection == Selection::None,
+            "Select a feed, folder or source first.",
+        ),
     }
 }
 
@@ -134,6 +139,24 @@ mod tests {
             Selection::Source(2),
         ] {
             let on = actions(&with_selection(selection.clone())).mark_all_read;
+            assert_eq!(on, ActionState { enabled: true, reason: "" }, "{selection:?}");
+        }
+    }
+
+    #[test]
+    fn toggle_unread_filter_is_off_only_with_nothing_selected_and_gives_the_reason() {
+        let off = actions(&inputs()).toggle_unread_filter;
+        assert!(!off.enabled);
+        assert_eq!(off.reason, "Select a feed, folder or source first.");
+
+        for selection in [
+            Selection::Feed(3),
+            folder(5),
+            folder(UNFILED_FOLDER_ID),
+            Selection::Source(LOCAL_SOURCE_ID),
+            Selection::Source(2),
+        ] {
+            let on = actions(&with_selection(selection.clone())).toggle_unread_filter;
             assert_eq!(on, ActionState { enabled: true, reason: "" }, "{selection:?}");
         }
     }

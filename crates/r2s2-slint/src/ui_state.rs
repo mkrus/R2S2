@@ -41,14 +41,16 @@ fn tooltips(a: &Actions) -> Tooltips {
 #[derive(Debug, PartialEq)]
 pub struct UiState {
     pub sync_running: bool,
+    /// True while the article list shows unread articles only.
+    pub unread_only: bool,
     pub actions: Actions,
     pub tooltips: Tooltips,
 }
 
 impl UiState {
-    pub fn new(sync_running: bool, actions: Actions) -> Self {
+    pub fn new(sync_running: bool, unread_only: bool, actions: Actions) -> Self {
         let tooltips = tooltips(&actions);
-        Self { sync_running, actions, tooltips }
+        Self { sync_running, unread_only, actions, tooltips }
     }
 }
 
@@ -70,8 +72,14 @@ pub fn shows_feed_icons(selection: &Selection) -> bool {
     matches!(selection, Selection::Folder { .. } | Selection::Source(_))
 }
 
+/// Whether a selection starts with the read articles hidden.
+/// A folder, "Unfiled" and a source hide them, and a feed shows all its articles.
+pub fn hides_read_by_default(selection: &Selection) -> bool {
+    matches!(selection, Selection::Folder { .. } | Selection::Source(_))
+}
+
 pub fn ui_state(state: &AppState) -> UiState {
-    UiState::new(state.sync_running, actions::actions(&state.action_inputs()))
+    UiState::new(state.sync_running, state.unread_only, actions::actions(&state.action_inputs()))
 }
 
 fn window_action(state: actions::ActionState) -> WindowActionState {
@@ -85,6 +93,7 @@ fn tip_text(tip: &Tip) -> TipText {
 /// Copy a `UiState` to the window properties.
 pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_sync_running(ui.sync_running);
+    window.set_unread_only(ui.unread_only);
     let a = &ui.actions;
     window.set_mark_all_read_action(window_action(a.mark_all_read));
     window.set_next_unread_action(window_action(a.next_unread));
@@ -94,6 +103,7 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_remove_source_action(window_action(a.remove_source));
     window.set_refresh_all_action(window_action(a.refresh_all));
     window.set_refresh_feed_action(window_action(a.refresh_feed));
+    window.set_unread_filter_action(window_action(a.toggle_unread_filter));
     let t = &ui.tooltips;
     window.set_toolbar_tips(ToolbarTips {
         refresh_all: tip_text(&t.refresh_all),
@@ -135,7 +145,7 @@ mod tests {
     }
 
     fn ui(inputs: ActionInputs) -> UiState {
-        UiState::new(inputs.sync_running, actions::actions(&inputs))
+        UiState::new(inputs.sync_running, false, actions::actions(&inputs))
     }
 
     #[test]
@@ -185,6 +195,32 @@ mod tests {
         assert_eq!(shown(window.get_remove_source_action()), (false, String::new()));
         assert_eq!(shown(window.get_refresh_all_action()), (false, "A sync is running.".into()));
         assert_eq!(shown(window.get_refresh_feed_action()), (false, "A sync is running.".into()));
+    }
+
+    #[test]
+    fn apply_copies_the_filter_state_and_action_to_the_window() {
+        let window = ui_test::new_window();
+        let inputs = |selection| ActionInputs {
+            selection,
+            sync_running: false,
+            any_unread: false,
+            selected_article: None,
+            article_has_link: false,
+        };
+        assert!(!window.get_unread_only());
+
+        apply(&window, &UiState::new(false, true, actions::actions(&inputs(Selection::Feed(1)))));
+        assert!(window.get_unread_only());
+        let action = window.get_unread_filter_action();
+        assert_eq!((action.enabled, action.reason.to_string()), (true, String::new()));
+
+        apply(&window, &UiState::new(false, false, actions::actions(&inputs(Selection::None))));
+        assert!(!window.get_unread_only());
+        let action = window.get_unread_filter_action();
+        assert_eq!(
+            (action.enabled, action.reason.to_string()),
+            (false, "Select a feed, folder or source first.".into())
+        );
     }
 
     #[test]
@@ -247,6 +283,15 @@ mod tests {
         assert_eq!(shown(tips.next_unread), ("Next Unread".into(), String::new()));
         assert_eq!(shown(tips.mark_all_read), ("Mark All Read".into(), String::new()));
         assert_eq!(shown(tips.open_in_browser), ("Open in Browser".into(), String::new()));
+    }
+
+    #[test]
+    fn a_folder_the_unfiled_folder_and_a_source_hide_read_articles_and_a_feed_does_not() {
+        assert!(hides_read_by_default(&Selection::Folder { source_id: 1, folder_id: 5 }), "a folder");
+        assert!(hides_read_by_default(&Selection::Folder { source_id: 1, folder_id: -1 }), "Unfiled");
+        assert!(hides_read_by_default(&Selection::Source(1)), "a source");
+        assert!(!hides_read_by_default(&Selection::Feed(3)), "a feed");
+        assert!(!hides_read_by_default(&Selection::None), "nothing");
     }
 
     #[test]
