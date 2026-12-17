@@ -44,10 +44,31 @@ fn begin_block(events: &mut Vec<Event<'_>>, containers: &mut [Container]) {
     }
 }
 
+/// Drops the spaces and line breaks at the start and end of inline content.
+///
+/// Bold text in Markdown cannot start or end with a space, including a non-breaking one.
+fn trim_inline(events: &mut Vec<Event<'_>>) {
+    let has_content = |event: &Event<'_>| match event {
+        Event::Text(text) => !text.trim().is_empty(),
+        event => !is_break(event),
+    };
+    let end = events.iter().rposition(has_content).map_or(0, |last| last + 1);
+    events.truncate(end);
+    let start = events.iter().position(has_content).unwrap_or(0);
+    events.drain(..start);
+    if let Some(Event::Text(text)) = events.first_mut() {
+        *text = text.trim_start().to_owned().into();
+    }
+    if let Some(Event::Text(text)) = events.last_mut() {
+        *text = text.trim_end().to_owned().into();
+    }
+}
+
 /// Rewrites Markdown into the subset that `StyledText::from_markdown` accepts.
 ///
 /// Slint rejects headings, images, code blocks, rules and most HTML.
 /// Headings become bold paragraphs and images become links.
+/// A heading with no text is dropped.
 /// Code blocks become one inline code paragraph per line.
 /// Rules and HTML are dropped.
 ///
@@ -57,6 +78,7 @@ fn begin_block(events: &mut Vec<Event<'_>>, containers: &mut [Container]) {
 fn simplify(markdown: &str) -> anyhow::Result<String> {
     let mut events = Vec::new();
     let mut link_depth = 0;
+    let mut heading_start = 0;
     // For each open image: whether it became a link, and where its alt text starts.
     let mut images = Vec::new();
     // Inside a code block: whether it has emitted a line yet.
@@ -83,12 +105,16 @@ fn simplify(markdown: &str) -> anyhow::Result<String> {
                 containers.pop();
                 events.push(event);
             }
-            Event::Start(Tag::Heading { .. }) => {
-                begin_block(&mut events, &mut containers);
-                events.extend([Event::Start(Tag::Paragraph), Event::Start(Tag::Strong)]);
-            }
+            Event::Start(Tag::Heading { .. }) => heading_start = events.len(),
             Event::End(TagEnd::Heading(_)) => {
-                events.extend([Event::End(TagEnd::Strong), Event::End(TagEnd::Paragraph)]);
+                let mut title = events.split_off(heading_start);
+                trim_inline(&mut title);
+                if !title.is_empty() {
+                    begin_block(&mut events, &mut containers);
+                    events.extend([Event::Start(Tag::Paragraph), Event::Start(Tag::Strong)]);
+                    events.append(&mut title);
+                    events.extend([Event::End(TagEnd::Strong), Event::End(TagEnd::Paragraph)]);
+                }
             }
             Event::Start(Tag::Link { .. }) => {
                 link_depth += 1;
@@ -381,6 +407,25 @@ mod tests {
     #[test]
     fn heading_becomes_bold_paragraph() {
         assert_eq!(accepted("## Title\n\nText"), "**Title**\n\n\u{a0}\n\nText");
+    }
+
+    #[test]
+    fn a_heading_loses_the_spaces_at_its_ends() {
+        let html = "<p>A</p><h2>Field of view&nbsp;</h2><p>B</p>";
+        let markdown = r2s2_core::feed::html::html_to_display_text(html);
+        assert_eq!(accepted(&markdown), "A\n\n\u{a0}\n\n**Field of view**\n\n\u{a0}\n\nB");
+        assert_eq!(accepted("## \u{a0}Field\u{a0}of view"), "**Field\u{a0}of view**");
+        assert_eq!(accepted("## \u{a0}*One* two&nbsp;\u{a0}"), accepted("## *One* two"));
+        assert_eq!(accepted("## one *two*\u{a0}"), accepted("## one *two*"));
+        assert_eq!(accepted("Title\n\u{a0}\n==="), "**Title**");
+        assert_eq!(accepted("- ## Title\u{a0}\n\n  text"), accepted("- ## Title\n\n  text"));
+    }
+
+    #[test]
+    fn a_heading_with_no_text_leaves_no_gap() {
+        assert_eq!(accepted("A\n\n##\n\nB"), accepted("A\n\nB"));
+        assert_eq!(accepted("A\n\n## \u{a0}\n\nB"), accepted("A\n\nB"));
+        assert_eq!(accepted("## <i></i>\n\nB"), "B");
     }
 
     #[test]
