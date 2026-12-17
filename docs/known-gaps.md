@@ -61,6 +61,10 @@ Each gap below is known and open.
   This happens when an item has more content after a nested list or quote.
   Slint's `StyledText` breaks the line after the bullet when the Markdown list has blank lines between its blocks.
   The app writes its lists without blank lines, but Markdown needs one after a nested list or quote.
+- In a list in an article, a wrapped line starts at the left edge, not under the text of its item.
+  A second paragraph in an item starts under the bullet or number.
+  Slint's `StyledText` writes the bullet and the indent of a nested list into the text (slint-ui/slint#14586).
+  It has no indent for wrapped lines.
 - The article row has a fixed height of 90 pixels, and its top line has a fixed height of 16 pixels.
   The title and the summary take up to 3 lines, and a line is as tall as one line of 13 pixel text.
   A font with a taller line, such as a fallback font for CJK text or emoji, makes the lines taller.
