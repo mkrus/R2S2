@@ -59,7 +59,7 @@ Each gap below is known and open.
 
 - In some lists in an article, each bullet or number is alone on its line, with the text of the item below it.
   This happens when an item has more content after a nested list or quote.
-  Slint's `StyledText` breaks the line after the bullet when the Markdown list has blank lines between its blocks.
+  Slint's `StyledText` breaks the line after the bullet when the Markdown list has blank lines between its blocks (slint-ui/slint#15651).
   The app writes its lists without blank lines, but Markdown needs one after a nested list or quote.
 - In a list in an article, a wrapped line starts at the left edge, not under the text of its item.
   A second paragraph in an item starts under the bullet or number.
