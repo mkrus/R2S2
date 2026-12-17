@@ -224,7 +224,7 @@ fn is_break(event: &Event<'_>) -> bool {
 /// Makes each list tight where Markdown allows it, with line breaks between the paragraphs of an item.
 ///
 /// `StyledText` starts a new line for each paragraph, also for the first one of a list item.
-/// So the bullet of a loose list is alone on its line (slint-ui/slint#14586).
+/// So the bullet of a loose list is alone on its line (slint-ui/slint#15651).
 fn tighten_lists(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
     let mut tight_lists = tight_lists(&events).into_iter();
     // For each open list or quote: whether it is a tight list.
