@@ -661,4 +661,101 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-No rule is planned.
+### Unread filter
+
+- **Not built**: A folder shows only its unread articles by default, and a feed shows all its articles (#4).
+  The "Unfiled" folder and a source count as folders.
+  Each selection of a sidebar row sets this default again.
+  That covers a click, a click on the selected row, a key step, the jump of Mark All Read or Next Unread, and the restore at start.
+  This changes the Article list lines "The list shows the articles of the selected feed or folder." and "With a source selected, it shows every article of that source's feeds, as a folder does."
+- **Not built**: The header of the article list has a button that switches the filter between unread articles only and all articles (#4).
+  It changes only the list on screen, and nothing is saved.
+  The choice lasts until the next selection of a sidebar row.
+  A reload of the list from a sync or from a feed removal keeps it.
+  Its accessible name is always "Unread only", with a checked state.
+  The state is true while the list shows unread articles only.
+  Its tooltip has the text of the menu item.
+  With nothing selected, the filter is off: the button is not checked, and it is disabled.
+- **Not built**: The View menu has an item for the filter, with the key Control+Shift+H (#4).
+  The item, the button and the key run the same code.
+  The item has no check mark.
+  Its title is "Show Read Articles" while the list shows unread articles only, and "Hide Read Articles" while it shows all.
+  With nothing selected, the title is "Hide Read Articles", the item is disabled, and the key does nothing.
+  This adds an action to the View items in Menu bar, to the action list in Actions, and to the keys that Menu bar names.
+- **Not built**: Mark All Read moves from the toolbar to the header of the article list (#4).
+  The header holds two buttons, in this order: Mark All Read, then the filter.
+  The toolbar has six buttons, with no Mark All Read.
+  The Article menu item and L stay.
+  What Mark All Read does, its accessible name, its tooltip and its reason text stay.
+  This changes these lines:
+  - Toolbar, "The toolbar has seven icon-only buttons" and its list of names.
+  - Toolbar, the reason text "Mark All Read, with nothing selected", which now belongs to the header button.
+  - Actions, "The menus and the toolbar offer only these actions", and "The menu item, the toolbar button and L all do this".
+  - Layout, "The sidebar and the article list each have a header over their rows", for the buttons in the list header.
+- **Not built**: Both header buttons act as a toolbar button does (#4).
+  An enabled button takes the keyboard focus with Tab, and Enter and Space activate it.
+  J, K, N, L and the arrow keys work while it has focus.
+  A disabled button takes no keyboard focus.
+  Its tooltip has two lines, as the Toolbar section says: the name in bold, then the reason.
+  For the filter button, the name is the text of the menu item.
+  The reason of both is "Select a feed, folder or source first."
+  The reason is also its accessible description, only while it is disabled.
+  A focused button that becomes disabled gives the keyboard focus back to the key scope that holds the whole window, the toolbar included.
+  That scope is not a Tab stop.
+  The Tab order is: the key scope that holds the panes, Mark All Read, the filter, then the first splitter.
+  While the sidebar is hidden, the second splitter comes in place of the first.
+  A click on either button does not change the focused pane, also while the button is disabled.
+  A click elsewhere on the header still does.
+  This changes these lines:
+  - Layout, "A click anywhere in the sidebar or the article list makes that pane the focused pane. That covers a row, a chevron, a header and empty space."
+  - Toolbar, "The toolbar sits inside the key scope", the Tab order line, "A focused toolbar button that becomes disabled gives the keyboard focus back to the key scope", and "Each toolbar button has an accessible label".
+  - Toolbar, "A disabled button takes no keyboard focus, and a tooltip shows on hover only."
+  - Toolbar, "A disabled toolbar button has a tooltip with two lines." and "Its accessible description is the reason, only while the button is disabled."
+  - Actions, "An action that cannot run shows as disabled, in the menu and in the toolbar", and "No menu item and no status line shows the reason, because only a toolbar button has a tooltip", and "The toolbar button of a disabled action has a tooltip with the reason, as the Toolbar section says."
+  - Keyboard, "While a toolbar button or a splitter has keyboard focus", and "While a toolbar button has focus, Left Arrow and Right Arrow move the pane focus."
+  - Appearance, "A toolbar button or a splitter with the keyboard focus does not change which pane is the focused pane."
+- **Not built**: The header of the article list shows the name of the selection on its first line, in bold (#4).
+  The unread count is on a second line below it, smaller and in the secondary text color.
+  The two buttons sit at the right end of the header, in one rounded group.
+  The icon of the filter button shows on a filled disc while the filter is on, and with no disc while it is off.
+  Mark All Read keeps the icon of its toolbar button today, `check-check`, from the Lucide set.
+  The filter icon comes from the Lucide set too, as the Toolbar section says for its icons.
+  The sidebar header has the same two lines: "Feeds" on the first line in bold, and the total unread count on a second line below it, smaller and in the secondary text color.
+  It has no buttons.
+  Both headers are 52 pixels high, so the lines under them are level.
+  The name is 13 pixels and bold, and the count is 12 pixels.
+  In a narrow list, the name is cut with an ellipsis, and the buttons keep their size.
+  With nothing selected, the list header shows "No selection" and no count, and keeps that height.
+  This changes the Layout lines "The sidebar header shows "Feeds" and the total unread count." and "The list header shows the name of the selection and its unread count, or "No selection"." for the two lines.
+- **Not built**: While the filter shows unread articles only, an article that becomes read stays in the list (#4).
+  It shows as read, in its place by date, until the next selection of a sidebar row or a use of the filter button.
+  A sync adds new articles to the list and removes none.
+  J and K can step back to an article that was just read.
+  Mark All Read does the same: when the selection stays, its articles stay in the list, shown as read.
+  This agrees with the Actions line "When no other row of that kind has unread articles, the selection stays, and the list shows its articles as read."
+  Removing a feed while a folder or a source is selected removes the kept read articles of that feed, and keeps those of the other feeds.
+- **Not built**: When the filter changes to unread articles only, the open article keeps its row (#4).
+  It stays in its place by date, shown as read, and all other read articles leave the list.
+  The article view does not change.
+  J and K step on from it.
+- **Not built**: A list that shows unread articles only is in date order, newest first (#4).
+  Articles with no date come last.
+  Articles with the same date, or with no date, are in order of their id, highest first, so that a reload never swaps them.
+  Reading an article never changes its position.
+  New articles from a sync go in at their date.
+  While the list stays filtered, the open article stays between the same neighbors, except for new articles that arrive.
+  A list that shows all articles stays in the order of today: unread first, then by date, newest first.
+  The Sidebar line "the first unread article, in the order the list shows" holds for both.
+- **Not built**: After a switch of the filter, by the button, the item or the key, the list scrolls so that the row of the open article is visible (#4).
+  With no open article, it scrolls to the top.
+  No other article opens, and the focused pane does not change.
+- **Not built**: After a restart, the saved article is in the list although it is read, in its place by date (#4).
+  This holds only when the restored selection holds the article.
+  The restore opens it as it does today.
+- **Not built**: A click on a folder, the "Unfiled" folder or a source opens the first unread article of the list it shows, and nothing when the list is empty (#4).
+  A feed keeps the fallback to the top article.
+  This changes the Sidebar line "When no article of the list is unread, it is the top article" for a folder and a source, where the list holds no read article.
+  The line "An empty list opens nothing" stays true.
+- **Not built**: While the filter leaves the list empty, and the selection holds at least one article, read or unread, the list shows "No unread articles." (#4).
+  A selection with no articles at all still shows "No articles yet."
+  This changes the Layout line "When the selected feed, folder or source has no articles, the list shows "No articles yet." too."
