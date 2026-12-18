@@ -271,6 +271,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A click on the selected row loads the list again, and opens the first unread article.
   A click on a chevron opens no article.
   A click makes the sidebar the focused pane, and the article that opens does not move the pane focus.
+- A selection of a sidebar row, by a click or a key step, closes the open article first.
 - The key steps in the sidebar select the row and show its list.
   They open no article, and they mark nothing read.
 - The context menu of a row holds Remove Source, Rename Folder… or Remove Feed, by row kind.
@@ -462,7 +463,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The date is the full date in the local time zone, in the format `%b %d, %Y`, and never the time alone.
   An article with no date shows no date.
 - The body text can be selected.
-  A click on a link in the body opens it in the browser.
+  A click on a link in the body opens it in the browser, only when the link starts with `https://`, `http://` or `mailto:`, in lower case.
+  Any other link opens nothing, and the app logs it.
+  The window shows no message.
 - A heading in the body shows as a bold paragraph.
   It shows without the spaces at its start and end, and a heading with no text does not show.
 - In a list in the body, the text of an item starts on the line of its bullet or number.
@@ -723,4 +726,47 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-No rule is planned.
+- **Not built**: Right Arrow from the sidebar, with an article open, keeps it selected and only moves the pane focus to the list.
+  With no article open and a list that is not empty, it selects the first row of the list as shown.
+  It opens that article as a click on its row does: the view shows it, the list scrolls to it, the app saves `selected_article_id`, and the article becomes read.
+  It also moves the pane focus to the list.
+  On an empty list it only moves the pane focus.
+  The rule also applies while the sidebar is the focused pane and a toolbar button or a header button has the keyboard focus.
+  It changes the Keyboard line "From the sidebar it goes to the article list".
+- **Not built**: O runs Open in Browser in every pane, the sidebar included, as N and L run their actions.
+  It follows the enabled state of Open in Browser.
+  It works while a toolbar button, a header button or a splitter has keyboard focus.
+  It does not fire while a text field of a dialog has focus.
+  It adds to the Keyboard section.
+  It changes the Toolbar line "N and L also work while a splitter has focus" to name N, L and O.
+- **Not built**: Return runs Open in Browser only while the article list or the article view is the focused pane.
+  In the sidebar, Return does nothing.
+  A focused toolbar button or header button takes Return itself, as it does now.
+  While a splitter has keyboard focus and the last focused pane is the list or the view, Return runs Open in Browser.
+  It follows the enabled state of Open in Browser.
+  It does not fire while a text field of a dialog has focus.
+  It adds to the Keyboard section.
+  It adds to the Toolbar line "Enter and Space activate the focused button".
+- **Not built**: The Article menu shows O as the key of Open in Browser.
+  It changes these Menu bar lines.
+  "Article holds Next Unread (N), Mark All Read (L) and Open in Browser" lists Open in Browser with the key O.
+  "N and L are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding" reads "N, L and O are the keys".
+  "Neither key fires while a text field of a dialog has focus" reads "N, L and O do not fire while a text field of a dialog has focus".
+  "Each shortcut uses `Control`, … except N and L" reads "except N, L and O".
+- **Not built**: The title in the article view is clickable, and opens the article's link in the browser.
+  It changes the Toolbar line "Open in Browser is in the toolbar and in the Article menu only" to "Open in Browser is in the toolbar, in the Article menu and in the title of the article view only".
+  A click on it makes the view the focused pane, as a click in the view outside the body text does, and then runs Open in Browser.
+  The title is a button only while the article has a link.
+  Its accessible role is then button, and its accessible label is the article title.
+  With no link, the title is plain text: it has no button role and no link look.
+  A click on it then acts as a click in the view outside the body text.
+  It is not a Tab stop: Return and O are its keyboard path, and the Tab order does not change.
+  A click on a row of the article list keeps its meaning: it selects the article.
+  The look of the title as a link is for the UI design stage.
+- **Not built**: Open in Browser uses the same check as a click on a link in the body, which the Article view section states.
+  That covers the menu item, the toolbar button, Return, O and the title click.
+  Open in Browser stays enabled for a link that fails the check, and it has no new reason text.
+- **Not built**: The selected row of the article list is a rounded rectangle with a radius of 6 pixels, inset 6 pixels from the left and right edges of the pane.
+  It matches the selected row of the sidebar in radius and inset only.
+  The row height of 90 pixels stays.
+  The height of the rounded rectangle within the row, the gap between rows, the row dividers, the inner padding and the room for the scrollbar are for the UI design stage.
