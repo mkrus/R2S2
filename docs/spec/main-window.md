@@ -755,7 +755,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   "Each shortcut uses `Control`, … except N and L" reads "except N, L and O".
 - **Not built**: The title in the article view is clickable, and opens the article's link in the browser.
   It changes the Toolbar line "Open in Browser is in the toolbar and in the Article menu only" to "Open in Browser is in the toolbar, in the Article menu and in the title of the article view only".
-  A click on it makes the view the focused pane, as a click in the view outside the body text does, and then runs Open in Browser.
+  A click on the glyphs of the title makes the view the focused pane, as a click in the view outside the body text does, and then runs Open in Browser.
   While the article has a link, the title is a link in a `StyledText` that is not selectable.
   So it is never a Tab stop and takes no keyboard focus: Return and O are its keyboard path, and the Tab order does not change.
   It is 20 pixels and bold, as the article title is today.
@@ -763,7 +763,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Each line of the title has an underline.
   The pointer is the pointing hand over the glyphs of the title only.
   The click area is the glyphs of each line, and not the title block or the blank space after a short last line.
-  A click on the rest of the title block acts as a click in the view outside the body text.
+  While the article has a link, a click on the title block outside its glyphs does nothing.
+  It opens no link, and it does not change the focused pane.
+  It changes the Article view line "A click in the view outside the body text makes it the focused pane at once", which gains this exception for the title block.
   The title has no hover look and no pressed look.
   The title text shows as written: a `*`, `<` or `[` in it is not read as markup.
   An element around the title has the role button and the article title as its accessible label.
