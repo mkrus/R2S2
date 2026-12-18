@@ -67,6 +67,7 @@ The app fetches that address.
 | L | Mark all read, then go to the next row of the same kind with unread articles; the Starred row stays selected |
 | O | Open the article's link in the browser |
 | S | Star or unstar the open article |
+| U | Mark the open article as unread, or as read |
 | Return | Open the article's link in the browser, in the list and the view |
 | J, K, Down, Up | Go to the next or the previous row |
 | Left, Right | Move between the panes; Right from the sidebar also opens the first article when none is open |

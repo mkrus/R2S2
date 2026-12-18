@@ -371,6 +371,15 @@ pub fn mark_read(conn: &Connection, article_id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn mark_unread(conn: &Connection, article_id: i64) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE articles SET is_read = 0 WHERE id = ?1",
+        params![article_id],
+    )
+    .context("mark_unread")?;
+    Ok(())
+}
+
 pub fn set_starred(conn: &Connection, article_id: i64, starred: bool) -> anyhow::Result<()> {
     conn.execute(
         "UPDATE articles SET is_starred = ?2 WHERE id = ?1",
@@ -710,6 +719,27 @@ mod tests {
         mark_read(&db, article_id).unwrap();
         let updated = get_articles_for_feed(&db, feed_id).unwrap();
         assert!(updated[0].is_read);
+    }
+
+    #[test]
+    fn mark_unread_sets_the_flag_and_keeps_is_starred() {
+        let db = test_db();
+        let feed_id = insert_feed(&db, "https://example.com/rss", None).unwrap();
+        upsert_articles(&db, &[make_article(feed_id, "g1", false), make_article(feed_id, "g2", false)]).unwrap();
+        let all = get_articles_for_feed(&db, feed_id).unwrap();
+        let (one, two) = (all[0].id, all[1].id);
+        mark_read(&db, one).unwrap();
+        mark_read(&db, two).unwrap();
+        set_starred(&db, one, true).unwrap();
+
+        mark_unread(&db, one).unwrap();
+
+        let by_id = |id: i64| {
+            get_articles_for_feed(&db, feed_id).unwrap().into_iter().find(|a| a.id == id).unwrap()
+        };
+        assert!(!by_id(one).is_read);
+        assert!(by_id(one).is_starred, "the update keeps the star");
+        assert!(by_id(two).is_read, "the other article is untouched");
     }
 
     #[test]

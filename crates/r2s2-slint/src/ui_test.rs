@@ -4757,14 +4757,14 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_keys_are_n_l_o_and_s_with_no_control_and_the_other_shortcuts_use_control() {
+    fn the_menu_keys_are_n_l_o_s_and_u_with_no_control_and_the_other_shortcuts_use_control() {
         let window = new_window();
         show(&window);
 
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(
             menu_shortcuts(&window, "Article"),
-            [pair("Next Unread", "N"), pair("Mark All Read", "L"), pair("Open in Browser", "O"), pair("Star", "S")]
+            [pair("Next Unread", "N"), pair("Mark All Read", "L"), pair("Open in Browser", "O"), pair("Star", "S"), pair("Mark as Unread", "U")]
         );
         for menu in ["File", "Edit", "View"] {
             for (item, shortcut) in menu_shortcuts(&window, menu) {
@@ -4907,6 +4907,156 @@ mod tests {
         assert!(!window.get_article_starred());
         assert!(!window.get_star_action().enabled);
         assert!(menu_shortcuts(&window, "Article").contains(&("Star".to_string(), "S".to_string())));
+    }
+
+    // ── U ───────────────────────────────────────────────────────────────────────
+
+    /// Counts the runs of Mark as Unread, with the action enabled or not.
+    fn count_reads(window: &AppWindow, enabled: bool) -> Rc<Cell<u32>> {
+        window.set_mark_unread_action(crate::ActionState { enabled, reason: "".into() });
+        let runs = Rc::new(Cell::new(0));
+        window.on_toggle_read({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        runs
+    }
+
+    #[test]
+    fn u_works_in_every_pane_while_a_toolbar_button_a_header_button_or_a_splitter_has_focus_and_after_a_click_in_the_body_text() {
+        let window = new_window();
+        let runs = count_reads(&window, true);
+        show(&window);
+        apply_inputs(&window, all_on());
+        window.set_mark_unread_action(crate::ActionState { enabled: true, reason: "".into() });
+
+        for (pane, expected) in [(0, 1), (1, 2), (2, 3)] {
+            window.set_focused_panel(pane);
+            press_key(&window, "u");
+            assert_eq!(runs.get(), expected, "pane {pane}");
+            assert_eq!(window.get_focused_panel(), pane);
+        }
+
+        tab_through(&window, 2, false);
+        assert_eq!(focus_holder(&window), "Add Feed");
+        press_key(&window, "u");
+        assert_eq!(runs.get(), 4);
+        assert_eq!(focus_holder(&window), "Add Feed");
+
+        tab_through(&window, 6, false);
+        assert_eq!(focus_holder(&window), "Mark All Read");
+        press_key(&window, "u");
+        assert_eq!(runs.get(), 5);
+        assert_eq!(focus_holder(&window), "Mark All Read");
+
+        focus_splitter(&window, 0);
+        press_key(&window, "u");
+        assert_eq!(runs.get(), 6);
+        assert_eq!(focus_holder(&window), "sidebar splitter");
+
+        let window = window_with_a_long_article();
+        let runs = count_reads(&window, true);
+        window.set_focused_panel(0);
+        click_body_text(&window);
+        press_key(&window, "u");
+        assert_eq!(runs.get(), 1);
+        assert_eq!(window.get_focused_panel(), 0, "the key does not make the view the focused pane");
+    }
+
+    #[test]
+    fn u_does_nothing_with_no_article_open_and_while_the_item_is_disabled() {
+        let window = new_window();
+        let runs = count_reads(&window, false);
+        show(&window);
+
+        for pane in 0..3 {
+            window.set_focused_panel(pane);
+            press_key(&window, "u");
+        }
+        click_menu_item(&window, "Article", "Mark as Unread");
+
+        assert_eq!(runs.get(), 0);
+    }
+
+    #[test]
+    fn u_does_not_change_the_focused_pane_or_the_selection() {
+        let window = new_window();
+        let runs = count_reads(&window, true);
+        let selections = Rc::new(Cell::new(0));
+        window.on_feed_selected({
+            let selections = selections.clone();
+            move |_| selections.set(selections.get() + 1)
+        });
+        window.on_article_selected({
+            let selections = selections.clone();
+            move |_| selections.set(selections.get() + 1)
+        });
+        window.on_navigate_article({
+            let selections = selections.clone();
+            move |_| selections.set(selections.get() + 1)
+        });
+        window.set_selected_article_id(7);
+        window.set_selected_feed_id(3);
+        show(&window);
+
+        for pane in 0..3 {
+            window.set_focused_panel(pane);
+            press_key(&window, "u");
+            assert_eq!(window.get_focused_panel(), pane);
+        }
+
+        assert_eq!(runs.get(), 3);
+        assert_eq!(selections.get(), 0);
+        assert_eq!((window.get_selected_article_id(), window.get_selected_feed_id()), (7, 3));
+    }
+
+    #[test]
+    fn the_menu_item_is_mark_as_unread_on_a_read_article_and_mark_as_read_on_an_unread_one() {
+        let window = new_window();
+        let runs = count_reads(&window, true);
+        show(&window);
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+
+        window.set_article_is_read(true);
+        assert!(menu_shortcuts(&window, "Article").contains(&pair("Mark as Unread", "U")));
+        click_menu_item(&window, "Article", "Mark as Unread");
+        assert_eq!(runs.get(), 1);
+
+        window.set_article_is_read(false);
+        let shortcuts = menu_shortcuts(&window, "Article");
+        assert!(shortcuts.contains(&pair("Mark as Read", "U")), "{shortcuts:?}");
+        assert!(!shortcuts.iter().any(|(title, _)| title == "Mark as Unread"), "{shortcuts:?}");
+        click_menu_item(&window, "Article", "Mark as Read");
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn with_no_article_open_the_menu_item_is_mark_as_unread_and_disabled() {
+        let window = new_window();
+        show(&window);
+
+        assert!(!window.get_article_is_read());
+        assert!(!window.get_mark_unread_action().enabled);
+        assert!(menu_shortcuts(&window, "Article").contains(&("Mark as Unread".to_string(), "U".to_string())));
+    }
+
+    #[test]
+    fn mark_as_unread_has_no_button_and_no_tooltip_reason() {
+        let window = new_window();
+        show(&window);
+        window.set_article_is_read(true);
+
+        let buttons = i_slint_backend_testing::ElementQuery::from_root(&window)
+            .match_accessible_role(i_slint_backend_testing::AccessibleRole::Button)
+            .find_all();
+        for button in buttons {
+            let label = button.accessible_label().unwrap_or_default();
+            assert!(label != "Mark as Unread" && label != "Mark as Read", "{label}");
+        }
+        for selected_article in [None, Some(2)] {
+            apply_inputs(&window, ActionInputs { selected_article, ..all_on() });
+            assert_eq!(window.get_mark_unread_action().reason.as_str(), "", "{selected_article:?}");
+        }
     }
 
     // ── The title link ──────────────────────────────────────────────────────────

@@ -139,6 +139,10 @@ impl SqliteStore {
         queries::mark_read(&self.conn, article_id)
     }
 
+    pub fn mark_unread(&self, article_id: i64) -> anyhow::Result<()> {
+        queries::mark_unread(&self.conn, article_id)
+    }
+
     pub fn set_starred(&self, article_id: i64, starred: bool) -> anyhow::Result<()> {
         queries::set_starred(&self.conn, article_id, starred)
     }

@@ -158,6 +158,7 @@ export component AppWindow inherits Window {
     callback add-feed-menu();
     callback open-in-browser();
     callback toggle-star();
+    callback toggle-read();
     callback import-opml();
     callback quit();
     callback refresh-all();
@@ -172,6 +173,9 @@ export component AppWindow inherits Window {
     in property <ActionState> next-unread-action;
     in property <ActionState> open-in-browser-action;
     in property <ActionState> star-action;
+    in property <ActionState> mark-unread-action;
+    // True while the open article is read.
+    in property <bool> article-is-read: false;
     // True while the open article is starred.
     in property <bool> article-starred: false;
     in property <ActionState> remove-feed-action;
@@ -210,6 +214,7 @@ export component AppWindow inherits Window {
     }
 
     property <string> star-title: root.article-starred ? "Unstar" : "Star";
+    property <string> read-title: root.article-is-read || !root.mark-unread-action.enabled ? "Mark as Unread" : "Mark as Read";
     property <string> unread-filter-title: root.unread-only ? "Show Read Articles" : "Hide Read Articles";
 
     // ── Menu bar ──────────────────────────────────────────────────────────────
@@ -351,6 +356,15 @@ export component AppWindow inherits Window {
                     root.toggle-star();
                 }
             }
+
+            MenuItem {
+                title: root.read-title;
+                shortcut: @keys(U);
+                enabled: root.mark-unread-action.enabled;
+                activated => {
+                    root.toggle-read();
+                }
+            }
         }
     }
 
@@ -412,6 +426,15 @@ export component AppWindow inherits Window {
             activated => {
                 if (root.star-action.enabled) {
                     root.toggle-star();
+                }
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(U);
+            activated => {
+                if (root.mark-unread-action.enabled) {
+                    root.toggle-read();
                 }
             }
         }

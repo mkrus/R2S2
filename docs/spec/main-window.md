@@ -132,19 +132,22 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed and Remove Source.
 - View holds the sidebar item (Control+Alt+S), the filter item (Control+Shift+H), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
-- Article holds Next Unread (N), Mark All Read (L), Open in Browser (O) and Star (S).
-  N, L, O and S are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
-  N, L, O and S do not fire while a text field of a dialog has focus.
+- Article holds Next Unread (N), Mark All Read (L), Open in Browser (O), Star (S) and Mark as Unread (U).
+  N, L, O, S and U are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
+  N, L, O, S and U do not fire while a text field of a dialog has focus.
 - Each action appears in one menu.
 - The sidebar item is one item with no check mark.
   Its title is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
 - The Star item has no check mark.
   Its title is "Star" on an article that is not starred, and "Unstar" on a starred one.
   With no article open, the title is "Star" and the item is disabled.
+- The Mark as Unread item has no check mark.
+  Its title is "Mark as Unread" on a read article, and "Mark as Read" on an unread one.
+  With no article open, the title is "Mark as Unread" and the item is disabled.
 - The filter item has no check mark.
   Its title is "Show Read Articles" while the list shows unread articles only, and "Hide Read Articles" while it shows all.
   With nothing selected, the title is "Hide Read Articles", the item is disabled, and the key does nothing.
-- Each shortcut uses `Control`, which Slint maps to Command on macOS, except N, L, O and S.
+- Each shortcut uses `Control`, which Slint maps to Command on macOS, except N, L, O, S and U.
   No new shortcut takes a key that the Behavior > Keyboard section already uses.
 - Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled.
   So is the sidebar item.
@@ -186,7 +189,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A keyboard user sees the disabled state in the menus.
 - The toolbar and the header buttons sit inside the key scope.
   N, L, J, K and the arrow keys work while a toolbar button or a header button has focus.
-  N, L, O and S also work while a splitter has focus.
+  N, L, O, S and U also work while a splitter has focus.
 - Tab moves through the enabled toolbar buttons from left to right.
   Then it moves to the key scope that holds the panes, then to Mark All Read, then to the filter button, then to the first splitter, then to the second splitter.
   A disabled header button is not in the order.
@@ -204,8 +207,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Actions
 
 - The menus, the toolbar and the list header offer only these actions.
-  Add Feed, Import OPML, Quit, Open in Browser, Star, Next Unread, Mark All Read, Remove Feed, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
-  Mark as unread and search are not part of this area.
+  Add Feed, Import OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Remove Feed, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
+  Search is not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
 - Open in Browser uses the same check as a click on a link in the body, which the Article view section states.
@@ -251,6 +254,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Closing the article, by any path, disables it.
 - Star is disabled when no article is open.
   It has no reason text, and no tooltip gives one.
+  Closing the article, by any path, disables it.
+- Mark as Unread is disabled when no article is open.
+  It has no button, no reason text, and no tooltip that gives one.
   Closing the article, by any path, disables it.
 - Refresh All sends `SyncCommand::RefreshAll`.
   Refresh Feed sends `SyncCommand::RefreshFeed` for the selected feed.
@@ -388,9 +394,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A saved source whose header is hidden, because it is the only source, restores nothing either.
   When the restore selects nothing, the saved article is not restored either.
   The restore opens no article other than the saved one.
-- After a restart, the saved article is in the list although it is read, in its place by date.
+- After a restart, the saved article is in the list in its place by date, read or unread as the user left it.
   This holds only when the restored selection holds the article.
-  The restore opens it.
+  The restore opens it, and its read state stays as saved.
 - The selected row, a source row too, shows on the accent color while the sidebar is the focused pane.
   Its title, its unread count, its chevron and its folder icon are then in the selected-row text color.
   The icon of a feed row keeps its own colors.
@@ -460,6 +466,23 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Star sets `is_starred` on the open article, and Unstar clears it.
   The change is saved at once, and the row shows or loses its star at once.
   It does not change `is_read`.
+- Mark as Unread on the open article sets it unread, and Mark as Read sets it read.
+  Both are saved at once, as Star is.
+  The article stays open, and the article view does not change.
+  Its row gets the unread look, or the read look.
+  Every unread count in the sidebar changes at once.
+  Those are the counts of its feed, its folder and its source.
+  They are also the count of the Starred row, when the article is starred, and the total.
+  The count in the list header, and the count of the selected row, change when the article counts in the list.
+  So the Layout line "It is the same number as the count of the selected row in the sidebar." stays true.
+  The rule for an unstarred row that stays in the Starred list is in the Starred list lines.
+  The line "While the list shows unread articles only, an article that becomes read stays in the list." holds for an article that Mark as Read sets read.
+  Mark as Unread has no button, and no tooltip gives a reason for it.
+- An article that Mark as Unread sets unread stays unread while it is open.
+  Being open does not mark it read, and it stays unread when another article opens.
+  A click on its own row, a key step from another row onto it, or Mark All Read marks it read.
+  Mark All Read selects no article on the Starred row.
+  It marks the open article read.
   Star and Unstar change the unread count of the Starred row at once, when the article is unread.
 - The Starred row acts as a feed row.
   The list shows all starred articles by default, and the filter button and the filter item work on its list.
@@ -483,7 +506,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Both leave the list at the next selection of a sidebar row.
   The open article stays in the view.
   That row does not count in the list header count or the Starred count, and N skips it.
-  So reading it by a click changes no Starred count and no header count.
+  So Mark as Unread and Mark as Read on it, and reading it by a click, change no Starred count and no header count.
   Its feed, folder, source and total counts do change.
   Star on that row stars it again, and it counts again.
   Mark All Read on the Starred list marks that row too.
@@ -545,7 +568,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Its title, its dot, its feed name, its time or date and its summary are then in the selected-row text color.
 - While another pane is the focused pane, the selected row shows on gray.
   Its title, its feed name, its time or date and its summary keep their normal colors, and its dot is on the accent.
-- A click on a row selects the article and marks it read.
+- A click on a row selects the article and marks it read, the open row and an unstarred row that stays in the Starred list included.
+  A row of the list that the user steps onto from another row, by J, K, Down Arrow or Up Arrow, does the same.
 - When the title is cut, or the feed name is cut or hidden, the tooltip of the row has two lines.
   The first line is the full feed name in bold, and the second line is the full title.
   This follows the two-line tooltip of a disabled toolbar button.
@@ -633,6 +657,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It does nothing while Star is disabled.
   It works in every pane, and while a toolbar button, a header button or a splitter has keyboard focus.
   It does not change the focused pane or the selection.
+- U runs Mark as Unread: it sets the open article unread, or read when it is unread.
+  It does nothing while Mark as Unread is disabled.
+  It works in every pane, and while a toolbar button, a header button or a splitter has keyboard focus.
+  It does not change the focused pane or the selection.
 - Return runs Open in Browser only while the article list or the article view is the focused pane.
   In the sidebar, Return does nothing.
   While a splitter has keyboard focus and the last focused pane is the list or the view, Return runs Open in Browser.
@@ -644,7 +672,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - On a focused splitter, Left Arrow and Right Arrow move the splitter.
 - Left Arrow does nothing in the article list while the sidebar is hidden.
 - Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the sidebar and in the article list.
+  In the article list, a step that cannot move is not a selection, and changes nothing.
   In the article view, J and K step to the next and the previous article, as in the list.
+  A step that cannot move changes nothing.
   In the article view, Up Arrow and Down Arrow scroll instead, as the Article view section says.
   In the sidebar, a step only selects the row, as the Sidebar section says.
 - The app tracks the focused pane in its own property, not only in the keyboard focus.
@@ -863,54 +893,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-- **Not built**: The Article menu has two more items, Star and Mark as Unread, with the bare keys S and U.
-  This rule applies after the O rule above, so the lines named here read "N, L, O, S and U" where they name keys.
-  The items act on the open article, and both are disabled with no article open.
-  They are toggles, with no check mark, and the title names what the item does.
-  The S item is "Star" on an article that is not starred, and "Unstar" on a starred one.
-  The U item is "Mark as Unread" on a read article, and "Mark as Read" on an unread one.
-  With no article open, the titles are "Star" and "Mark as Unread".
-  The key does the same as the item, and does nothing while the item is disabled.
-  S and U work in every pane, and while a toolbar button, a header button, the Star button or a splitter has keyboard focus.
-  They do not fire while a text field of a dialog has focus.
-  They do not change the focused pane or the selection.
-  Mark as Unread has no button, and no tooltip gives a reason for it.
-  Star has the Star button of the article view, as the Star button rule below says.
-  It adds two bullets to the Keyboard section.
-  "S runs Star: it stars the open article, or unstars it when it is starred.
-  It does nothing while Star is disabled."
-  "U runs Mark as Unread: it sets the open article unread, or read when it is unread.
-  It does nothing while Mark as Unread is disabled."
-  It changes these lines.
-  Menu bar: "Article holds Next Unread (N), Mark All Read (L) and Open in Browser" also lists Star (S) and Mark as Unread (U).
-  Menu bar: "N and L are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding" also names S and U.
-  Menu bar: "Neither key fires while a text field of a dialog has focus" also covers S and U.
-  Menu bar: "Each shortcut uses `Control`, which Slint maps to Command on macOS, except N and L" also excepts S and U.
-  Toolbar: "N and L also work while a splitter has focus" also names S and U.
-  Actions: "Star, mark as unread and search are not part of this area" leaves out star and mark as unread, and the list of actions above it gains Star and Mark as Unread.
-- **Not built**: Mark as Unread on the open article sets it unread, and Mark as Read sets it read.
-  Both are saved at once, as Star is.
-  The article stays open, and the article view does not change.
-  Its row gets the unread look, or the read look.
-  Every unread count in the sidebar changes at once.
-  Those are the counts of its feed, its folder and its source.
-  They are also the count of the Starred row, when the article is starred, and the total.
-  The count in the list header, and the count of the selected row, change when the article counts in the list.
-  So the Layout line "It is the same number as the count of the selected row in the sidebar." stays true.
-  The rule for an unstarred row that stays in the Starred list is in its own bullet below.
-  The Article list line "While the list shows unread articles only, an article that becomes read stays in the list." stays true for an article that Mark as Read sets read.
-- **Not built**: An article that Mark as Unread sets unread stays unread while it is open.
-  Being open does not mark it read, and it stays unread when another article opens.
-  A click on its own row, a key step from another row onto it, or Mark All Read marks it read.
-  Mark All Read selects no article on the Starred row.
-  It marks the open article read.
-  It changes the Article list line "A click on a row selects the article and marks it read." to two sentences.
-  "A click on a row selects the article and marks it read, the open row and an unstarred row that stays in the Starred list included."
-  "A row of the list that the user steps onto from another row, by J, K, Down Arrow or Up Arrow, does the same."
-- **Not built**: The restore at start opens the saved article and never changes its read state.
-  It changes the Sidebar line "After a restart, the saved article is in the list although it is read, in its place by date."
-  The line then reads "After a restart, the saved article is in the list in its place by date, read or unread as the user left it."
-  It changes the Sidebar line "The restore opens it." to "The restore opens it, and its read state stays as saved."
 - **Not built**: Next Unread never selects the open article.
   Today its scan of the list wraps and ends on the open article, which is always read.
   The scan now skips the open article.
@@ -976,20 +958,18 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Planned, the O rule: "It works while a toolbar button, a header button or a splitter has keyboard focus." names the Star button too.
   Actions: "An action that cannot run shows as disabled, in the menu, in the toolbar and in the list header." is not affected, because the Star button is never disabled: it shows only while an article is open.
   Planned, the Return rule: "A focused toolbar button or header button takes Return itself, as it does now." names the Star button too.
-- **Not built**: A step that cannot move changes nothing, in the sidebar, in the article list and in the article view.
+- **Not built**: A step that cannot move changes nothing in the sidebar.
+  The article list and the article view already do so, as the Keyboard section says.
   A step that cannot move is not a selection.
   It does not select the row again, does not reload the list, and does not close the open article.
   It does not mark an article read, and the kept rows stay.
   So an article that Mark as Unread set unread stays unread.
-  In the list, J, K, Up Arrow and Down Arrow on the first or the last row stay on the same row.
-  In the view, J and K on the open article that is the first or the last row do the same.
   In the sidebar, a step cannot move when it ends on the selected row, because the selected row is the first or the last row.
   The step skips source rows in the direction of the step.
   A step that ends on a source row selects nothing, today and after the change.
   A click on the selected row is not a step, and loads the list again as the Sidebar line says.
   It changes these lines.
-  Keyboard: "Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the sidebar and in the article list." gains "A step that cannot move is not a selection, and changes nothing."
-  Keyboard: "In the article view, J and K step to the next and the previous article, as in the list." gains "A step that cannot move changes nothing."
+  Keyboard: "In the sidebar, a step only selects the row, as the Sidebar section says." gains "A step that cannot move is not a selection, and changes nothing."
   Sidebar: "The key steps in the sidebar select the row and show its list." reads "A key step that moves selects the row and shows its list, and a step that cannot move does nothing."
   The Sidebar line "A selection of a sidebar row, by a click or a key step, closes the open article first." stays true, because a step that cannot move is not a selection.
   The Article list line "Each selection of a sidebar row sets this default again." stays true for the same reason.

@@ -99,6 +99,7 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_next_unread_action(window_action(a.next_unread));
     window.set_open_in_browser_action(window_action(a.open_in_browser));
     window.set_star_action(window_action(a.star));
+    window.set_mark_unread_action(window_action(a.mark_unread));
     window.set_remove_feed_action(window_action(a.remove_feed));
     window.set_rename_folder_action(window_action(a.rename_folder));
     window.set_remove_source_action(window_action(a.remove_source));
@@ -131,7 +132,9 @@ pub fn refresh(window: &AppWindow, state: &AppState) {
     apply(window, &ui_state(state));
     apply_pane_texts(window, &state.pane_texts());
     window.set_list_show_icons(shows_feed_icons(&state.action_inputs().selection));
-    window.set_article_starred(state.open_flags().0);
+    let (starred, read) = state.open_flags();
+    window.set_article_starred(starred);
+    window.set_article_is_read(read);
 }
 
 #[cfg(test)]
