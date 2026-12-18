@@ -1,0 +1,431 @@
+// Shared pieces of the three article-polish designs.
+// Sample data only: no part of this file touches the app or its database.
+import { Palette, ListView } from "std-widgets.slint";
+
+export global Sel {
+    out property <color> accent: Palette.accent-background;
+    // Black or white by the accent's lightness, as the app's text-on-accent does.
+    out property <color> text: root.accent.to-oklch().lightness > 0.58 ? #000000 : #ffffff;
+    out property <color> secondary: Palette.foreground.with-alpha(70%);
+    out property <color> pane: Palette.background;
+    out property <color> unfocused: Palette.foreground.with-alpha(1).mix(Sel.pane.with-alpha(1), 0.12);
+    // The body link color of the article view.
+    out property <color> link: Palette.accent-background.mix(Palette.foreground, 0.7);
+}
+
+export struct ArtRow {
+    title: string,
+    feed: string,
+    letter: string,
+    tint: color,
+    date: string,
+    summary: string,
+    read: bool,
+}
+
+export global Sample {
+    out property <[ArtRow]> articles: [
+        { title: "Rust 1.94 released: let-chains in more places", feed: "Rust Blog", letter: "R", tint: #c2410c, date: "Today, 09:12", summary: "The new release stabilizes let-chains in the 2024 edition and adds a faster linker on Linux.", read: false },
+        { title: "Why the new Linux scheduler matters for desktop users", feed: "Ars Technica", letter: "A", tint: #b91c1c, date: "Today, 08:40", summary: "A deep look at the EEVDF scheduler and what it changes for interactive workloads.", read: false },
+        { title: "Show HN: A tiny RSS reader that runs in 2 MB of RAM", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Yesterday, 18:20", summary: "I wrote a feed reader in C that fits in a floppy disk and still parses Atom.", read: false },
+        { title: "Slint 1.20 brings tooltips and selectable styled text", feed: "Slint Blog", letter: "S", tint: #0e7490, date: "Yesterday, 11:05", summary: "This release adds a Tooltip element, selectable StyledText and a new menu API.", read: true },
+        { title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere", feed: "Ars Technica", letter: "A", tint: #b91c1c, date: "Mon, 16:48", summary: "Publishers weigh in.", read: true },
+        { title: "Ask HN: What do you use to keep up with blogs?", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Mon, 09:31", summary: "Twelve years after Google Reader closed, people still disagree about the best answer.", read: false },
+        { title: "Notes on a faster SQLite for small apps", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Sun, 21:02", summary: "WAL mode, prepared statements and a few pragmas make most of the difference.", read: true },
+        { title: "The case for boring technology, ten years on", feed: "Ars Technica", letter: "A", tint: #b91c1c, date: "Sun, 14:15", summary: "A decade later, the idea of innovation tokens still holds up.", read: true },
+    ];
+}
+
+component Dot inherits Rectangle {
+    in property <color> fill;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: fill;
+}
+
+// A sidebar row, drawn as the app does: 32 pixels, inset 6, radius 6.
+component SideRow inherits Rectangle {
+    in property <string> text;
+    in property <int> indent: 0;
+    in property <bool> selected: false;
+    in property <bool> focused: false;
+    in property <int> count: 0;
+    height: 32px;
+    Rectangle {
+        x: 6px;
+        y: 1px;
+        width: parent.width - 12px;
+        height: parent.height - 2px;
+        border-radius: 6px;
+        background: !root.selected ? transparent : root.focused ? Palette.accent-background : Sel.unfocused;
+    }
+
+    Text {
+        x: 12px + root.indent * 12px + 20px;
+        text: root.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        color: root.selected && root.focused ? Sel.text : Palette.foreground;
+    }
+
+    Text {
+        x: parent.width - self.width - 14px;
+        text: root.count > 0 ? "\{root.count}" : "";
+        font-size: 12px;
+        vertical-alignment: center;
+        color: root.selected && root.focused ? Sel.text : Sel.secondary;
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <bool> focused: false;
+    background: Palette.background;
+    VerticalLayout {
+        Rectangle {
+            height: 52px;
+            background: Palette.alternate-background;
+            Text {
+                x: 12px;
+                text: "Feeds";
+                font-size: 13px;
+                font-weight: 700;
+                color: Palette.foreground;
+            }
+        }
+
+        Rectangle { height: 6px; }
+        SideRow { text: "Local"; count: 0; }
+        SideRow { text: "Tech"; indent: 1; count: 55; selected: true; focused: root.focused; }
+        SideRow { text: "Ars Technica"; indent: 2; count: 12; }
+        SideRow { text: "Hacker News"; indent: 2; count: 41; }
+        SideRow { text: "Rust Blog"; indent: 2; count: 2; }
+        SideRow { text: "News"; indent: 1; count: 8; }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+// The article list. The knobs are what the designs change.
+// rect-iy: the space above and below the selected rectangle, in the 90 pixel row.
+// divider: 0 none, 1 full width as today, 2 inset to the text, hidden beside the selected row.
+export component ArtList inherits Rectangle {
+    in property <bool> focused: true;
+    in property <int> selected: 2;
+    in property <length> rect-iy: 1px;
+    in property <int> divider: 0;
+    in property <length> pad-left: 6px;
+    in property <length> pad-right: 12px;
+    in property <length> pad-top: 10px;
+    // Room kept free at the right edge, for the scrollbar.
+    in property <length> scroll-room: 0px;
+    in property <length> scroll-y: 0px;
+    in property <bool> empty-selection: false;
+    background: Palette.background;
+
+    VerticalLayout {
+        Rectangle {
+            height: 52px;
+            background: Palette.alternate-background;
+            VerticalLayout {
+                alignment: center;
+                padding-left: 12px;
+                Text {
+                    text: "Tech";
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Palette.foreground;
+                }
+
+                Text {
+                    text: "55 unread";
+                    font-size: 12px;
+                    color: Sel.secondary;
+                }
+            }
+        }
+
+        list := ListView {
+            content-y: -root.scroll-y;
+            for item[index] in Sample.articles : row := Rectangle {
+                property <bool> is-sel: !root.empty-selection && index == root.selected;
+                property <bool> fsel: is-sel && root.focused;
+                property <color> fill: !is-sel ? transparent : root.focused ? Palette.accent-background : Sel.unfocused;
+                property <color> txt: fsel ? Sel.text : Palette.foreground;
+                property <color> sec: fsel ? Sel.text : Sel.secondary;
+                property <bool> next-sel: !root.empty-selection && index + 1 == root.selected;
+                height: 90px;
+
+                Rectangle {
+                    x: 6px;
+                    y: root.rect-iy;
+                    width: parent.width - 12px - root.scroll-room;
+                    height: parent.height - 2 * root.rect-iy;
+                    border-radius: 6px;
+                    background: row.fill;
+                }
+
+                HorizontalLayout {
+                    padding-top: root.pad-top;
+                    padding-bottom: root.pad-top;
+                    padding-left: root.pad-left;
+                    padding-right: root.pad-right + root.scroll-room;
+
+                    Rectangle {
+                        width: 20px;
+                        if !item.read : Dot {
+                            x: (parent.width - self.width) / 2;
+                            y: 4px;
+                            fill: row.fsel ? Sel.text : Palette.accent-background;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: start;
+                        padding-right: 10px;
+                        Rectangle {
+                            width: 46px;
+                            height: 46px;
+                            border-radius: 8px;
+                            background: item.tint;
+                            Text {
+                                text: item.letter;
+                                font-size: 22px;
+                                font-weight: 700;
+                                color: #ffffff;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        clip: true;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 2px;
+                        height: 66px;
+                        HorizontalLayout {
+                            height: 16px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: item.feed;
+                                font-size: 12px;
+                                font-weight: 600;
+                                overflow: elide;
+                                color: row.sec;
+                            }
+
+                            Text {
+                                text: item.date;
+                                font-size: 12px;
+                                color: row.sec;
+                            }
+                        }
+
+                        Text {
+                            text: item.title;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            max-height: 48px;
+                            font-size: 13px;
+                            font-weight: item.read ? 400 : 700;
+                            color: row.txt;
+                        }
+
+                        Text {
+                            text: item.summary;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            font-size: 13px;
+                            color: row.sec;
+                        }
+                    }
+                    }
+                }
+
+                if root.divider == 1 : Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Palette.border;
+                }
+
+                if root.divider == 2 && !row.is-sel && !row.next-sel : Rectangle {
+                    x: 12px + root.pad-left;
+                    y: parent.height - 1px;
+                    width: parent.width - self.x - 12px - root.scroll-room;
+                    height: 1px;
+                    background: Palette.border;
+                }
+            }
+        }
+    }
+}
+
+// The title of the article view. look: 0 A, 1 B, 2 C, 4 the link markup, 3 the mix (A's row, C's underline, no pill).
+// force: 0 the real pointer state, 1 rest, 2 hover, 3 pressed.
+// The text is a StyledText, so the underline follows each line of a wrapped title.
+export component TitleLink inherits Rectangle {
+    in property <string> text;
+    in property <bool> has-link: true;
+    in property <int> look: 0;
+    in property <int> force: 0;
+    property <bool> hov: root.force == 2 || (root.force == 0 && ta.has-hover) || root.force == 3;
+    property <bool> prs: root.force == 3 || (root.force == 0 && ta.pressed);
+    property <bool> on: root.has-link;
+    property <color> darker: Palette.accent-background.mix(Palette.foreground, 0.5);
+    property <color> darkest: Palette.accent-background.mix(Palette.foreground, 0.4);
+    // The color by look and state.
+    property <color> link-color:
+        look == 0 ? (prs ? Palette.foreground.mix(Sel.link, 0.5) : hov ? darker : Sel.link)
+        : look == 1 ? (prs ? darkest : hov ? Sel.link : Palette.foreground)
+        : look == 2 ? (prs ? darkest : Sel.link)
+        : (prs ? Palette.accent-background.mix(Palette.foreground, 0.1) : hov ? Palette.accent-background.mix(Palette.foreground, 0.35) : Sel.link);
+    property <bool> underline: on && (look != 0 || hov);
+    property <bool> glyph: on && look == 1;
+    property <styled-text> content:
+        look == 4 ? (on ? @markdown("**[\{root.text}](open)**") : @markdown("**\{root.text}**"))
+        : underline ? (glyph ? @markdown("**<u>\{root.text}</u>**\u{a0}↗") : @markdown("**<u>\{root.text}</u>**"))
+        : (glyph ? @markdown("**\{root.text}**\u{a0}↗") : @markdown("**\{root.text}**"));
+    // The click target: the whole line width for a wrapped title, the text width for one line.
+    out property <length> hit-width: min(root.width, st.preferred-width);
+    height: st.preferred-height + (look == 2 ? 8px : 0px);
+
+    if look == 2 && root.on && root.hov : Rectangle {
+        x: -6px;
+        width: root.hit-width + 12px;
+        border-radius: 6px;
+        background: Palette.accent-background.with-alpha(root.prs ? 28% : 14%);
+    }
+
+    st := StyledText {
+        x: 0px;
+        y: look == 2 ? 4px : 0px;
+        width: parent.width;
+        text: root.content;
+        default-font-size: 20px;
+        default-color: !root.on || look == 4 ? Palette.foreground : root.link-color;
+        link-color: Sel.link;
+    }
+
+    ta := TouchArea {
+        x: 0px;
+        width: root.hit-width;
+        enabled: root.has-link && root.force == 0 && root.look != 4;
+        mouse-cursor: pointer;
+    }
+}
+
+export component Reader inherits Rectangle {
+    in property <int> look: 0;
+    in property <int> force: 0;
+    in property <bool> has-link: true;
+    in property <string> title: "Rust 1.94 released: let-chains in more places";
+    in property <bool> focused: false;
+    background: Palette.background;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        alignment: start;
+        TitleLink {
+            text: root.title;
+            look: root.look;
+            force: root.force;
+            has-link: root.has-link;
+        }
+
+        Text {
+            text: "Today, 09:12 · Rust Blog";
+            font-size: 12px;
+            color: Sel.secondary;
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Palette.border;
+        }
+
+        Text {
+            wrap: word-wrap;
+            font-size: 15px;
+            color: Palette.foreground;
+            text: "The Rust team is happy to announce a new version of the language.\n\nLet-chains now work in more places, so a condition can mix `if let` and boolean tests without nesting. The linker change makes a clean build on Linux about a third faster.";
+        }
+    }
+}
+
+// The window of a design. The knobs go to the list and the reader.
+export component Shell inherits Window {
+    in property <bool> list-focused: true;
+    in property <bool> side-focused: false;
+    in property <length> rect-iy: 1px;
+    in property <int> divider: 0;
+    in property <length> pad-left: 6px;
+    in property <length> pad-right: 12px;
+    in property <length> pad-top: 10px;
+    in property <length> scroll-room: 0px;
+    in property <length> scroll-y: 0px;
+    in property <int> look: 0;
+    in property <int> force: 0;
+    in property <bool> has-link: true;
+    in property <bool> empty-selection: false;
+    in property <length> list-width: 340px;
+    in property <string> article-title: "Rust 1.94 released: let-chains in more places";
+    preferred-width: 1000px;
+    preferred-height: 560px;
+    background: Palette.background;
+
+    HorizontalLayout {
+        Sidebar {
+            width: 200px;
+            focused: root.side-focused;
+        }
+
+        Rectangle { width: 1px; background: Palette.border; }
+
+        ArtList {
+            width: root.list-width;
+            focused: root.list-focused;
+            rect-iy: root.rect-iy;
+            divider: root.divider;
+            pad-left: root.pad-left;
+            pad-right: root.pad-right;
+            pad-top: root.pad-top;
+            scroll-room: root.scroll-room;
+            scroll-y: root.scroll-y;
+            empty-selection: root.empty-selection;
+        }
+
+        Rectangle { width: 1px; background: Palette.border; }
+
+        Reader {
+            look: root.look;
+            force: root.force;
+            has-link: root.has-link;
+            title: root.article-title;
+        }
+    }
+}
+
+// The four states of the title, stacked.
+export component TitleStates inherits Window {
+    in property <int> look: 0;
+    in property <string> long: "Rust 1.94 released: let-chains in more places";
+    preferred-width: 520px;
+    preferred-height: 420px;
+    background: Palette.background;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        alignment: start;
+        Text { text: "Rest"; font-size: 11px; color: Sel.secondary; }
+        TitleLink { text: root.long; look: root.look; force: 1; }
+        Text { text: "Hover"; font-size: 11px; color: Sel.secondary; }
+        TitleLink { text: root.long; look: root.look; force: 2; }
+        Text { text: "Pressed"; font-size: 11px; color: Sel.secondary; }
+        TitleLink { text: root.long; look: root.look; force: 3; }
+        Text { text: "No link"; font-size: 11px; color: Sel.secondary; }
+        TitleLink { text: root.long; look: root.look; has-link: false; }
+    }
+}

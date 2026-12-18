@@ -1,0 +1,21 @@
+// Design B: a taller rounded card, a clear gap, no dividers, room kept for the scrollbar, the title with a link glyph.
+import { Shell, TitleStates } from "common.slint";
+
+component DesignB inherits Shell {
+    rect-iy: 4px;
+    divider: 0;
+    pad-left: 10px;
+    pad-right: 12px;
+    pad-top: 12px;
+    scroll-room: 10px;
+    look: 1;
+}
+
+export component BMain inherits DesignB {}
+export component BUnfocused inherits DesignB { list-focused: false; side-focused: true; }
+export component BScrolled inherits DesignB { scroll-y: 330px; }
+export component BNarrow inherits DesignB { list-width: 230px; width: 760px; }
+export component BNoLink inherits DesignB { has-link: false; }
+export component BLongTitle inherits DesignB { article-title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }
+export component BTitles inherits TitleStates { look: 1; }
+export component BTitlesLong inherits TitleStates { look: 1; long: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }

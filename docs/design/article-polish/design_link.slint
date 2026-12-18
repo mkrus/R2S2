@@ -1,0 +1,16 @@
+// The link-markup title: a link span in a StyledText, with A's row.
+// The span has the underline and the link color, and no hover or pressed color.
+import { Shell, TitleStates } from "common.slint";
+
+component DesignLink inherits Shell {
+    rect-iy: 1px;
+    pad-left: 6px;
+    pad-right: 12px;
+    pad-top: 10px;
+    look: 4;
+}
+
+export component LinkMain inherits DesignLink {}
+export component LinkLongTitle inherits DesignLink { article-title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }
+export component LinkTitles inherits TitleStates { look: 4; }
+export component LinkTitlesLong inherits TitleStates { look: 4; long: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }

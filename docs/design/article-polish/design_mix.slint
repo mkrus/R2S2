@@ -1,0 +1,19 @@
+// The mix I recommend: the row of design A, the title of design C without the pill.
+import { Shell, TitleStates } from "common.slint";
+
+component DesignMix inherits Shell {
+    rect-iy: 1px;
+    pad-left: 6px;
+    pad-right: 12px;
+    pad-top: 10px;
+    look: 3;
+}
+
+export component MixMain inherits DesignMix {}
+export component MixLongTitle inherits DesignMix { article-title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }
+export component MixTitles inherits TitleStates { look: 3; }
+export component MixTitlesLong inherits TitleStates { look: 3; long: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }
+export component MixNarrow inherits DesignMix { list-width: 230px; width: 760px; }
+export component MixUnfocused inherits DesignMix { list-focused: false; side-focused: true; }
+export component MixScrolled inherits DesignMix { scroll-y: 330px; }
+export component MixNoLink inherits DesignMix { has-link: false; }

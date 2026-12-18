@@ -1,0 +1,21 @@
+// Design C: the rounded row, with thin dividers kept and inset to the text, the title as a link with a hover pill.
+import { Shell, TitleStates } from "common.slint";
+
+component DesignC inherits Shell {
+    rect-iy: 2px;
+    divider: 2;
+    pad-left: 8px;
+    pad-right: 12px;
+    pad-top: 11px;
+    scroll-room: 0px;
+    look: 2;
+}
+
+export component CMain inherits DesignC {}
+export component CUnfocused inherits DesignC { list-focused: false; side-focused: true; }
+export component CScrolled inherits DesignC { scroll-y: 330px; }
+export component CNarrow inherits DesignC { list-width: 230px; width: 760px; }
+export component CNoLink inherits DesignC { has-link: false; }
+export component CLongTitle inherits DesignC { article-title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }
+export component CTitles inherits TitleStates { look: 2; }
+export component CTitlesLong inherits TitleStates { look: 2; long: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }

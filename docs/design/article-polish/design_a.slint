@@ -1,0 +1,21 @@
+// Design A: the sidebar row, copied. No dividers, a 2 pixel gap, the title as a body link.
+import { Shell, TitleStates } from "common.slint";
+
+component DesignA inherits Shell {
+    rect-iy: 1px;
+    divider: 0;
+    pad-left: 6px;
+    pad-right: 12px;
+    pad-top: 10px;
+    scroll-room: 0px;
+    look: 0;
+}
+
+export component AMain inherits DesignA {}
+export component AUnfocused inherits DesignA { list-focused: false; side-focused: true; }
+export component AScrolled inherits DesignA { scroll-y: 330px; }
+export component ANarrow inherits DesignA { list-width: 230px; width: 760px; }
+export component ANoLink inherits DesignA { has-link: false; }
+export component ALongTitle inherits DesignA { article-title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }
+export component ATitles inherits TitleStates { look: 0; }
+export component ATitlesLong inherits TitleStates { look: 0; long: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }
