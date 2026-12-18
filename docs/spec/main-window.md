@@ -756,17 +756,37 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: The title in the article view is clickable, and opens the article's link in the browser.
   It changes the Toolbar line "Open in Browser is in the toolbar and in the Article menu only" to "Open in Browser is in the toolbar, in the Article menu and in the title of the article view only".
   A click on it makes the view the focused pane, as a click in the view outside the body text does, and then runs Open in Browser.
-  The title is a button only while the article has a link.
-  Its accessible role is then button, and its accessible label is the article title.
-  With no link, the title is plain text: it has no button role and no link look.
+  While the article has a link, the title is a link in a `StyledText` that is not selectable.
+  So it is never a Tab stop and takes no keyboard focus: Return and O are its keyboard path, and the Tab order does not change.
+  It is 20 pixels and bold, as the article title is today.
+  Its color is the link color of the body: 70% accent and 30% text color.
+  Each line of the title has an underline.
+  The pointer is the pointing hand over the glyphs of the title only.
+  The click area is the glyphs of each line, and not the title block or the blank space after a short last line.
+  A click on the rest of the title block acts as a click in the view outside the body text.
+  The title has no hover look and no pressed look.
+  The title text shows as written: a `*`, `<` or `[` in it is not read as markup.
+  An element around the title has the role button and the article title as its accessible label.
+  Its default accessible action does what a click on the glyphs does: it makes the view the focused pane, then runs Open in Browser.
+  With no link, the title is plain text in the text color, with no underline, no button role and no pointer change.
   A click on it then acts as a click in the view outside the body text.
-  It is not a Tab stop: Return and O are its keyboard path, and the Tab order does not change.
+  It changes the Article view line "The article title is 20 pixels", which then also states the bold weight, the link color and the underline while the article has a link.
   A click on a row of the article list keeps its meaning: it selects the article.
-  The look of the title as a link is for the UI design stage.
 - **Not built**: Open in Browser uses the same check as a click on a link in the body, which the Article view section states.
   That covers the menu item, the toolbar button, Return, O and the title click.
   Open in Browser stays enabled for a link that fails the check, and it has no new reason text.
 - **Not built**: The selected row of the article list is a rounded rectangle with a radius of 6 pixels, inset 6 pixels from the left and right edges of the pane.
   It matches the selected row of the sidebar in radius and inset only.
-  The row height of 90 pixels stays.
-  The height of the rounded rectangle within the row, the gap between rows, the row dividers, the inner padding and the room for the scrollbar are for the UI design stage.
+  The rectangle is 88 pixels high in the 90 pixel row, 1 pixel below the top and 1 pixel above the bottom.
+  The gap between the rectangles of two neighbor rows is 2 pixels.
+  The article rows have no divider lines.
+  The row content has a left padding of 6 pixels from the row edge.
+  So the unread dot gutter starts at the left edge of the rectangle, and every element of the row content moves 6 pixels right of where it is today.
+  The right padding stays 12 pixels from the row edge, and the top and bottom padding stay 10 pixels.
+  The sizes of the icon, the gutter and the dot do not change.
+  The scrollbar has no strip of its own.
+  At rest it sits in the 6 pixel right margin.
+  While the pointer is on the Fluent bar, the bar widens and covers part of the rectangle, as it covers the full-width row today.
+  The row height of 90 pixels, the fill colors and the selected-row text colors stay.
+  It changes the Article list line "The unread dot sits in a narrow gutter before the icon, or before the text when the row has no icon", for the position of the gutter.
+  The icon size and the gutter and dot sizes in the design record of the Feed icons section stay, and its positions move as stated here.
