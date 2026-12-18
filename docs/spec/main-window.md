@@ -102,7 +102,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Both headers are 52 pixels high, so the lines under them are level.
   The name is 13 pixels and the count is 12 pixels.
   In a narrow list, the name is cut with an ellipsis, and the header buttons keep their size.
-  The count is the unread articles in the list shown.
+  The count is the unread articles in the list shown, not counting an unstarred row that stays in the Starred list.
   It is the same number as the count of the selected row in the sidebar.
   The article view has no header.
 - The list header holds two buttons, in this order: Mark All Read, then the filter button.
@@ -476,7 +476,19 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Removing a feed while the Starred row is selected reloads the list without that feed's articles, and closes the open article if it belongs to that feed.
   A sync that adds articles does not reload the Starred list, because a new article is never starred.
   The rows of the Starred list show the feed icon of each article, as for a folder.
-  An unstarred open article keeps its row through a use of the filter.
+- While the Starred list shows an article that Unstar clears, its row stays, shown unstarred.
+  The Article list lines "While the list shows unread articles only, an article that becomes read stays in the list." and "When the filter changes to unread articles only, the open article keeps its row." hold for the Starred list.
+  While the unstarred article is the open article, a use of the filter keeps its row, and J and K step on from it.
+  When it is no longer the open article, the row leaves the list at the next use of the filter.
+  Both leave the list at the next selection of a sidebar row.
+  The open article stays in the view.
+  That row does not count in the list header count or the Starred count, and N skips it.
+  So reading it by a click changes no Starred count and no header count.
+  Its feed, folder, source and total counts do change.
+  Star on that row stars it again, and it counts again.
+  Mark All Read on the Starred list marks that row too.
+  A sync keeps that row, as a sync keeps a kept read article.
+  Removing a feed or a source removes that row only when the article belongs to the removed feed or source.
 - Below the top line, the title and the summary share 3 lines.
   The title is bold when unread, and regular when read.
   A read title is in the text color, not the secondary text color.
@@ -918,19 +930,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The accessible description of a row that is starred has these parts in order.
   They are "Unread" on an unread row, "Starred", the feed name, then the time or date.
   It changes the Article list line "Its accessible description is the feed name and the time or date, after "Unread" on an unread row."
-- **Not built**: While the Starred list shows an article that Unstar clears, its row stays, shown unstarred.
-  The Article list lines "While the list shows unread articles only, an article that becomes read stays in the list." and "When the filter changes to unread articles only, the open article keeps its row." stay true for the Starred list.
-  While the unstarred article is the open article, a use of the filter keeps its row, and J and K step on from it.
-  When it is no longer the open article, the row leaves the list at the next use of the filter.
-  Both leave the list at the next selection of a sidebar row.
-  The open article stays in the view.
-  That row does not count in the list header count or the Starred count, and N skips it.
-  So Mark as Unread and Mark as Read on it change no Starred count and no header count.
-  Its feed, folder, source and total counts do change.
-  It changes the Layout line "The count is the unread articles in the list shown." to "The count is the unread articles in the list shown, not counting an unstarred row that stays in the Starred list."
-  Star on that row stars it again, and it counts again.
-  A sync keeps that row, as a sync keeps a kept read article.
-  Removing a feed or a source removes that row only when the article belongs to the removed feed or source.
 - **Not built**: The article view has a Star button, and the Mark as Unread item has none.
   The date and the Star button share one line under the title: the date at the left, and the button at the right edge of the body column.
   The line is as high as the button, 28 pixels, while an article is open.
