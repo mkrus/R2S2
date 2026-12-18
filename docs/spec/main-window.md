@@ -835,12 +835,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The Article list line "While the list shows unread articles only, an article that becomes read stays in the list." stays true for an article that Mark as Read sets read.
 - **Not built**: An article that Mark as Unread sets unread stays unread while it is open.
   Being open does not mark it read, and it stays unread when another article opens.
-  A click on its own row, a key step onto it, or Mark All Read marks it read.
+  A click on its own row, a key step from another row onto it, or Mark All Read marks it read.
   Mark All Read selects no article on the Starred row.
   It marks the open article read.
   It changes the Article list line "A click on a row selects the article and marks it read." to two sentences.
   "A click on a row selects the article and marks it read, the open row and an unstarred row that stays in the Starred list included."
-  "A row of the list that the user steps onto, by J, K, Down Arrow or Up Arrow, does the same."
+  "A row of the list that the user steps onto from another row, by J, K, Down Arrow or Up Arrow, does the same."
 - **Not built**: The restore at start opens the saved article and never changes its read state.
   It changes the Sidebar line "After a restart, the saved article is in the list although it is read, in its place by date."
   The line then reads "After a restart, the saved article is in the list in its place by date, read or unread as the user left it."
@@ -904,7 +904,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Next Unread looks only in the Starred list, and is disabled when no starred article is unread, with the reason "No unread articles."
   N and L never jump from the Starred row to another row, and never jump into it.
   The Starred row has no context menu, and the existing disabled rules for its kind apply to Refresh Feed, Remove Feed, Rename Folder and Remove Source.
-  With no starred article, the list shows "No starred articles."
+  With feeds and no starred article, the list shows "No starred articles."
+  With no feeds, the list shows "No articles yet." also while the Starred row is selected.
+  The Layout line "With no feeds, the list shows "No articles yet."" stays true.
   With starred articles that the filter hides, it shows "No unread articles."
   Removing a feed while the Starred row is selected reloads the list without that feed's articles, and closes the open article if it belongs to that feed.
   Removing a source while the Starred row is selected, from the context menu of the source, leaves the Starred row selected and `selected_starred` "true".
@@ -976,7 +978,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   So the checked state and the visible word say the state, and the star in the view needs no other name.
   A click on it runs the same code as the Star item and S.
   It follows the header button rules.
-  It is a Tab stop after the filter button and before the first splitter, and it shows the same focus mark.
+  It is a Tab stop after the filter button and before the first splitter.
+  Its focus ring is 2 pixels of `Sel.focus`, inset 2 pixels from the button edge, as the header button ring is.
+  The ring has a radius of 4 pixels.
+  It is inset 2 pixels, so it runs parallel to the 6 pixel corners of the button, as the header ring runs parallel to its capsule.
   A click on it does not change the focused pane, and does not change the selection.
   Enter and Space on the focused button run Star.
   Return on it runs Star too, because a focused button takes Return itself, so it does not run Open in Browser.
@@ -1010,3 +1015,22 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The tile is at 36 pixels and the title at 60 pixels from the left edge, the columns of a top-level folder with one source.
   With several sources the row keeps these columns, because it is outside every source.
   It changes the Sidebar line "Source, folder and feed rows are 32 pixels apart, and the list starts 6 pixels below the header." to "Starred, source, folder and feed rows are 32 pixels apart, and the list starts 6 pixels below the header."
+- **Not built**: A step that cannot move changes nothing, in the sidebar, in the article list and in the article view.
+  A step that cannot move is not a selection.
+  It does not select the row again, does not reload the list, and does not close the open article.
+  It does not mark an article read, and the kept rows stay.
+  So an article that Mark as Unread set unread stays unread.
+  In the list, J, K, Up Arrow and Down Arrow on the first or the last row stay on the same row.
+  In the view, J and K on the open article that is the first or the last row do the same.
+  In the sidebar, a step cannot move when it ends on the selected row, because the selected row is the first or the last row.
+  The step skips source rows in the direction of the step.
+  A step that ends on a source row selects nothing, today and after the change.
+  A click on the selected row is not a step, and loads the list again as the Sidebar line says.
+  It changes these lines.
+  Keyboard: "Up Arrow and K step to the previous row, and Down Arrow and J to the next row, in the sidebar and in the article list." gains "A step that cannot move is not a selection, and changes nothing."
+  Keyboard: "In the article view, J and K step to the next and the previous article, as in the list." gains "A step that cannot move changes nothing."
+  Sidebar: "The key steps in the sidebar select the row and show its list." reads "A key step that moves selects the row and shows its list, and a step that cannot move does nothing."
+  The Sidebar line "A selection of a sidebar row, by a click or a key step, closes the open article first." stays true, because a step that cannot move is not a selection.
+  The Article list line "Each selection of a sidebar row sets this default again." stays true for the same reason.
+  The Article list line "That covers a click, a click on the selected row, a key step, the jump of Mark All Read or Next Unread, and the restore at start." reads "… a key step that moves, …".
+  The kept-row lines "until the next selection of a sidebar row" stay true for the same reason.
