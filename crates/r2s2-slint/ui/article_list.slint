@@ -111,7 +111,6 @@ export component ArticleList {
                         : item.published-at == "" ? item.feed-name : "\{item.feed-name}, \{item.published-at}";
 
                     height: 90px;
-                    background: row.fill-color;
 
                     accessible-role: list-item;
                     accessible-label: item.title;
@@ -124,10 +123,23 @@ export component ArticleList {
                         root.article-selected(item.id);
                     }
 
+                    // The fill is inset from the list edges and 2 pixels shorter than the row pitch.
+                    selection := Rectangle {
+                        @testable out property <length> radius: self.border-radius;
+                        @testable out property <color> fill: self.background;
+                        x: 6px;
+                        y: 1px;
+                        width: parent.width - 12px;
+                        height: 88px;
+                        border-radius: 6px;
+                        background: row.fill-color;
+                    }
+
                     TouchArea {
                         clicked => { root.article-selected(item.id); }
 
                         HorizontalLayout {
+                            padding-left: 6px;
                             padding-top: 10px;
                             padding-bottom: 10px;
                             padding-right: 12px;
@@ -250,13 +262,6 @@ export component ArticleList {
                                 }
                             }
                         }
-                    }
-
-                    // Bottom border
-                    Rectangle {
-                        y: parent.height - 1px;
-                        height: 1px;
-                        background: Palette.border;
                     }
 
                     // The last child, so that it sees the pointer before the touch areas.

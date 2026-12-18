@@ -308,8 +308,8 @@ mod tests {
         show(&window);
         assert_eq!(shown(&window), (220.0, 320.0));
 
-        resize(&window, 640);
-        assert_eq!(shown(&window), (180.0, 160.0));
+        resize(&window, 660);
+        assert_eq!(shown(&window), (180.0, 180.0));
 
         resize(&window, 700);
         assert_eq!(shown(&window), (220.0, 180.0));
@@ -327,7 +327,7 @@ mod tests {
         let row_width = || find_by_id(&window, "FeedList::main-area").size().width;
         let wide = row_width();
 
-        resize(&window, 640);
+        resize(&window, 660);
 
         assert_eq!(wide - row_width(), 220.0 - 180.0);
     }
@@ -392,11 +392,36 @@ mod tests {
     fn the_window_minimum_is_the_pane_limits_and_the_preferred_size_is_unchanged() {
         let window = new_window();
         assert_eq!(window.get_minimum_window_width(), crate::layout::window_min_width());
-        assert_eq!(window.get_minimum_window_width(), 640.0);
+        assert_eq!(window.get_minimum_window_width(), 660.0);
         assert_eq!(window.get_minimum_window_height(), crate::layout::PaneLayout::WINDOW_MIN_HEIGHT);
         assert_eq!(window.get_minimum_window_height(), 400.0);
         assert_eq!(window.get_preferred_window_width(), 1100.0);
         assert_eq!(window.get_preferred_window_height(), 700.0);
+    }
+
+    #[test]
+    fn the_list_minimum_is_180_and_the_window_minimum_is_660_and_main_slint_agrees() {
+        use crate::layout::PaneLayout;
+        assert_eq!(PaneLayout::LIST_MIN, 180.0);
+        assert_eq!(crate::layout::window_min_width(), 660.0);
+        let window = new_window();
+        assert_eq!(window.get_minimum_window_width(), 660.0, "the min-width of main.slint");
+        assert_eq!(window.get_minimum_window_width(), crate::layout::window_min_width());
+    }
+
+    #[test]
+    fn the_list_shrinks_first_down_to_180_and_the_sidebar_is_180_at_the_minimum_window() {
+        let window = new_window();
+        show(&window);
+
+        resize(&window, 720);
+        assert_eq!(shown(&window), (220.0, 200.0));
+        resize(&window, 700);
+        assert_eq!(shown(&window), (220.0, 180.0), "the list stops at 180 before the sidebar shrinks");
+        resize(&window, 690);
+        assert_eq!(shown(&window), (210.0, 180.0));
+        resize(&window, 660);
+        assert_eq!(shown(&window), (180.0, 180.0));
     }
 
     #[test]
@@ -531,13 +556,13 @@ mod tests {
         for _ in 0..3 {
             press_key(&window, Key::LeftArrow);
         }
-        assert_eq!(wanted(&window), (220.0, 160.0));
+        assert_eq!(wanted(&window), (220.0, 180.0));
 
         focus_splitter(&window, 0);
         for _ in 0..10 {
             press_key(&window, Key::LeftArrow);
         }
-        assert_eq!(wanted(&window), (180.0, 160.0));
+        assert_eq!(wanted(&window), (180.0, 180.0));
     }
 
     #[test]
@@ -670,7 +695,7 @@ mod tests {
         let value: Vec<_> = all.iter().map(|s| s.accessible_value().unwrap().to_string()).collect();
         assert_eq!(value, ["220", "320"]);
         let min: Vec<_> = all.iter().map(|s| s.accessible_value_minimum()).collect();
-        assert_eq!(min, [Some(180.0), Some(160.0)]);
+        assert_eq!(min, [Some(180.0), Some(180.0)]);
         let max: Vec<_> = all.iter().map(|s| s.accessible_value_maximum()).collect();
         assert_eq!(max, [Some(480.0), Some(580.0)]);
 
@@ -1021,10 +1046,10 @@ mod tests {
         settle();
         assert_eq!(view_width(), 1100.0 - 320.0 - 5.0);
 
-        resize(&window, 640);
+        resize(&window, 660);
         assert_eq!(shown(&window), (0.0, 320.0));
         window.set_article_list_width(500.0);
-        assert_eq!(shown(&window), (0.0, 345.0));
+        assert_eq!(shown(&window), (0.0, 365.0));
         assert_eq!(view_width(), 290.0);
         window.set_article_list_width(320.0);
         resize(&window, 1100);
@@ -1138,7 +1163,7 @@ mod tests {
         let window = new_window();
         show(&window);
 
-        resize(&window, 640);
+        resize(&window, 660);
         assert_eq!(drawn(&window), (180.0, 185.0));
 
         resize(&window, 1100);
@@ -1702,7 +1727,7 @@ mod tests {
     fn at_the_minimum_window_width_a_running_sync_clips_and_moves_no_toolbar_button() {
         let window = new_window();
         show(&window);
-        resize(&window, 640);
+        resize(&window, 660);
         apply_inputs(&window, idle_inputs());
         let boxes = |w: &AppWindow| -> Vec<(f32, f32)> {
             tool_buttons(w)
@@ -2742,6 +2767,154 @@ mod tests {
     }
 
     #[test]
+    fn the_selected_row_is_a_rounded_rectangle_of_radius_6_inset_6_and_88_high() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", false)]);
+        window.set_selected_article_id(1);
+        show(&window);
+
+        let selections = by_id(&window, "ArticleList::selection");
+        assert_eq!(selections.len(), 2);
+        for (index, selection) in selections.iter().enumerate() {
+            let row = row_at(&window, index);
+            let (row_pos, at) = (row.absolute_position(), selection.absolute_position());
+            assert_eq!(at.x - row_pos.x, 6.0, "inset from the left edge");
+            assert_eq!(size_of(selection), (row.size().width - 12.0, 88.0));
+            assert_eq!(property(selection, "radius"), "6");
+        }
+    }
+
+    #[test]
+    fn the_rectangle_is_1_pixel_below_the_top_and_two_neighbors_are_2_pixels_apart() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", false)]);
+        show(&window);
+
+        let selections = by_id(&window, "ArticleList::selection");
+        for (index, selection) in selections.iter().enumerate() {
+            let row = row_at(&window, index);
+            assert_eq!(selection.absolute_position().y - row.absolute_position().y, 1.0);
+            assert_eq!(row.size().height - selection.size().height - 1.0, 1.0, "1 pixel above the bottom");
+        }
+        let (first, second) = (selections[0].absolute_position().y, selections[1].absolute_position().y);
+        assert_eq!(second - (first + 88.0), 2.0, "rows are 2 pixels apart");
+    }
+
+    #[test]
+    fn a_row_has_no_divider() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", true)]);
+        show(&window);
+
+        for row in by_id(&window, "ArticleList::row") {
+            let bottom = row.absolute_position().y + row.size().height;
+            let lines: Vec<_> = row
+                .query_descendants()
+                .find_all()
+                .into_iter()
+                .filter(|e| e.size().height == 1.0 && e.absolute_position().y + 1.0 == bottom)
+                .collect();
+            assert!(lines.is_empty(), "an element of height 1 sits at the bottom of the row");
+        }
+    }
+
+    #[test]
+    fn the_content_starts_6_pixels_right_of_the_row_edge_and_the_dot_gutter_at_the_rectangle_edge() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "Unread", false)]);
+        show(&window);
+
+        let (gutter, selection) = (text_of(&window, "gutter"), text_of(&window, "selection"));
+        assert_eq!(x_in_row(&window, &gutter), 6.0);
+        assert_eq!(gutter.absolute_position().x, selection.absolute_position().x, "the gutter starts at the rectangle");
+        assert_eq!(x_in_row(&window, &text_of(&window, "title")), 6.0 + 20.0);
+    }
+
+    #[test]
+    fn the_right_top_and_bottom_padding_and_the_icon_gutter_and_dot_sizes_stay() {
+        let window = new_window();
+        window.set_list_show_icons(true);
+        let mut row = article_row(1, "One", false);
+        row.icon = sample_icon(64, 64);
+        row.has_icon = true;
+        set_articles(&window, vec![row]);
+        show(&window);
+
+        let (row, column) = (row_at(&window, 0), text_of(&window, "col"));
+        assert_eq!(column.absolute_position().y, row.absolute_position().y + 10.0, "top padding");
+        assert_eq!(column.size().height, 90.0 - 10.0 - 10.0, "bottom padding");
+        assert_eq!(right_edge(&column), right_edge(&row) - 12.0, "right padding");
+        assert_eq!(size_of(&text_of(&window, "icon")), (46.0, 46.0));
+        assert_eq!(size_of(&text_of(&window, "gutter")).0, 20.0);
+        assert_eq!(size_of(&text_of(&window, "dot")), (8.0, 8.0));
+    }
+
+    #[test]
+    fn the_fill_is_the_accent_in_a_focused_pane_and_gray_in_another_and_none_for_an_unselected_row() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(5, "Chosen", false), article_row(6, "Other", false)]);
+        window.set_selected_article_id(5);
+        show(&window);
+        let selections = by_id(&window, "ArticleList::selection");
+
+        window.set_focused_panel(1);
+        let accent = color_of(&selections[0], "fill");
+        assert_eq!(accent.alpha(), 255);
+        assert_ne!(hex(accent), hex(unfocused(&window)), "the accent is not the gray");
+        assert_eq!(hex(accent), hex(color_of(&row_at(&window, 0), "fill-color")), "the accent of the row");
+        assert_eq!(color_of(&selections[1], "fill").alpha(), 0, "none for an unselected row");
+
+        window.set_focused_panel(0);
+        assert_eq!(hex(color_of(&selections[0], "fill")), hex(unfocused(&window)), "gray in another pane");
+        assert_eq!(color_of(&selections[1], "fill").alpha(), 0);
+    }
+
+    #[test]
+    fn the_row_height_is_90_pixels() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false)]);
+        show(&window);
+
+        assert_eq!(size_of(&row_at(&window, 0)).1, 90.0);
+    }
+
+    #[test]
+    fn an_unselected_row_draws_no_fill_at_all_in_the_inset_and_the_row_keeps_its_click_area() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", false)]);
+        show(&window);
+        let clicked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = clicked.clone();
+        window.on_article_selected(move |id| sink.borrow_mut().push(id));
+        let row = row_at(&window, 1);
+        let at = row.absolute_position();
+
+        assert_eq!(color_of(&row, "fill-color").alpha(), 0);
+        pointer_click(&window, at.x + 2.0, at.y + 0.5);
+
+        assert_eq!(*clicked.borrow(), [2], "a click at the row edge selects the row");
+    }
+
+    #[test]
+    fn the_rectangle_follows_the_list_width() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false)]);
+        show(&window);
+        resize(&window, 660);
+        let narrow = shown(&window).1;
+        let row = row_at(&window, 0);
+        assert_eq!(size_of(&text_of(&window, "selection")).0, row.size().width - 12.0);
+        assert_eq!(row.size().width, narrow);
+
+        resize(&window, 1100);
+        window.set_article_list_width(400.0);
+
+        let row = row_at(&window, 0);
+        assert_eq!(size_of(&text_of(&window, "selection")).0, row.size().width - 12.0);
+        assert!(row.size().width > narrow);
+    }
+
+    #[test]
     fn the_dot_is_8_pixels_in_a_20_pixel_gutter_and_on_the_top_line_and_a_read_row_keeps_the_gutter() {
         let window = new_window();
         set_articles(&window, vec![article_row(1, "Unread", false), article_row(2, "Read", true)]);
@@ -2795,8 +2968,8 @@ mod tests {
         let icon = text_of(&window, "icon");
         assert_eq!(size_of(&icon), (46.0, 46.0));
         assert_eq!(property(&icon, "corner"), "8");
-        assert_eq!(x_in_row(&window, &icon), 20.0, "right after the gutter");
-        assert_eq!(x_in_row(&window, &text_of(&window, "col")), 20.0 + 46.0 + 10.0);
+        assert_eq!(x_in_row(&window, &icon), 26.0, "right after the left padding and the gutter");
+        assert_eq!(x_in_row(&window, &text_of(&window, "col")), 6.0 + 20.0 + 46.0 + 10.0);
         assert_eq!(icon.absolute_position().y, row_at(&window, 0).absolute_position().y + 10.0, "at the top padding");
     }
 
@@ -2807,16 +2980,16 @@ mod tests {
         show(&window);
 
         assert_eq!(by_id(&window, "ArticleList::icon").len(), 0, "no icon while show-icons is false");
-        assert_eq!(x_in_row(&window, &text_of(&window, "title")), 20.0, "the text starts after the gutter");
+        assert_eq!(x_in_row(&window, &text_of(&window, "title")), 26.0, "the text starts after the left padding and the gutter");
 
         window.set_list_show_icons(true);
 
         assert_eq!(by_id(&window, "ArticleList::icon").len(), 2);
-        assert_eq!(x_in_row(&window, &text_of(&window, "title")), 76.0);
+        assert_eq!(x_in_row(&window, &text_of(&window, "title")), 82.0);
 
         window.set_list_show_icons(false);
         assert_eq!(by_id(&window, "ArticleList::icon").len(), 0);
-        assert_eq!(x_in_row(&window, &text_of(&window, "title")), 20.0);
+        assert_eq!(x_in_row(&window, &text_of(&window, "title")), 26.0);
     }
 
     #[test]
@@ -2871,8 +3044,8 @@ mod tests {
         let window = window_with_row(row);
         resize(&window, 1100);
         let time = text_of(&window, "time").size().width;
-        // The text column is the list less the gutter and the right padding.
-        window.set_article_list_width(20.0 + 12.0 + time + 8.0 + room);
+        // The text column is the list less the left padding, the gutter and the right padding.
+        window.set_article_list_width(6.0 + 20.0 + 12.0 + time + 8.0 + room);
         window
     }
 
@@ -2925,12 +3098,12 @@ mod tests {
         window.set_list_show_icons(true);
         set_articles(&window, vec![row]);
         show(&window);
-        resize(&window, 640);
-        assert_eq!(shown(&window).1, 160.0);
+        resize(&window, 660);
+        assert_eq!(shown(&window).1, 180.0);
 
         let (row, time, column) = (row_at(&window, 0), text_of(&window, "time"), text_of(&window, "col"));
 
-        assert_eq!(column.size().width, 160.0 - 20.0 - 46.0 - 10.0 - 12.0, "72 pixels");
+        assert_eq!(column.size().width, 180.0 - 6.0 - 20.0 - 46.0 - 10.0 - 12.0, "86 pixels");
         assert!(!flag(&row, "name-shown"));
         assert!(time.absolute_position().x >= column.absolute_position().x, "the time is not cut at the left");
         assert_eq!(right_edge(&time), right_edge(&column));
@@ -3129,7 +3302,7 @@ mod tests {
         let short = new_window();
         short.set_feed_items(ModelRc::new(VecModel::from(vec![row_of(SidebarKind::Feed, 3, "A", 12)])));
         show(&short);
-        resize(&short, 640);
+        resize(&short, 660);
         let count_width = count_parts(&short).1.size().width;
         assert!(count_width > 0.0);
 
@@ -3137,7 +3310,7 @@ mod tests {
         let long = "A very long feed title that cannot fit in a narrow sidebar of 180 pixels at all";
         window.set_feed_items(ModelRc::new(VecModel::from(vec![row_of(SidebarKind::Feed, 3, long, 12)])));
         show(&window);
-        resize(&window, 640);
+        resize(&window, 660);
         let (title, count, row) = count_parts(&window);
 
         assert_eq!(shown(&window).0, 180.0);
@@ -3435,7 +3608,7 @@ mod tests {
 
     #[test]
     fn the_body_column_fills_a_view_that_is_narrower_than_it() {
-        let (view, column, left) = body_column(640, true);
+        let (view, column, left) = body_column(660, true);
         assert_eq!(view, 290.0);
         assert_eq!((column, left), (view - 32.0, 16.0));
     }

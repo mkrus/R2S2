@@ -8,7 +8,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Layout
 
-- The window has a minimum size of 640 by 400 pixels, and a preferred size of 1100 by 700.
+- The window has a minimum size of 660 by 400 pixels, and a preferred size of 1100 by 700.
   The minimum width is the sum of the three pane minimums and the two splitters.
 - The panes run left to right: sidebar, article list, article view.
   The article view takes the remaining width.
@@ -59,9 +59,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The app keeps a wanted width for the sidebar and for the article list.
 - At start, and when the window size changes, the shown widths are the wanted widths within the limits.
   The article view keeps at least 290 pixels.
-  The article list shrinks first, down to 160 pixels.
+  The article list shrinks first, down to 180 pixels.
   The sidebar shrinks next, down to 180 pixels.
-  At the minimum window width, the sidebar is 180 pixels and the list is 160.
+  At the minimum window width, the sidebar is 180 pixels and the list is 180.
   The limits do not count the splitters, whose width is in the design page.
   When the window grows, the panes return toward the wanted widths.
 - Reset Pane Widths sets the wanted widths to 220 pixels and 320 pixels.
@@ -444,7 +444,19 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A row shown across midnight keeps its text until the list next loads.
   An article with no date shows no time or date on its top line.
   The feed name still shows.
-- The unread dot sits in a narrow gutter before the icon, or before the text when the row has no icon.
+- The article list shows rounded selected rows.
+  The selected row is a rounded rectangle with a radius of 6 pixels, inset 6 pixels from the left and right edges of the pane.
+  It matches the selected row of the sidebar in radius and inset only.
+  The rectangle is 88 pixels high in the 90 pixel row, 1 pixel below the top and 1 pixel above the bottom.
+  The gap between the rectangles of two neighbor rows is 2 pixels.
+  The article rows have no divider lines.
+  The row content has a left padding of 6 pixels from the row edge.
+  The right padding is 12 pixels from the row edge, and the top and bottom padding are 10 pixels.
+  The scrollbar has no strip of its own.
+  At rest it sits in the 6 pixel right margin.
+  While the pointer is on the Fluent bar, the bar widens and covers part of the rectangle.
+- The unread dot sits in a narrow gutter that starts 6 pixels right of the row edge, at the left edge of the rectangle.
+  The icon follows the gutter, or the text follows it when the row has no icon.
   A read row keeps the gutter, so the rows line up.
 - The selected row shows on the accent color while the article list is the focused pane.
   Its title, its dot, its feed name, its time or date and its summary are then in the selected-row text color.
@@ -770,21 +782,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: Open in Browser uses the same check as a click on a link in the body, which the Article view section states.
   That covers the menu item, the toolbar button, Return, O and the title click.
   Open in Browser stays enabled for a link that fails the check, and it has no new reason text.
-- **Not built**: The selected row of the article list is a rounded rectangle with a radius of 6 pixels, inset 6 pixels from the left and right edges of the pane.
-  It matches the selected row of the sidebar in radius and inset only.
-  The rectangle is 88 pixels high in the 90 pixel row, 1 pixel below the top and 1 pixel above the bottom.
-  The gap between the rectangles of two neighbor rows is 2 pixels.
-  The article rows have no divider lines.
-  The row content has a left padding of 6 pixels from the row edge.
-  So the unread dot gutter starts at the left edge of the rectangle, and every element of the row content moves 6 pixels right of where it is today.
-  The right padding stays 12 pixels from the row edge, and the top and bottom padding stay 10 pixels.
-  The sizes of the icon, the gutter and the dot do not change.
-  The scrollbar has no strip of its own.
-  At rest it sits in the 6 pixel right margin.
-  While the pointer is on the Fluent bar, the bar widens and covers part of the rectangle, as it covers the full-width row today.
-  The row height of 90 pixels, the fill colors and the selected-row text colors stay.
-  It changes the Article list line "The unread dot sits in a narrow gutter before the icon, or before the text when the row has no icon", for the position of the gutter.
-  The icon size and the gutter and dot sizes in the design record of the Feed icons section stay, and its positions move as stated here.
 - **Not built**: The Article menu has two more items, Star and Mark as Unread, with the bare keys S and U.
   This rule applies after the O rule above, so the lines named here read "N, L, O, S and U" where they name keys.
   The items act on the open article, and both are disabled with no article open.
@@ -938,15 +935,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It changes the Article list line "The top line of an article row shows the feed name at the left, and the time or date at the right." to "…, and the time or date at the right, followed by a star on a starred row."
   It changes the Article list line "The room for the feed name is the width of the top line, less the time and an 8 pixel gap." to "The room for the feed name is the width of the top line, less the time or date, an 8 pixel gap, and the 18 pixel star slot on a starred row."
   The Article list lines "The 8 pixel gap stays when the article has no date." and "The feed name is hidden when less than 14 pixels remain for it." stay true.
-- **Not built**: The article list has a minimum width of 180 pixels.
-  The design measured that the star slot fits beside the date "Dec 17, 2026" and the feed icon at that width, in the Fluent font.
-  A wider date text is not measured, and no rule covers it.
-  The window has a minimum width of 660 pixels.
-  It changes the Layout line "The window has a minimum size of 640 by 400 pixels, and a preferred size of 1100 by 700." to "… 660 by 400 pixels …".
-  The Layout line "The minimum width is the sum of the three pane minimums and the two splitters." stays true: the minimum stays that sum, so it grows by the 20 pixels.
-  It changes the Layout line "The article list shrinks first, down to 160 pixels." to "… down to 180 pixels."
-  It changes the Layout line "At the minimum window width, the sidebar is 180 pixels and the list is 160." to "… and the list is 180."
-  A saved window size below the new minimum is raised to it, as the Layout line "A restored window size below the minimum is raised to the minimum." says.
 - **Not built**: The article view has a Star button, and the Mark as Unread item has none.
   The date and the Star button share one line under the title: the date at the left, and the button at the right edge of the body column.
   The line is as high as the button, 28 pixels, while an article is open.

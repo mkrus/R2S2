@@ -3386,17 +3386,30 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_window_width_below_660_is_raised_to_660() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        store.session_save("window_height", "700").unwrap();
+        for saved in ["640", "500", "659"] {
+            store.session_save("window_width", saved).unwrap();
+            let state = WindowState::load(&store).unwrap();
+            assert_eq!(state.size.map(|s| (s.width, s.height)), Some((660.0, 700.0)), "saved {saved}");
+        }
+        store.session_save("window_width", "661").unwrap();
+        assert_eq!(WindowState::load(&store).unwrap().size.map(|s| s.width), Some(661.0));
+    }
+
+    #[test]
     fn window_state_raises_a_size_below_the_minimum_and_keeps_the_saved_values() {
         let store = SqliteStore::open_in_memory().unwrap();
         store.session_save("window_width", "500").unwrap();
         store.session_save("window_height", "300").unwrap();
         let size = |state: WindowState| state.size.map(|s| (s.width, s.height));
-        assert_eq!(size(WindowState::load(&store).unwrap()), Some((640.0, 400.0)));
+        assert_eq!(size(WindowState::load(&store).unwrap()), Some((660.0, 400.0)));
         assert_eq!(store.session_load("window_width").unwrap().as_deref(), Some("500"));
         assert_eq!(store.session_load("window_height").unwrap().as_deref(), Some("300"));
 
         store.session_save("window_height", "900").unwrap();
-        assert_eq!(size(WindowState::load(&store).unwrap()), Some((640.0, 900.0)));
+        assert_eq!(size(WindowState::load(&store).unwrap()), Some((660.0, 900.0)));
         store.session_save("window_width", "1300").unwrap();
         store.session_save("window_height", "300").unwrap();
         assert_eq!(size(WindowState::load(&store).unwrap()), Some((1300.0, 400.0)));
@@ -4120,9 +4133,9 @@ mod tests {
         let window = crate::ui_test::new_window();
         window.set_sidebar_width(251.0);
         window.set_article_list_width(333.0);
-        window.window().set_size(slint::LogicalSize::new(640.0, 640.0));
+        window.window().set_size(slint::LogicalSize::new(660.0, 640.0));
         let shown = window.get_shown_pane_widths();
-        assert_eq!((shown.sidebar, shown.list), (180.0, 160.0));
+        assert_eq!((shown.sidebar, shown.list), (180.0, 180.0));
 
         save_session(&window, &store);
 
@@ -4176,13 +4189,13 @@ mod tests {
             s.store.session_save("article_list_width", "400").unwrap();
         }
         let window = crate::ui_test::new_window();
-        window.window().set_size(slint::LogicalSize::new(640.0, 700.0));
+        window.window().set_size(slint::LogicalSize::new(660.0, 700.0));
 
         restore_pane_widths(&window, &state.borrow().store).unwrap();
         window.show().unwrap();
 
         let shown = window.get_shown_pane_widths();
-        assert_eq!((shown.sidebar, shown.list), (180.0, 160.0));
+        assert_eq!((shown.sidebar, shown.list), (180.0, 180.0));
         assert_eq!((window.get_sidebar_width(), window.get_article_list_width()), (300.0, 400.0));
         window.window().set_size(slint::LogicalSize::new(800.0, 700.0));
         save_session(&window, &state.borrow().store);
