@@ -354,6 +354,15 @@ pub fn mark_read(conn: &Connection, article_id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn set_starred(conn: &Connection, article_id: i64, starred: bool) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE articles SET is_starred = ?2 WHERE id = ?1",
+        params![article_id, starred],
+    )
+    .context("set_starred")?;
+    Ok(())
+}
+
 pub fn mark_all_read_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<()> {
     conn.execute(
         "UPDATE articles SET is_read = 1 WHERE feed_id = ?1",
@@ -647,6 +656,60 @@ mod tests {
         mark_read(&db, article_id).unwrap();
         let updated = get_articles_for_feed(&db, feed_id).unwrap();
         assert!(updated[0].is_read);
+    }
+
+    #[test]
+    fn set_starred_sets_and_clears_the_flag_and_keeps_is_read() {
+        let db = test_db();
+        let feed_id = insert_feed(&db, "https://example.com/rss", None).unwrap();
+        upsert_articles(&db, &[make_article(feed_id, "g1", false), make_article(feed_id, "g2", false)]).unwrap();
+        let all = get_articles_for_feed(&db, feed_id).unwrap();
+        let (one, two) = (all[0].id, all[1].id);
+        mark_read(&db, one).unwrap();
+
+        set_starred(&db, one, true).unwrap();
+        let by_id = |id: i64| {
+            get_articles_for_feed(&db, feed_id).unwrap().into_iter().find(|a| a.id == id).unwrap()
+        };
+        assert!(by_id(one).is_starred);
+        assert!(by_id(one).is_read, "the star keeps the read flag");
+        assert!(!by_id(two).is_starred, "the other article is untouched");
+        assert!(!by_id(two).is_read);
+
+        set_starred(&db, one, false).unwrap();
+        assert!(!by_id(one).is_starred);
+        assert!(by_id(one).is_read);
+    }
+
+    #[test]
+    fn a_sync_upsert_keeps_is_read_and_is_starred() {
+        let db = test_db();
+        let feed_id = insert_feed(&db, "https://example.com/rss", None).unwrap();
+        upsert_articles(&db, &[make_article(feed_id, "g1", false)]).unwrap();
+        let id = get_articles_for_feed(&db, feed_id).unwrap()[0].id;
+        mark_read(&db, id).unwrap();
+        set_starred(&db, id, true).unwrap();
+
+        let changed = Article { title: Some("New title".into()), ..make_article(feed_id, "g1", false) };
+        upsert_articles(&db, &[changed]).unwrap();
+
+        let stored = &get_articles_for_feed(&db, feed_id).unwrap()[0];
+        assert_eq!(stored.title.as_deref(), Some("New title"), "the upsert did update the row");
+        assert!(stored.is_read);
+        assert!(stored.is_starred);
+    }
+
+    #[test]
+    fn a_new_article_is_unread_and_unstarred() {
+        let db = test_db();
+        let feed_id = insert_feed(&db, "https://example.com/rss", None).unwrap();
+        let flagged = Article { is_starred: true, ..make_article(feed_id, "g1", true) };
+
+        upsert_articles(&db, &[flagged]).unwrap();
+
+        let stored = &get_articles_for_feed(&db, feed_id).unwrap()[0];
+        assert!(!stored.is_read);
+        assert!(!stored.is_starred);
     }
 
     #[test]

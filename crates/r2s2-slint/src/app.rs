@@ -166,6 +166,27 @@ impl AppState {
         self.current_article_link = None;
     }
 
+    /// The starred and read flags of the open article, or `false, false` with none open.
+    pub(crate) fn open_flags(&self) -> (bool, bool) {
+        let open = self.selected_article.and_then(|id| self.current_articles.iter().find(|a| a.id == id));
+        open.map_or((false, false), |a| (a.is_starred, a.is_read))
+    }
+
+    /// Star the open article, or unstar it when it is starred.
+    /// Returns the new state, or `None` with no open article or when the store fails.
+    pub(crate) fn toggle_star(&mut self) -> Option<bool> {
+        let id = self.selected_article?;
+        let article = self.current_articles.iter_mut().find(|a| a.id == id)?;
+        let starred = !article.is_starred;
+        if let Err(e) = self.store.set_starred(id, starred) {
+            log::warn!("set_starred: {e}");
+            return None;
+        }
+        article.is_starred = starred;
+        self.article_model.set_starred(id, starred);
+        Some(starred)
+    }
+
     /// What the actions depend on.
     pub(crate) fn action_inputs(&self) -> ActionInputs {
         ActionInputs {
@@ -1189,6 +1210,23 @@ fn connect_open_in_browser(
     });
 }
 
+/// Connect Star: star the open article, or unstar it.
+fn connect_toggle_star(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_toggle_star({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let mut s = state.borrow_mut();
+            if s.toggle_star().is_none() {
+                return;
+            }
+            if let Some(win) = window_weak.upgrade() {
+                ui_state::refresh(&win, &s);
+            }
+        }
+    });
+}
+
 /// Connect a click on a link in the article body.
 fn connect_open_link(window: &AppWindow, open: impl Fn(&str) -> std::io::Result<()> + 'static) {
     window.on_open_link(move |url| open_web_link(url.as_str(), &open));
@@ -1713,6 +1751,14 @@ impl ArticleRows {
         }
     }
 
+    fn set_starred(&self, article_id: i64, starred: bool) {
+        let row = self.rows.borrow().iter().position(|r| r.id == article_id);
+        if let Some(row) = row {
+            self.rows.borrow_mut()[row].is_starred = starred;
+            self.notify.row_changed(row);
+        }
+    }
+
     fn mark_all_read(&self) {
         let unread: Vec<usize> =
             self.rows.borrow().iter().enumerate().filter(|(_, r)| !r.is_read).map(|(i, _)| i).collect();
@@ -2142,6 +2188,7 @@ pub fn run() -> anyhow::Result<()> {
 
     connect_open_in_browser(&window, &state, |url| open::that(url));
     connect_open_link(&window, |url| open::that(url));
+    connect_toggle_star(&window, &state);
 
     // ── Sync loop ─────────────────────────────────────────────────────────────
 
@@ -4533,8 +4580,8 @@ mod tests {
         assert!(view_keys[2].ends_with('R') && view_keys[3].ends_with('R'), "{view_keys:?}");
         assert_ne!(view_keys[2], view_keys[3]);
         assert!(view_keys[4].ends_with('0'), "{view_keys:?}");
-        assert_eq!(items("Article"), ["Next Unread", "Mark All Read", "Open in Browser"]);
-        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut"), ["N", "L", "O"]);
+        assert_eq!(items("Article"), ["Next Unread", "Mark All Read", "Open in Browser", "Star"]);
+        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut"), ["N", "L", "O", "S"]);
     }
 
     /// Clicks the three Edit items for a selection.
@@ -6919,5 +6966,140 @@ mod tests {
         let shown = listed_rows(&window);
         let first = shown.iter().find(|(title, _)| title == "d30").expect("the first row is realized");
         assert_eq!(first.1, top, "the first row is at the top");
+    }
+
+    // ── Star ──
+
+    /// A window and a state with one feed of two articles, the feed selected and Star connected.
+    /// Returns the feed id.
+    fn star_fixture() -> (Rc<RefCell<AppState>>, AppWindow, i64) {
+        let mut s = test_state();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.store.upsert_articles(&[article(feed, "g0"), article(feed, "g1")]).unwrap();
+        s.reload_sidebar();
+        s.select_feed(feed);
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        connect_toggle_star(&window, &state);
+        crate::ui_test::show(&window);
+        (state, window, feed)
+    }
+
+    fn stored_flags(s: &AppState, feed: i64, guid: &str) -> (bool, bool) {
+        let a = s.store.get_articles_for_feed(feed).unwrap().into_iter().find(|a| a.guid == guid).unwrap();
+        (a.is_starred, a.is_read)
+    }
+
+    #[test]
+    fn s_stars_the_open_article_and_s_again_unstars_it_and_the_flag_is_saved() {
+        let (state, window, feed) = star_fixture();
+        let id = article_id(&state.borrow(), "g0");
+        select_article_in_window(&state, &window, id);
+        assert!(window.get_star_action().enabled);
+        assert!(!window.get_article_starred());
+
+        crate::ui_test::press_key(&window, "s");
+
+        assert!(window.get_article_starred());
+        assert_eq!(stored_flags(&state.borrow(), feed, "g0"), (true, true), "saved, and still read");
+        assert_eq!(stored_flags(&state.borrow(), feed, "g1"), (false, false), "the other article is untouched");
+        assert!(state.borrow().article_model.row_data(0).unwrap().is_starred, "the row shows the star");
+        assert!(state.borrow().current_articles[0].is_starred);
+
+        crate::ui_test::press_key(&window, "s");
+
+        assert!(!window.get_article_starred());
+        assert_eq!(stored_flags(&state.borrow(), feed, "g0"), (false, true));
+        assert!(!state.borrow().article_model.row_data(0).unwrap().is_starred);
+    }
+
+    #[test]
+    fn starring_shows_and_unstarring_hides_the_star_in_the_row_at_once() {
+        let (state, window, _) = star_fixture();
+        window.set_article_items(ModelRc::from(state.borrow().article_model.clone()));
+        let id = article_id(&state.borrow(), "g0");
+        let stars = |window: &AppWindow| {
+            i_slint_backend_testing::ElementQuery::from_root(window)
+                .match_id("ArticleList::star-slot")
+                .find_all()
+                .len()
+        };
+        select_article_in_window(&state, &window, id);
+        assert_eq!(stars(&window), 0);
+
+        crate::ui_test::press_key(&window, "s");
+        assert_eq!(stars(&window), 1);
+
+        crate::ui_test::press_key(&window, "s");
+        assert_eq!(stars(&window), 0);
+    }
+
+    #[test]
+    fn toggle_star_with_no_article_open_does_nothing() {
+        let (state, window, feed) = star_fixture();
+        assert!(!window.get_star_action().enabled);
+
+        crate::ui_test::press_key(&window, "s");
+
+        assert_eq!(state.borrow_mut().toggle_star(), None);
+        assert_eq!(stored_flags(&state.borrow(), feed, "g0"), (false, false));
+        assert_eq!(state.borrow().open_flags(), (false, false));
+    }
+
+    #[test]
+    fn the_star_title_and_article_starred_follow_the_open_article_and_reset_on_every_close_path() {
+        let starred_window = |state: &Rc<RefCell<AppState>>, window: &AppWindow, guid: &str| {
+            let id = article_id(&state.borrow(), guid);
+            select_article_in_window(state, window, id);
+            crate::ui_test::press_key(window, "s");
+            assert!(window.get_article_starred(), "{guid} is starred");
+        };
+
+        // The flag follows a step to another article.
+        let (state, window, feed) = star_fixture();
+        starred_window(&state, &window, "g0");
+        let other = article_id(&state.borrow(), "g1");
+        select_article_in_window(&state, &window, other);
+        assert!(!window.get_article_starred(), "an unstarred article");
+        let first = article_id(&state.borrow(), "g0");
+        select_article_in_window(&state, &window, first);
+        assert!(window.get_article_starred(), "back on the starred article");
+
+        connect_selection(&window, &state);
+        window.invoke_feed_selected(feed as i32);
+        assert!(!window.get_article_starred(), "a sidebar selection");
+        assert!(!window.get_star_action().enabled);
+
+        // The removal of the feed of the open article, with its folder selected.
+        let state = Rc::new(RefCell::new(test_state()));
+        let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
+        state.borrow_mut().select_folder(1, UNFILED_FOLDER_ID);
+        let window = crate::ui_test::new_window();
+        connect_toggle_star(&window, &state);
+        crate::ui_test::show(&window);
+        starred_window(&state, &window, "a1");
+        remove_feed_in_window(&state, &window, local_feed as i32);
+        assert!(!window.get_article_starred(), "remove_feed_in_window");
+        assert!(!window.get_star_action().enabled);
+
+        // The removal of the selected source.
+        let state = Rc::new(RefCell::new(test_state()));
+        two_unfiled_sources(&mut state.borrow_mut());
+        let second = source_ids(&state.borrow())[1];
+        state.borrow_mut().select_source(second);
+        let window = crate::ui_test::new_window();
+        connect_toggle_star(&window, &state);
+        crate::ui_test::show(&window);
+        starred_window(&state, &window, "b1");
+        remove_source_in_window(&state, &window, second as i32);
+        assert!(!window.get_article_starred(), "remove_source_in_window");
+        assert!(!window.get_star_action().enabled);
+
+        let (state, window, _) = star_fixture();
+        starred_window(&state, &window, "g0");
+        state.borrow_mut().clear_selection();
+        ui_state::refresh(&window, &state.borrow());
+        assert!(!window.get_article_starred(), "clear_selection");
+        assert!(!window.get_star_action().enabled);
     }
 }

@@ -43,6 +43,7 @@ pub struct Actions {
     pub mark_all_read: ActionState,
     pub next_unread: ActionState,
     pub open_in_browser: ActionState,
+    pub star: ActionState,
     pub remove_feed: ActionState,
     pub rename_folder: ActionState,
     pub remove_source: ActionState,
@@ -72,6 +73,7 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
         ),
         next_unread: ActionState::unless(!inputs.any_unread, "No unread articles."),
         open_in_browser,
+        star: ActionState::when(inputs.selected_article.is_some()),
         remove_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
         rename_folder: ActionState::when(
             matches!(selection, Selection::Folder { folder_id, .. } if *folder_id != UNFILED_FOLDER_ID),
@@ -123,6 +125,17 @@ mod tests {
         assert!(on.remove_feed.enabled);
         assert!(actions(&with_selection(folder(5))).rename_folder.enabled);
         assert!(actions(&with_selection(Selection::Source(2))).remove_source.enabled);
+    }
+
+    #[test]
+    fn star_is_enabled_only_with_an_article_open_and_gives_no_reason() {
+        let off = actions(&inputs()).star;
+        assert!(!off.enabled);
+        assert_eq!(off.reason, "");
+
+        let on = actions(&ActionInputs { selected_article: Some(4), ..inputs() }).star;
+        assert!(on.enabled);
+        assert_eq!(on.reason, "");
     }
 
     #[test]

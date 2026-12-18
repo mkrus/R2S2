@@ -132,16 +132,19 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed and Remove Source.
 - View holds the sidebar item (Control+Alt+S), the filter item (Control+Shift+H), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
-- Article holds Next Unread (N), Mark All Read (L) and Open in Browser (O).
-  N, L and O are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
-  N, L and O do not fire while a text field of a dialog has focus.
+- Article holds Next Unread (N), Mark All Read (L), Open in Browser (O) and Star (S).
+  N, L, O and S are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
+  N, L, O and S do not fire while a text field of a dialog has focus.
 - Each action appears in one menu.
 - The sidebar item is one item with no check mark.
   Its title is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
+- The Star item has no check mark.
+  Its title is "Star" on an article that is not starred, and "Unstar" on a starred one.
+  With no article open, the title is "Star" and the item is disabled.
 - The filter item has no check mark.
   Its title is "Show Read Articles" while the list shows unread articles only, and "Hide Read Articles" while it shows all.
   With nothing selected, the title is "Hide Read Articles", the item is disabled, and the key does nothing.
-- Each shortcut uses `Control`, which Slint maps to Command on macOS, except N, L and O.
+- Each shortcut uses `Control`, which Slint maps to Command on macOS, except N, L, O and S.
   No new shortcut takes a key that the Behavior > Keyboard section already uses.
 - Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled.
   So is the sidebar item.
@@ -183,7 +186,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A keyboard user sees the disabled state in the menus.
 - The toolbar and the header buttons sit inside the key scope.
   N, L, J, K and the arrow keys work while a toolbar button or a header button has focus.
-  N, L and O also work while a splitter has focus.
+  N, L, O and S also work while a splitter has focus.
 - Tab moves through the enabled toolbar buttons from left to right.
   Then it moves to the key scope that holds the panes, then to Mark All Read, then to the filter button, then to the first splitter, then to the second splitter.
   A disabled header button is not in the order.
@@ -201,8 +204,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Actions
 
 - The menus, the toolbar and the list header offer only these actions.
-  Add Feed, Import OPML, Quit, Open in Browser, Next Unread, Mark All Read, Remove Feed, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
-  Star, mark as unread and search are not part of this area.
+  Add Feed, Import OPML, Quit, Open in Browser, Star, Next Unread, Mark All Read, Remove Feed, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
+  Mark as unread and search are not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
 - Open in Browser uses the same check as a click on a link in the body, which the Article view section states.
@@ -239,6 +242,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It can select a row that a hidden sidebar holds.
   The pane focus does not change.
 - Open in Browser is disabled when no article with a link is selected.
+  Closing the article, by any path, disables it.
+- Star is disabled when no article is open.
+  It has no reason text, and no tooltip gives one.
   Closing the article, by any path, disables it.
 - Refresh All sends `SyncCommand::RefreshAll`.
   Refresh Feed sends `SyncCommand::RefreshFeed` for the selected feed.
@@ -398,15 +404,26 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A folder that holds one feed still shows icons.
 - An article row has a fixed height of 90 pixels.
   The icon size, and the gutter and dot sizes, are in the design record named in the Feed icons section.
-- The top line of an article row shows the feed name at the left, and the time or date at the right.
+- The top line of an article row shows the feed name at the left, and the time or date at the right, followed by a star on a starred row.
   Every view has this one row layout, a single feed included.
   The time or date, when the article has one, shows in full.
   The feed name is cut with an ellipsis.
-  The room for the feed name is the width of the top line, less the time and an 8 pixel gap.
+  The room for the feed name is the width of the top line, less the time or date, an 8 pixel gap, and the 18 pixel star slot on a starred row.
   The 8 pixel gap stays when the article has no date.
   The room is never below zero.
   The feed name is hidden when less than 14 pixels remain for it.
   There is no list width threshold, so only the room left for the name decides.
+- A starred row shows a star after the time or date, in the top line.
+  The star is a 14 pixel filled Lucide `star` in an 18 pixel slot at the right end of the top line, 4 pixels from the slot start.
+  Its color is the secondary text color of the row, and on a selected row of the focused pane the selected-row text color.
+  A starred row has its time or date 18 pixels further left, so the stars of dated rows make one column at the right edge.
+  The feed name yields the room to the slot, and the time or date is never clipped.
+  With no time or date, the star sits after the feed name and the 8 pixel gap.
+  With no time or date and a hidden feed name, the star sits at the start of the top line.
+  The star has no name of its own, because the accessible description of the row says "Starred".
+- Star sets `is_starred` on the open article, and Unstar clears it.
+  The change is saved at once, and the row shows or loses its star at once.
+  It does not change `is_read`.
 - Below the top line, the title and the summary share 3 lines.
   The title is bold when unread, and regular when read.
   A read title is in the text color, not the secondary text color.
@@ -470,7 +487,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The feed icon and the folder icon are decorative.
   They add no accessible label and no role, so the label of a row stays its title.
   The accessible label of a row is its title.
-  Its accessible description is the feed name and the time or date, after "Unread" on an unread row.
+  Its accessible description has these parts, in order: "Unread" on an unread row, "Starred" on a starred row, the feed name, then the time or date.
+  A part that does not apply is left out.
   The time or date is the same text as on the top line.
   The description is the same at every list width.
   No text is smaller than 12 pixels.
@@ -546,6 +564,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - O runs Open in Browser in every pane, the sidebar included.
   It follows the enabled state of Open in Browser.
   It works while a toolbar button, a header button or a splitter has keyboard focus.
+- S runs Star: it stars the open article, or unstars it when it is starred.
+  It does nothing while Star is disabled.
+  It works in every pane, and while a toolbar button, a header button or a splitter has keyboard focus.
+  It does not change the focused pane or the selection.
 - Return runs Open in Browser only while the article list or the article view is the focused pane.
   In the sidebar, Return does nothing.
   While a splitter has keyboard focus and the last focused pane is the list or the view, Return runs Open in Browser.
@@ -918,17 +940,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It adds one line with the count, "N starred articles go with it." for 2 or more, and "1 starred article goes with it." for one.
   The count line comes after the lines that name the feed or the source and say what goes with it, and before the line "This removes it from R2S2 only."
   The Actions line "A small dialog names the feed or the source that the action acts on, and says what goes with it." stays true, and the count line adds to it.
-- **Not built**: A starred row of the article list shows a star after the time or date, in the top line.
-  The star is a 14 pixel filled Lucide `star` in an 18 pixel slot at the right end of the top line, 4 pixels from the slot start.
-  Its color is the secondary text color of the row, and on a selected row of the focused pane the selected-row text color.
-  A starred row has its time or date 18 pixels further left, so the stars of dated rows make one column at the right edge.
-  The feed name yields the room to the slot, and the time or date is never clipped.
-  With no time or date, the star sits after the feed name and the 8 pixel gap.
-  With no time or date and a hidden feed name, the star sits at the start of the top line.
-  The star has no name of its own, because the accessible description of the row says "Starred".
-  It changes the Article list line "The top line of an article row shows the feed name at the left, and the time or date at the right." to "…, and the time or date at the right, followed by a star on a starred row."
-  It changes the Article list line "The room for the feed name is the width of the top line, less the time and an 8 pixel gap." to "The room for the feed name is the width of the top line, less the time or date, an 8 pixel gap, and the 18 pixel star slot on a starred row."
-  The Article list lines "The 8 pixel gap stays when the article has no date." and "The feed name is hidden when less than 14 pixels remain for it." stay true.
 - **Not built**: The article view has a Star button, and the Mark as Unread item has none.
   The date and the Star button share one line under the title: the date at the left, and the button at the right edge of the body column.
   The line is as high as the button, 28 pixels, while an article is open.

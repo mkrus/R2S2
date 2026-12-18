@@ -106,16 +106,22 @@ export component ArticleList {
                     @testable out property <bool> summary-shown: item.summary != "" && summary-box.height >= col.lh * 0.9;
                     @testable out property <bool> title-cut: title.preferred-height > title-box.height;
                     @testable out property <bool> name-cut: item.feed-name != "" && (!name-shown || name-text.preferred-width > name-text.width);
-                    // The line below the title for a screen reader, at every list width.
-                    property <string> spoken-meta: item.feed-name == "" ? item.published-at
-                        : item.published-at == "" ? item.feed-name : "\{item.feed-name}, \{item.published-at}";
+                    // The parts of the description for a screen reader, in order.
+                    // Each part shows only when it applies, at every list width.
+                    property <string> spoken: join(join(join(item.is-read ? "" : "Unread", item.is-starred ? "Starred" : ""), item.feed-name), item.published-at);
+
+                    pure function join(a: string, b: string) -> string {
+                        return a == "" ? b : b == "" ? a : "\{a}, \{b}";
+                    }
+
+                    // A starred row with no time and no feed name.
+                    property <bool> name-gone: item.is-starred && item.published-at == "" && item.feed-name == "";
 
                     height: 90px;
 
                     accessible-role: list-item;
                     accessible-label: item.title;
-                    accessible-description: item.is-read ? spoken-meta
-                        : spoken-meta == "" ? "Unread" : "Unread, \{spoken-meta}";
+                    accessible-description: spoken;
                     accessible-item-index: index;
                     accessible-item-selectable: true;
                     accessible-item-selected: is-selected;
@@ -191,10 +197,12 @@ export component ArticleList {
                                     height: row.top-height;
                                     spacing: 0px;
 
-                                    // The name gets what is left after the time and an 8 pixel gap.
+                                    // The name gets what is left after the time, the star slot and an 8 pixel gap.
+                                    // With no time and no name, the box has no width and a filler follows the star, so the star starts the line.
                                     name-box := Rectangle {
                                         horizontal-stretch: 1;
                                         min-width: 0px;
+                                        max-width: row.name-gone ? 0px : 100000px;
                                         clip: true;
 
                                         name-text := Text {
@@ -219,6 +227,29 @@ export component ArticleList {
                                         horizontal-alignment: right;
                                         color: row.meta-color;
                                         accessible-role: none;
+                                    }
+
+                                    // The slot exists only on a starred row.
+                                    if item.is-starred : star-slot := Rectangle {
+                                        @testable out property <color> glyph-color: star.colorize;
+                                        @testable out property <bool> glyph-is-star-filled: star.source == @image-url("icons/lucide/star-filled.svg");
+                                        width: 18px;
+
+                                        star := Image {
+                                            x: 4px;
+                                            y: (row.top-height - self.height) / 2;
+                                            width: 14px;
+                                            height: 14px;
+                                            source: @image-url("icons/lucide/star-filled.svg");
+                                            colorize: row.meta-color;
+                                            image-fit: contain;
+                                            accessible-role: none;
+                                        }
+                                    }
+
+                                    if row.name-gone : Rectangle {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
                                     }
                                 }
 

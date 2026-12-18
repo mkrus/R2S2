@@ -3110,6 +3110,177 @@ mod tests {
         assert!(right_edge(&column) <= right_edge(&row) - 12.0);
     }
 
+    fn starred(row: crate::ArticleItem) -> crate::ArticleItem {
+        crate::ArticleItem { is_starred: true, ..row }
+    }
+
+    #[test]
+    fn a_starred_row_shows_a_14_pixel_star_in_an_18_pixel_slot_4_pixels_from_the_slot_start() {
+        let window = window_with_row(starred(article_row(1, "One", false)));
+
+        let (slot, star, column) = (text_of(&window, "star-slot"), text_of(&window, "star"), text_of(&window, "col"));
+
+        assert_eq!((slot.size().width, slot.size().height), (18.0, 16.0));
+        assert_eq!((star.size().width, star.size().height), (14.0, 14.0));
+        assert_eq!(star.absolute_position().x - slot.absolute_position().x, 4.0);
+        assert_eq!(right_edge(&slot), right_edge(&column), "the slot ends the line");
+        assert_eq!(star.absolute_position().y - slot.absolute_position().y, 1.0, "centered on the top line");
+        assert!(flag(&slot, "glyph-is-star-filled"));
+    }
+
+    #[test]
+    fn an_unstarred_row_has_no_star_and_its_time_is_where_it_was() {
+        let window = window_with_row(article_row(1, "One", false));
+
+        assert!(by_id(&window, "ArticleList::star-slot").is_empty());
+        assert!(by_id(&window, "ArticleList::star").is_empty());
+        assert_eq!(right_edge(&text_of(&window, "time")), right_edge(&text_of(&window, "col")));
+    }
+
+    #[test]
+    fn a_starred_row_has_its_time_18_pixels_further_left_and_the_stars_of_dated_rows_share_one_column() {
+        let window = new_window();
+        let short = crate::ArticleItem { published_at: "20:05".into(), ..article_row(1, "One", false) };
+        let long = crate::ArticleItem { published_at: WIDE_TIME.into(), ..article_row(2, "Two", false) };
+        set_articles(&window, vec![starred(short), starred(long)]);
+        show(&window);
+
+        let times = by_id(&window, "ArticleList::time");
+        let stars = by_id(&window, "ArticleList::star");
+        let columns = by_id(&window, "ArticleList::col");
+        assert_eq!((times.len(), stars.len()), (2, 2));
+        for i in 0..2 {
+            assert_eq!(right_edge(&times[i]), right_edge(&columns[i]) - 18.0, "row {i}");
+        }
+        assert_eq!(stars[0].absolute_position().x, stars[1].absolute_position().x, "one column");
+        assert_ne!(times[0].size().width, times[1].size().width);
+    }
+
+    #[test]
+    fn the_feed_name_yields_to_the_slot_and_the_time_is_never_clipped() {
+        let window = window_with_room(40.0);
+        let row = crate::ArticleItem { published_at: WIDE_TIME.into(), ..article_row(1, "One", false) };
+        let whole = text_of(&window, "time").size().width;
+        assert!((number(&row_at(&window, 0), "name-room") - 40.0).abs() < 0.01);
+
+        set_articles(&window, vec![starred(row.clone())]);
+
+        let (time, slot) = (text_of(&window, "time"), text_of(&window, "star-slot"));
+        let (name_box, name) = (text_of(&window, "name-box"), text_of(&window, "name-text"));
+        assert_eq!(time.size().width, whole, "the time keeps its width");
+        assert_eq!(right_edge(&time), slot.absolute_position().x, "the time ends where the slot starts");
+        assert_eq!(right_edge(&name_box), time.absolute_position().x, "the name box ends at the time");
+        assert!((number(&row_at(&window, 0), "name-room") - 22.0).abs() < 0.01, "the name loses the slot");
+        assert!(flag(&row_at(&window, 0), "name-shown"));
+        assert!(right_edge(&name) <= time.absolute_position().x - 8.0 + 0.01, "the 8 pixel gap stays");
+
+        window.set_article_list_width(window.get_article_list_width() - 10.0);
+        let (time, column) = (text_of(&window, "time"), text_of(&window, "col"));
+        assert!(!flag(&row_at(&window, 0), "name-shown"), "under 14 pixels the name is hidden");
+        assert_eq!(time.size().width, whole, "the time is whole at the narrow width");
+        assert!(time.absolute_position().x >= column.absolute_position().x, "the time is not cut at the left");
+    }
+
+    #[test]
+    fn a_starred_time_is_whole_at_the_180_pixel_list_with_icons() {
+        let row = crate::ArticleItem { published_at: "Dec 17, 2026".into(), ..article_row(1, "One", false) };
+        let window = new_window();
+        window.set_list_show_icons(true);
+        set_articles(&window, vec![starred(row)]);
+        show(&window);
+        resize(&window, 660);
+        assert_eq!(shown(&window).1, 180.0);
+
+        let (time, slot, column) = (text_of(&window, "time"), text_of(&window, "star-slot"), text_of(&window, "col"));
+
+        assert!(time.absolute_position().x >= column.absolute_position().x);
+        assert_eq!(right_edge(&time), slot.absolute_position().x);
+        assert_eq!(right_edge(&slot), right_edge(&column));
+        assert!(!flag(&row_at(&window, 0), "name-shown"));
+    }
+
+    #[test]
+    fn a_starred_row_with_no_date_puts_the_star_after_the_name_and_the_8_pixel_gap() {
+        let row = crate::ArticleItem { published_at: "".into(), ..article_row(1, "One", false) };
+        let window = window_with_row(starred(row));
+
+        let (slot, name, column) = (text_of(&window, "star-slot"), text_of(&window, "name-text"), text_of(&window, "col"));
+        let (name_box, row) = (text_of(&window, "name-box"), row_at(&window, 0));
+
+        assert_eq!(text_of(&window, "time").size().width, 0.0);
+        assert!(flag(&row, "name-shown"));
+        assert_eq!(slot.absolute_position().x, right_edge(&name_box), "the slot follows the name box");
+        assert_eq!(right_edge(&name_box) - right_edge(&name), 8.0, "after the 8 pixel gap");
+        assert_eq!(right_edge(&slot), right_edge(&column));
+        assert_eq!(number(&row, "name-room"), column.size().width - 18.0 - 8.0);
+    }
+
+    #[test]
+    fn a_starred_row_with_no_date_and_a_hidden_name_puts_the_star_at_the_start_of_the_line() {
+        let no_name = crate::ArticleItem { published_at: "".into(), feed_name: "".into(), ..article_row(1, "One", false) };
+        let window = window_with_row(starred(no_name));
+        let (slot, column) = (text_of(&window, "star-slot"), text_of(&window, "col"));
+        assert_eq!(slot.absolute_position().x, column.absolute_position().x, "no name");
+    }
+
+    #[test]
+    fn the_star_color_is_the_secondary_color_and_the_selected_text_color_on_a_focused_selected_row() {
+        let window = new_window();
+        set_articles(&window, vec![starred(article_row(5, "Chosen", false)), starred(article_row(6, "Other", false))]);
+        window.set_selected_article_id(5);
+        show(&window);
+
+        let slots = by_id(&window, "ArticleList::star-slot");
+        window.set_focused_panel(1);
+        assert_eq!(hex(color_of(&slots[0], "glyph-color")), hex(sel_text(&window)), "selected, focused");
+        assert_eq!(hex(color_of(&slots[1], "glyph-color")), hex(secondary(&window)), "unselected");
+        window.set_focused_panel(0);
+        assert_eq!(hex(color_of(&slots[0], "glyph-color")), hex(secondary(&window)), "selected, another pane");
+    }
+
+    #[test]
+    fn the_star_has_no_accessible_role_and_the_row_description_lists_unread_starred_name_then_time() {
+        let window = new_window();
+        let mut rows = Vec::new();
+        let mut expected = Vec::new();
+        for (n, (read, star, name, time)) in (0..16)
+            .map(|bits| (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0))
+            .enumerate()
+        {
+            let mut parts = Vec::new();
+            if !read {
+                parts.push("Unread");
+            }
+            if star {
+                parts.push("Starred");
+            }
+            if name {
+                parts.push("Alpha");
+            }
+            if time {
+                parts.push("20:05");
+            }
+            expected.push(parts.join(", "));
+            rows.push(crate::ArticleItem {
+                feed_name: if name { "Alpha".into() } else { "".into() },
+                published_at: if time { "20:05".into() } else { "".into() },
+                is_starred: star,
+                ..article_row(n as i32 + 1, "T", read)
+            });
+        }
+        set_articles(&window, rows);
+        show(&window);
+        window.window().set_size(slint::PhysicalSize::new(1100, 2000));
+
+        let described: Vec<String> =
+            list_items(&window).iter().map(|row| row.accessible_description().unwrap_or_default().to_string()).collect();
+        assert_eq!(described, expected);
+        let none = Some(i_slint_backend_testing::AccessibleRole::None);
+        for star in by_id(&window, "ArticleList::star").iter().chain(by_id(&window, "ArticleList::star-slot").iter()) {
+            assert_eq!(star.accessible_role(), none);
+        }
+    }
+
     /// A title of many short words, which wraps to more than 3 lines in a list of any usual width.
     fn long_title() -> String {
         "word ".repeat(200)
@@ -4583,20 +4754,156 @@ mod tests {
     }
 
     #[test]
-    fn the_article_menu_keys_are_n_l_and_o_and_the_other_shortcuts_use_control() {
+    fn the_menu_keys_are_n_l_o_and_s_with_no_control_and_the_other_shortcuts_use_control() {
         let window = new_window();
         show(&window);
 
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(
             menu_shortcuts(&window, "Article"),
-            [pair("Next Unread", "N"), pair("Mark All Read", "L"), pair("Open in Browser", "O")]
+            [pair("Next Unread", "N"), pair("Mark All Read", "L"), pair("Open in Browser", "O"), pair("Star", "S")]
         );
         for menu in ["File", "Edit", "View"] {
             for (item, shortcut) in menu_shortcuts(&window, menu) {
                 assert!(shortcut.is_empty() || shortcut.chars().count() > 1, "{item}: {shortcut}");
             }
         }
+    }
+
+    // ── S ───────────────────────────────────────────────────────────────────────
+
+    /// Counts the runs of Star, with the action enabled or not.
+    fn count_stars(window: &AppWindow, enabled: bool) -> Rc<Cell<u32>> {
+        window.set_star_action(crate::ActionState { enabled, reason: "".into() });
+        let runs = Rc::new(Cell::new(0));
+        window.on_toggle_star({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        runs
+    }
+
+    #[test]
+    fn s_works_in_every_pane_and_while_a_toolbar_button_a_header_button_or_a_splitter_has_focus() {
+        let window = new_window();
+        let runs = count_stars(&window, true);
+        show(&window);
+        apply_inputs(&window, all_on());
+        window.set_star_action(crate::ActionState { enabled: true, reason: "".into() });
+
+        for (pane, expected) in [(0, 1), (1, 2), (2, 3)] {
+            window.set_focused_panel(pane);
+            press_key(&window, "s");
+            assert_eq!(runs.get(), expected, "pane {pane}");
+            assert_eq!(window.get_focused_panel(), pane);
+        }
+
+        tab_through(&window, 2, false);
+        assert_eq!(focus_holder(&window), "Add Feed");
+        press_key(&window, "s");
+        assert_eq!(runs.get(), 4);
+        assert_eq!(focus_holder(&window), "Add Feed");
+
+        tab_through(&window, 6, false);
+        assert_eq!(focus_holder(&window), "Mark All Read");
+        press_key(&window, "s");
+        assert_eq!(runs.get(), 5);
+        assert_eq!(focus_holder(&window), "Mark All Read");
+
+        focus_splitter(&window, 0);
+        press_key(&window, "s");
+        assert_eq!(runs.get(), 6);
+        assert_eq!(focus_holder(&window), "sidebar splitter");
+    }
+
+    #[test]
+    fn s_does_nothing_with_no_article_open_and_while_the_item_is_disabled() {
+        let window = new_window();
+        let runs = count_stars(&window, false);
+        show(&window);
+
+        for pane in 0..3 {
+            window.set_focused_panel(pane);
+            press_key(&window, "s");
+        }
+        click_menu_item(&window, "Article", "Star");
+
+        assert_eq!(runs.get(), 0);
+    }
+
+    #[test]
+    fn s_does_not_change_the_focused_pane_or_the_selection() {
+        let window = new_window();
+        let runs = count_stars(&window, true);
+        let selections = Rc::new(Cell::new(0));
+        window.on_feed_selected({
+            let selections = selections.clone();
+            move |_| selections.set(selections.get() + 1)
+        });
+        window.on_article_selected({
+            let selections = selections.clone();
+            move |_| selections.set(selections.get() + 1)
+        });
+        window.on_navigate_article({
+            let selections = selections.clone();
+            move |_| selections.set(selections.get() + 1)
+        });
+        window.set_selected_article_id(7);
+        window.set_selected_feed_id(3);
+        show(&window);
+
+        for pane in 0..3 {
+            window.set_focused_panel(pane);
+            press_key(&window, "s");
+            assert_eq!(window.get_focused_panel(), pane);
+        }
+
+        assert_eq!(runs.get(), 3);
+        assert_eq!(selections.get(), 0);
+        assert_eq!((window.get_selected_article_id(), window.get_selected_feed_id()), (7, 3));
+    }
+
+    #[test]
+    fn s_works_after_a_click_in_the_body_text() {
+        let window = window_with_a_long_article();
+        let runs = count_stars(&window, true);
+
+        window.set_focused_panel(0);
+
+        click_body_text(&window);
+        press_key(&window, "s");
+
+        assert_eq!(runs.get(), 1);
+        assert_eq!(window.get_focused_panel(), 0, "the key does not make the view the focused pane");
+    }
+
+    #[test]
+    fn the_article_menu_item_is_star_then_unstar_with_the_key_s() {
+        let window = new_window();
+        let runs = count_stars(&window, true);
+        show(&window);
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+
+        assert!(menu_shortcuts(&window, "Article").contains(&pair("Star", "S")));
+        click_menu_item(&window, "Article", "Star");
+        assert_eq!(runs.get(), 1);
+
+        window.set_article_starred(true);
+        let shortcuts = menu_shortcuts(&window, "Article");
+        assert!(shortcuts.contains(&pair("Unstar", "S")), "{shortcuts:?}");
+        assert!(!shortcuts.iter().any(|(title, _)| title == "Star"), "{shortcuts:?}");
+        click_menu_item(&window, "Article", "Unstar");
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn with_no_article_open_the_menu_item_is_star_and_disabled() {
+        let window = new_window();
+        show(&window);
+
+        assert!(!window.get_article_starred());
+        assert!(!window.get_star_action().enabled);
+        assert!(menu_shortcuts(&window, "Article").contains(&("Star".to_string(), "S".to_string())));
     }
 
     // ── The title link ──────────────────────────────────────────────────────────
