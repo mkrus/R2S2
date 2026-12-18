@@ -313,8 +313,15 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A click on a chevron opens no article.
   A click makes the sidebar the focused pane, and the article that opens does not move the pane focus.
 - A selection of a sidebar row, by a click or a key step, closes the open article first.
-- The key steps in the sidebar select the row and show its list.
-  They open no article, and they mark nothing read.
+- A key step that moves selects the row and shows its list, and a step that cannot move does nothing.
+  A step that cannot move is not a selection.
+  It does not select the row again, does not load the list again, and does not close the open article.
+  It marks no article read, and the kept rows stay.
+  A step cannot move when it ends on the selected row, which is the first or the last row.
+  The step skips source rows in the direction of the step.
+  A step that ends on a source row selects nothing.
+  A click on the selected row is not a step, and loads the list again.
+  A key step opens no article, and marks nothing read.
 - The context menu of a row holds Remove Source, Rename Folder… or Remove Feed, by row kind.
   The local source (id 1) has no context menu.
   For the "Unfiled" folder, Rename Folder… is shown disabled.
@@ -412,7 +419,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - A folder shows only its unread articles by default, and a feed and the Starred row show all their articles.
   The "Unfiled" folder and a source count as folders.
   Each selection of a sidebar row sets this default again.
-  That covers a click, a click on the selected row, a key step, the jump of Mark All Read or Next Unread, and the restore at start.
+  That covers a click, a click on the selected row, a key step that moves, the jump of Mark All Read or Next Unread, and the restore at start.
 - The header of the article list has a filter button, and the View menu has a filter item with the key Control+Shift+H.
   The button, the item and the key run the same code.
   They switch the list between unread articles only and all articles.
@@ -682,6 +689,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A step that cannot move changes nothing.
   In the article view, Up Arrow and Down Arrow scroll instead, as the Article view section says.
   In the sidebar, a step only selects the row, as the Sidebar section says.
+  A step that cannot move is not a selection, and changes nothing.
 - The app tracks the focused pane in its own property, not only in the keyboard focus.
   While a toolbar button, a header button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus, the article view included.
   While a toolbar button or a header button has focus, Left Arrow and Right Arrow move the pane focus.
@@ -952,23 +960,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Planned, the O rule: "It works while a toolbar button, a header button or a splitter has keyboard focus." names the Star button too.
   Actions: "An action that cannot run shows as disabled, in the menu, in the toolbar and in the list header." is not affected, because the Star button is never disabled: it shows only while an article is open.
   Planned, the Return rule: "A focused toolbar button or header button takes Return itself, as it does now." names the Star button too.
-- **Not built**: A step that cannot move changes nothing in the sidebar.
-  The article list and the article view already do so, as the Keyboard section says.
-  A step that cannot move is not a selection.
-  It does not select the row again, does not reload the list, and does not close the open article.
-  It does not mark an article read, and the kept rows stay.
-  So an article that Mark as Unread set unread stays unread.
-  In the sidebar, a step cannot move when it ends on the selected row, because the selected row is the first or the last row.
-  The step skips source rows in the direction of the step.
-  A step that ends on a source row selects nothing, today and after the change.
-  A click on the selected row is not a step, and loads the list again as the Sidebar line says.
-  It changes these lines.
-  Keyboard: "In the sidebar, a step only selects the row, as the Sidebar section says." gains "A step that cannot move is not a selection, and changes nothing."
-  Sidebar: "The key steps in the sidebar select the row and show its list." reads "A key step that moves selects the row and shows its list, and a step that cannot move does nothing."
-  The Sidebar line "A selection of a sidebar row, by a click or a key step, closes the open article first." stays true, because a step that cannot move is not a selection.
-  The Article list line "Each selection of a sidebar row sets this default again." stays true for the same reason.
-  The Article list line "That covers a click, a click on the selected row, a key step, the jump of Mark All Read or Next Unread, and the restore at start." reads "… a key step that moves, …".
-  The kept-row lines "until the next selection of a sidebar row" stay true for the same reason.
 - **Not built**: A feed row can be dragged onto a folder, to move the feed to that folder (issue #10).
   Only feed rows can be dragged.
   A source row, a folder row, the row of the "Unfiled" folder and the Starred row cannot.

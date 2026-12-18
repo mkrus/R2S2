@@ -1445,6 +1445,31 @@ fn connect_navigate_article(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+/// Connect J, K and the arrow keys in the sidebar.
+/// A step that ends on the selected row or on a source row does nothing.
+fn connect_navigate_sidebar(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_navigate_sidebar({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |delta| {
+            let Some(win) = window_weak.upgrade() else { return };
+            let item = {
+                let s = state.borrow();
+                let Some(item) = s.sidebar_step_target(delta) else { return };
+                let target = s.sidebar_row(item.kind, item.source_id, item.id);
+                if target.is_some() && target == s.selected_row() { return; }
+                item
+            };
+            match item.kind {
+                SidebarKind::Folder => win.invoke_folder_selected(item.source_id, item.id),
+                SidebarKind::Feed => win.invoke_feed_selected(item.id),
+                SidebarKind::Starred => win.invoke_starred_selected(),
+                SidebarKind::Source => {}
+            }
+        }
+    });
+}
+
 /// Connect the filter item of the View menu and its key.
 /// After the switch, the list scrolls to the open article, or to the top when none is open.
 fn connect_unread_filter(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -2273,22 +2298,8 @@ fn connect_selection(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         }
     });
 
-    window.on_navigate_sidebar({
-        let state = state.clone();
-        let window_weak = window.as_weak();
-        move |delta| {
-            let Some(win) = window_weak.upgrade() else { return };
-            let item = state.borrow().sidebar_step_target(delta);
-            match item {
-                Some(item) if item.kind == SidebarKind::Folder => {
-                    win.invoke_folder_selected(item.source_id, item.id);
-                }
-                Some(item) if item.kind == SidebarKind::Feed => win.invoke_feed_selected(item.id),
-                Some(item) if item.kind == SidebarKind::Starred => win.invoke_starred_selected(),
-                _ => {}
-            }
-        }
-    });
+
+    connect_navigate_sidebar(window, state);
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -9212,5 +9223,181 @@ mod tests {
         assert_eq!(guids(&state.borrow()), list, "the kept read row stays");
         assert!(row_is_read(&state.borrow(), "g1"));
         assert!(!row_is_read(&state.borrow(), "g2"));
+    }
+
+    // ── A sidebar step that cannot move ──
+
+    struct StepFixture {
+        state: Rc<RefCell<AppState>>,
+        window: AppWindow,
+        feed: i64,
+        last_feed: i64,
+    }
+
+    /// Three sources.
+    /// The first has the folder "News" with a feed, the second has a feed, and the third has no feed.
+    /// The sidebar rows are Starred, source 1, News, its feed, source 2, Unfiled, its feed and source 3.
+    fn step_fixture() -> StepFixture {
+        let mut s = test_state();
+        let second = second_source(&s);
+        s.store.insert_source(SourceKind::Local, "Third").unwrap();
+        let folder = s.store.insert_folder("News").unwrap();
+        let feed = s.store.insert_feed("https://a.example/feed", Some(folder)).unwrap();
+        let last_feed = s.store.insert_feed_in_source("https://b.example/feed", None, second).unwrap();
+        s.store.upsert_articles(&[article(feed, "a1"), article(feed, "a2")]).unwrap();
+        s.store.upsert_articles(&[article(last_feed, "b1"), article(last_feed, "b2")]).unwrap();
+        s.store.set_starred(stored_id(&s, feed, "a1"), true).unwrap();
+        s.reload_sidebar();
+        let window = crate::ui_test::new_window();
+        window.set_feed_items(ModelRc::from(s.feed_model.clone()));
+        window.set_article_items(ModelRc::from(s.article_model.clone()));
+        let state = Rc::new(RefCell::new(s));
+        connect_selection(&window, &state);
+        ui_state::refresh(&window, &state.borrow());
+        crate::ui_test::show(&window);
+        StepFixture { state, window, feed, last_feed }
+    }
+
+    impl StepFixture {
+        /// Opens the first article of the shown list, and adds an article that only a reload shows.
+        fn open_first_and_add_one(&self, feed: i64) -> (i32, Vec<String>) {
+            let open = self.state.borrow().current_articles[0].id as i32;
+            self.window.invoke_article_selected(open);
+            let s = self.state.borrow_mut();
+            s.store.upsert_articles(&[article(feed, "added")]).unwrap();
+            s.store.set_starred(stored_id(&s, feed, "added"), true).unwrap();
+            let before = guids(&s);
+            (open, before)
+        }
+
+        fn press(&self, key: impl Into<slint::SharedString>) {
+            self.window.set_focused_panel(0);
+            crate::ui_test::press_key(&self.window, key);
+        }
+
+        fn assert_nothing_changed(&self, open: i32, list: &[String], selected: &Selection) {
+            assert_eq!(self.window.get_selected_article_id(), open, "the article stays open");
+            assert_eq!(guids(&self.state.borrow()), list, "the list does not load again");
+            assert_eq!(&self.state.borrow().selected, selected, "the selection stays");
+        }
+    }
+
+    #[test]
+    fn in_the_sidebar_up_on_the_starred_row_and_down_on_the_last_row_do_not_select_reload_or_close_the_open_article() {
+        use slint::platform::Key;
+        let f = step_fixture();
+        f.window.invoke_starred_selected();
+        let (open, list) = f.open_first_and_add_one(f.feed);
+
+        f.press(Key::UpArrow);
+        f.press("k");
+
+        f.assert_nothing_changed(open, &list, &Selection::Starred);
+    }
+
+    #[test]
+    fn in_a_one_source_sidebar_down_on_the_last_row_does_nothing() {
+        use slint::platform::Key;
+        let (s, w) = starred_state();
+        let window = crate::ui_test::new_window();
+        window.set_feed_items(ModelRc::from(s.feed_model.clone()));
+        window.set_article_items(ModelRc::from(s.article_model.clone()));
+        let state = Rc::new(RefCell::new(s));
+        connect_selection(&window, &state);
+        ui_state::refresh(&window, &state.borrow());
+        crate::ui_test::show(&window);
+        let last = {
+            let s = state.borrow();
+            let item = s.feed_model.row_data(s.feed_model.row_count() - 1).unwrap();
+            assert_eq!(item.kind, SidebarKind::Feed);
+            item
+        };
+        window.invoke_feed_selected(last.id);
+        let open = state.borrow().current_articles[0].id as i32;
+        window.invoke_article_selected(open);
+        let selected = state.borrow().selected.clone();
+        let list = guids(&state.borrow());
+        state.borrow().store.upsert_articles(&[article(w.b, "added")]).unwrap();
+        window.set_focused_panel(0);
+
+        crate::ui_test::press_key(&window, Key::DownArrow);
+        crate::ui_test::press_key(&window, "j");
+
+        assert_eq!(window.get_selected_article_id(), open);
+        assert_eq!(guids(&state.borrow()), list);
+        assert_eq!(state.borrow().selected, selected);
+    }
+
+    #[test]
+    fn a_sidebar_step_that_skips_source_rows_and_ends_on_a_source_row_at_the_end_selects_nothing_and_changes_nothing() {
+        use slint::platform::Key;
+        let f = step_fixture();
+        f.window.invoke_feed_selected(f.last_feed as i32);
+        let (open, list) = f.open_first_and_add_one(f.last_feed);
+        let selected = f.state.borrow().selected.clone();
+
+        f.press(Key::DownArrow);
+        f.press("j");
+
+        f.assert_nothing_changed(open, &list, &selected);
+        assert_eq!(saved(&f.state.borrow(), "selected_article_id"), Some(open.to_string()));
+    }
+
+    #[test]
+    fn a_sidebar_skip_never_turns_back_onto_the_selected_row() {
+        let f = step_fixture();
+        f.window.invoke_feed_selected(f.last_feed as i32);
+        let s = f.state.borrow();
+        let selected = s.selected_row().unwrap();
+
+        let target = s.sidebar_step_target(1).unwrap();
+
+        assert_eq!(target.kind, SidebarKind::Source);
+        assert_eq!(s.sidebar_row(target.kind, target.source_id, target.id), Some(selected + 1));
+        let up = s.sidebar_step_target(-1).unwrap();
+        assert_eq!(s.sidebar_row(up.kind, up.source_id, up.id), Some(selected - 1), "up moves to the row above");
+    }
+
+    #[test]
+    fn a_click_on_the_selected_sidebar_row_still_loads_the_list_again() {
+        let f = step_fixture();
+        f.window.invoke_starred_selected();
+        let before = guids(&f.state.borrow());
+        {
+            let s = f.state.borrow_mut();
+            s.store.upsert_articles(&[article(f.feed, "added")]).unwrap();
+            s.store.set_starred(stored_id(&s, f.feed, "added"), true).unwrap();
+        }
+
+        let areas = i_slint_backend_testing::ElementQuery::from_root(&f.window)
+            .match_id("FeedList::main-area")
+            .find_all();
+        crate::ui_test::click(&areas[0]);
+
+        let after = guids(&f.state.borrow());
+        assert_eq!(after.len(), before.len() + 1, "{before:?} then {after:?}");
+        assert!(after.contains(&"added".to_string()));
+    }
+
+    #[test]
+    fn a_sidebar_step_that_moves_still_selects_the_row_and_shows_its_list() {
+        use slint::platform::Key;
+        let f = step_fixture();
+        f.window.invoke_starred_selected();
+        let open = f.state.borrow().current_articles[0].id as i32;
+        f.window.invoke_article_selected(open);
+
+        f.press(Key::DownArrow);
+
+        let s = f.state.borrow();
+        assert_eq!(s.selected_row(), Some(2), "the folder row, past the source row");
+        assert!(matches!(s.selected, Selection::Folder { .. }));
+        assert_eq!(guids(&s), ["a2"], "the list shows unread articles only");
+        drop(s);
+        assert_eq!(f.window.get_selected_article_id(), -1, "the selection closed the article");
+
+        f.press("k");
+
+        assert_eq!(f.state.borrow().selected, Selection::Starred);
     }
 }
