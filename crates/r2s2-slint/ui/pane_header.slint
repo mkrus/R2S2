@@ -6,6 +6,7 @@ export component PaneHeader inherits Rectangle {
     in property <string> title;
     in property <string> detail;
 
+    @testable out property <length> text-width: texts.width;
     @testable out property <int> title-weight: title-text.font-weight;
     @testable out property <length> title-size: title-text.font-size;
     @testable out property <length> detail-size: detail-text.font-size;
@@ -17,24 +18,37 @@ export component PaneHeader inherits Rectangle {
     height: 52px;
     background: Palette.alternate-background;
 
-    VerticalLayout {
+    HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        alignment: center;
+        spacing: 0px;
 
-        title-text := Text {
-            text: root.title;
-            font-size: 13px;
-            font-weight: 700;
-            overflow: elide;
-            color: Palette.foreground;
+        texts := VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+
+            title-text := Text {
+                text: root.title;
+                font-size: 13px;
+                font-weight: 700;
+                overflow: elide;
+                color: Palette.foreground;
+            }
+
+            detail-text := Text {
+                text: root.detail;
+                font-size: 12px;
+                overflow: elide;
+                color: Sel.secondary;
+            }
         }
 
-        detail-text := Text {
-            text: root.detail;
-            font-size: 12px;
-            overflow: elide;
-            color: Sel.secondary;
+        // The buttons at the right end, if there are any.
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            @children
         }
     }
 

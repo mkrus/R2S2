@@ -1,7 +1,8 @@
-import { ArticleItem } from "types.slint";
+import { ActionState, ArticleItem, TipText } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { Sel, Placeholder } from "common.slint";
 import { PaneHeader } from "pane_header.slint";
+import { HeaderButton, HeaderGroup } from "header_button.slint";
 import { SiteIcon } from "site_icon.slint";
 
 export component ArticleList {
@@ -15,8 +16,16 @@ export component ArticleList {
     in property <string> header-detail;
     // Shown over the rows while the list has none.
     in property <string> placeholder;
+    in property <ActionState> mark-all-read-action;
+    in property <TipText> mark-all-read-tip;
 
     callback article-selected(int);
+    callback mark-all-read();
+    // A focused header button became disabled.
+    callback focus-released();
+
+    // True while the Mark All Read button shows `check-check`.
+    @testable out property <bool> mark-all-read-glyph-is-check-check: mark-all-read-button.icon == @image-url("icons/lucide/check-check.svg");
 
     public function show-row(row: int) {
         list.ensure-row-visible(row, ScrollBehavior.instant);
@@ -26,6 +35,22 @@ export component ArticleList {
         PaneHeader {
             title: root.header-title;
             detail: root.header-detail;
+
+            HeaderGroup {
+                mark-all-read-button := HeaderButton {
+                    icon: @image-url("icons/lucide/check-check.svg");
+                    name: "Mark All Read";
+                    tip: root.mark-all-read-tip;
+                    enabled: root.mark-all-read-action.enabled;
+                    description: root.mark-all-read-action.reason;
+                    clicked => {
+                        root.mark-all-read();
+                    }
+                    focus-released => {
+                        root.focus-released();
+                    }
+                }
+            }
         }
 
         Rectangle {

@@ -746,7 +746,7 @@ mod tests {
         }
     }
 
-    /// The seven toolbar buttons, left to right.
+    /// The six toolbar buttons, left to right.
     fn tool_buttons(window: &AppWindow) -> Vec<ToolBtn> {
         let query = i_slint_backend_testing::ElementQuery::from_root(window);
         let tools = query.match_type_name("ToolButton").find_all();
@@ -764,15 +764,55 @@ mod tests {
             .unwrap_or_else(|| panic!("no toolbar button {name}"))
     }
 
-    /// Names what has the keyboard focus: a toolbar button by its name, the pane scope,
+    /// A header button: the `HeaderButton` and the focus scope inside it.
+    struct HeaderBtn {
+        header: ElementHandle,
+        scope: ElementHandle,
+    }
+
+    impl HeaderBtn {
+        fn name(&self) -> String {
+            self.scope.accessible_label().unwrap().to_string()
+        }
+
+        fn focused(&self) -> bool {
+            property(&self.header, "focused") == "true"
+        }
+
+        fn tip(&self) -> Shown {
+            let reason = property(&self.header, "tooltip-reason");
+            (property(&self.header, "tooltip-name"), Some(reason).filter(|r| !r.is_empty()))
+        }
+    }
+
+    /// The buttons of the list header, left to right.
+    fn header_buttons(window: &AppWindow) -> Vec<HeaderBtn> {
+        let headers = by_type(window, "HeaderButton");
+        let scopes = by_id(window, "HeaderButton::scope");
+        assert_eq!(headers.len(), scopes.len());
+        headers.into_iter().zip(scopes).map(|(header, scope)| HeaderBtn { header, scope }).collect()
+    }
+
+    fn header_button(window: &AppWindow, name: &str) -> HeaderBtn {
+        header_buttons(window)
+            .into_iter()
+            .find(|b| b.name() == name)
+            .unwrap_or_else(|| panic!("no header button {name}"))
+    }
+
+    /// Names what has the keyboard focus: a toolbar or header button by its name, the pane scope,
     /// a splitter, or nothing.
     fn focus_holder(window: &AppWindow) -> String {
         let root = i_slint_backend_testing::ElementRoot::root_element(window);
         let splitter_focused = |label| {
             splitter(window, label).is_some_and(|s| property(&s, "line-width") == "3")
         };
-        let buttons: Vec<_> =
-            tool_buttons(window).into_iter().filter(|b| b.focused()).map(|b| b.name()).collect();
+        let buttons: Vec<_> = tool_buttons(window)
+            .into_iter()
+            .filter(|b| b.focused())
+            .map(|b| b.name())
+            .chain(header_buttons(window).into_iter().filter(|b| b.focused()).map(|b| b.name()))
+            .collect();
         let focused = (
             buttons.as_slice(),
             property(&root, "pane-scope-focused") == "true",
@@ -800,15 +840,8 @@ mod tests {
         }
     }
 
-    const TOOLBAR_ORDER: [&str; 7] = [
-        "Sidebar",
-        "Add Feed",
-        "Refresh All",
-        "Refresh Feed",
-        "Next Unread",
-        "Mark All Read",
-        "Open in Browser",
-    ];
+    const TOOLBAR_ORDER: [&str; 6] =
+        ["Sidebar", "Add Feed", "Refresh All", "Refresh Feed", "Next Unread", "Open in Browser"];
 
     fn enable_every_action(window: &AppWindow) {
         let on = crate::ActionState { enabled: true, reason: "".into() };
@@ -830,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_walks_the_toolbar_then_the_pane_scope_then_the_splitters_and_shift_tab_walks_back() {
+    fn tab_walks_the_toolbar_then_the_pane_scope_then_mark_all_read_then_the_splitters_and_shift_tab_walks_back() {
         let window = new_window();
         enable_every_action(&window);
         show(&window);
@@ -838,12 +871,12 @@ mod tests {
 
         let forward = tab_through(&window, 10, false);
         let mut expected: Vec<_> = TOOLBAR_ORDER.to_vec();
-        expected.extend(["panes", "sidebar splitter", "list splitter"]);
+        expected.extend(["panes", "Mark All Read", "sidebar splitter", "list splitter"]);
         assert_eq!(forward, expected);
 
         let backward = tab_through(&window, 9, true);
         let mut expected: Vec<_> = TOOLBAR_ORDER.iter().rev().copied().collect();
-        expected.splice(0..0, ["sidebar splitter", "panes"]);
+        expected.splice(0..0, ["sidebar splitter", "Mark All Read", "panes"]);
         expected.truncate(9);
         assert_eq!(backward, expected);
     }
@@ -873,7 +906,7 @@ mod tests {
 
         assert_eq!(
             forward,
-            ["Sidebar", "Add Feed", "Next Unread", "Mark All Read", "panes", "sidebar splitter"]
+            ["Sidebar", "Add Feed", "Next Unread", "panes", "Mark All Read", "sidebar splitter"]
         );
     }
 
@@ -1275,13 +1308,12 @@ mod tests {
 
         let forward = tab_through(&window, 9, false);
         let mut expected: Vec<_> = TOOLBAR_ORDER.to_vec();
-        expected.extend(["panes", "list splitter"]);
-        expected.truncate(9);
+        expected.extend(["panes", "Mark All Read", "list splitter"]);
         assert_eq!(forward, expected);
         assert_eq!(tab_through(&window, 1, false), ["Sidebar"]);
 
         let backward = tab_through(&window, 3, true);
-        assert_eq!(backward, ["list splitter", "panes", "Open in Browser"]);
+        assert_eq!(backward, ["list splitter", "Mark All Read", "panes"]);
     }
 
     #[test]
@@ -1392,16 +1424,26 @@ mod tests {
         Some((label(0)?, label(1)))
     }
 
+    /// The element that a pointer or a click hits, for a toolbar or a header button.
+    fn pressable(window: &AppWindow, name: &str) -> ElementHandle {
+        tool_buttons(window)
+            .into_iter()
+            .find(|b| b.name() == name)
+            .map(|b| b.button)
+            .or_else(|| header_buttons(window).into_iter().find(|b| b.name() == name).map(|b| b.scope))
+            .unwrap_or_else(|| panic!("no button {name}"))
+    }
+
     fn tip_over(window: &AppWindow, name: &str) -> Option<Shown> {
         unhover(window);
-        hover(window, &tool_button(window, name).button);
+        hover(window, &pressable(window, name));
         let tip = shown_tooltip(window);
         unhover(window);
         tip
     }
 
     #[test]
-    fn the_toolbar_has_seven_buttons_in_order_with_their_names() {
+    fn the_toolbar_has_six_buttons_in_order_with_their_names() {
         use i_slint_backend_testing::AccessibleRole;
         let window = new_window();
         show(&window);
@@ -1411,7 +1453,7 @@ mod tests {
         let names: Vec<_> = buttons.iter().map(ToolBtn::name).collect();
         assert_eq!(names, TOOLBAR_ORDER);
         let roles: Vec<_> = buttons.iter().map(|b| b.button.accessible_role()).collect();
-        assert_eq!(roles, [Some(AccessibleRole::Button); 7]);
+        assert_eq!(roles, [Some(AccessibleRole::Button); 6]);
         let xs: Vec<_> = buttons.iter().map(|b| b.button.absolute_position().x).collect();
         assert!(xs.windows(2).all(|w| w[0] < w[1]), "left to right: {xs:?}");
         let toolbar = find_by_type(&window, "Toolbar");
@@ -1457,10 +1499,6 @@ mod tests {
             let calls = calls.clone();
             move || calls.borrow_mut().push("next unread")
         });
-        window.on_mark_all_read({
-            let calls = calls.clone();
-            move || calls.borrow_mut().push("mark all read")
-        });
         window.on_open_in_browser({
             let calls = calls.clone();
             move || calls.borrow_mut().push("open in browser")
@@ -1480,7 +1518,6 @@ mod tests {
                 "refresh all",
                 "refresh feed",
                 "next unread",
-                "mark all read",
                 "open in browser"
             ]
         );
@@ -1527,7 +1564,6 @@ mod tests {
             tip_of("Refresh All", None),
             tip_of("Refresh Feed", Some("Select a feed first.")),
             tip_of("Next Unread", Some("No unread articles.")),
-            tip_of("Mark All Read", Some("Select a feed, folder or source first.")),
             tip_of("Open in Browser", Some("Select an article first.")),
         ];
         assert_eq!(tips, expected.map(Some));
@@ -1596,7 +1632,7 @@ mod tests {
         show(&window);
         apply_inputs(&window, all_on());
         let t = UiState::new(false, false, actions::actions(&all_on())).tooltips;
-        let names = [t.refresh_all, t.refresh_feed, t.next_unread, t.mark_all_read, t.open_in_browser]
+        let names = [t.refresh_all, t.refresh_feed, t.next_unread, t.open_in_browser]
             .map(|tip| tip.name);
 
         let labels: Vec<_> = tool_buttons(&window).iter().map(ToolBtn::name).collect();
@@ -1874,6 +1910,305 @@ mod tests {
         press_key(&window, Key::RightArrow);
         assert_eq!(window.get_focused_panel(), 1);
         assert_eq!(focus_holder(&window), "Add Feed");
+    }
+
+    // ── The buttons of the list header ──────────────────────────────────────────
+
+    const MARK_ALL_READ_REASON: &str = "Select a feed, folder or source first.";
+
+    /// Tabs to the Mark All Read button: six toolbar buttons, the pane scope, then the button.
+    fn tab_to_mark_all_read(window: &AppWindow) {
+        tab_through(window, 8, false);
+        assert_eq!(focus_holder(window), "Mark All Read");
+    }
+
+    fn nothing_selected() -> ActionInputs {
+        ActionInputs { selection: Selection::None, ..all_on() }
+    }
+
+    #[test]
+    fn the_header_has_a_mark_all_read_button_in_a_rounded_group_at_the_right_end() {
+        let window = new_window();
+        window.set_list_header_title("Tech".into());
+        window.set_list_header_detail("55 unread".into());
+        show(&window);
+
+        let headers = by_type(&window, "PaneHeader");
+        let groups = by_type(&window, "HeaderGroup");
+        assert_eq!(groups.len(), 1, "only the list header has a group");
+        let (header, group) = (&headers[1], &groups[0]);
+        assert_eq!(header_buttons(&window).len(), 1);
+        let button = header_button(&window, "Mark All Read");
+        assert_eq!(property(group, "radius"), "18");
+        assert_eq!(size_of(group).1, 36.0);
+        assert_eq!(right_edge(group), right_edge(header) - 12.0, "at the right end, inside the padding");
+        let middle = |e: &ElementHandle| e.absolute_position().y + e.size().height / 2.0;
+        assert_eq!(middle(group), middle(header), "centered on the header");
+        assert_eq!(size_of(&button.scope), (36.0, 36.0));
+        assert_eq!(
+            button.scope.absolute_position().x - group.absolute_position().x,
+            8.0,
+            "the visible capsule starts after the 8 pixel gap"
+        );
+        assert_eq!(right_edge(&button.scope), right_edge(group), "the capsule ends at the right end");
+        let title = &by_id(&window, "PaneHeader::title-text")[1];
+        assert!(right_edge(title) <= group.absolute_position().x, "the name is left of the group");
+        let in_sidebar = headers[0].query_descendants().match_type_name("HeaderGroup").find_all();
+        assert_eq!(in_sidebar.len(), 0);
+    }
+
+    #[test]
+    fn the_sidebar_title_has_the_whole_width_between_the_paddings() {
+        let window = new_window();
+        window.set_sidebar_header_detail("69 unread".into());
+        show(&window);
+
+        let header = &by_type(&window, "PaneHeader")[0];
+
+        assert_eq!(property(header, "text-width"), (header.size().width - 24.0).to_string());
+    }
+
+    #[test]
+    fn the_button_runs_mark_all_read_like_the_menu_item_and_l() {
+        let window = new_window();
+        let runs = Rc::new(Cell::new(0));
+        window.on_mark_all_read({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        show(&window);
+        apply_inputs(&window, all_on());
+
+        click(&header_button(&window, "Mark All Read").scope);
+        assert_eq!(runs.get(), 1);
+        click_menu_item(&window, "Article", "Mark All Read");
+        assert_eq!(runs.get(), 2);
+        press_key(&window, "l");
+        assert_eq!(runs.get(), 3);
+    }
+
+    #[test]
+    fn the_name_the_role_and_the_icon_are_kept() {
+        use i_slint_backend_testing::AccessibleRole;
+        let window = new_window();
+        show(&window);
+        apply_inputs(&window, all_on());
+        let t = UiState::new(false, false, actions::actions(&all_on())).tooltips;
+
+        let button = header_button(&window, "Mark All Read");
+
+        assert_eq!(button.scope.accessible_role(), Some(AccessibleRole::Button));
+        assert_eq!(button.name(), t.mark_all_read.name);
+        assert_eq!(button.scope.accessible_checkable(), Some(false));
+        assert_eq!(property(&find_by_type(&window, "ArticleList"), "mark-all-read-glyph-is-check-check"), "true");
+    }
+
+    #[test]
+    fn a_disabled_button_has_a_two_line_tooltip_and_the_reason_as_description_and_an_enabled_one_has_none() {
+        let window = new_window();
+        show(&window);
+        apply_inputs(&window, nothing_selected());
+        let button = header_button(&window, "Mark All Read");
+
+        assert_eq!(tip_over(&window, "Mark All Read"), Some(tip_of("Mark All Read", Some(MARK_ALL_READ_REASON))));
+        assert_eq!(button.tip(), tip_of("Mark All Read", Some(MARK_ALL_READ_REASON)));
+        assert_eq!(button.scope.accessible_enabled(), Some(false));
+        assert_eq!(button.scope.accessible_description().as_deref(), Some(MARK_ALL_READ_REASON));
+
+        apply_inputs(&window, all_on());
+
+        assert_eq!(tip_over(&window, "Mark All Read"), Some(tip_of("Mark All Read", None)));
+        assert_eq!(button.scope.accessible_enabled(), Some(true));
+        assert_eq!(button.scope.accessible_description().as_deref(), Some(""));
+        window.set_mark_all_read_action(crate::ActionState { enabled: true, reason: "Stale.".into() });
+        assert_eq!(button.scope.accessible_description().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn an_enabled_button_takes_tab_and_enter_and_space_activate_it() {
+        use slint::platform::Key;
+        let window = new_window();
+        let runs = Rc::new(Cell::new(0));
+        window.on_mark_all_read({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        show(&window);
+        apply_inputs(&window, all_on());
+
+        tab_to_mark_all_read(&window);
+        assert_eq!(shown_tooltip(&window), None, "a tooltip shows on hover only");
+        press_key(&window, Key::Return);
+        assert_eq!(runs.get(), 1);
+        press_key(&window, " ");
+        assert_eq!(runs.get(), 2);
+        press_key(&window, "x");
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn a_disabled_button_takes_no_focus() {
+        let window = new_window();
+        show(&window);
+        apply_inputs(&window, idle_inputs());
+        let button = header_button(&window, "Mark All Read");
+
+        click(&button.scope);
+        assert!(!button.focused());
+        assert_eq!(focus_holder(&window), "none");
+
+        let walked = tab_through(&window, 6, false);
+        assert_eq!(walked, ["Sidebar", "Add Feed", "Refresh All", "panes", "sidebar splitter", "list splitter"]);
+    }
+
+    #[test]
+    fn a_focused_header_button_that_becomes_disabled_gives_the_focus_to_the_key_scope() {
+        let window = new_window();
+        let steps = Rc::new(RefCell::new(Vec::new()));
+        window.on_navigate_article({
+            let steps = steps.clone();
+            move |delta| steps.borrow_mut().push(delta)
+        });
+        show(&window);
+        apply_inputs(&window, all_on());
+        tab_to_mark_all_read(&window);
+
+        apply_inputs(&window, nothing_selected());
+
+        assert_eq!(focus_holder(&window), "none");
+        press_key(&window, "j");
+        assert_eq!(*steps.borrow(), [1], "the key scope has the keyboard focus");
+        assert_eq!(window.get_focused_panel(), 1, "the pane that had focus keeps working");
+    }
+
+    #[test]
+    fn n_l_j_k_and_the_arrows_work_while_the_button_has_focus() {
+        use slint::platform::Key;
+        let window = new_window();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        window.on_next_unread({
+            let calls = calls.clone();
+            move || calls.borrow_mut().push("next unread")
+        });
+        window.on_mark_all_read({
+            let calls = calls.clone();
+            move || calls.borrow_mut().push("mark all read")
+        });
+        window.on_navigate_article({
+            let calls = calls.clone();
+            move |delta| calls.borrow_mut().push(if delta > 0 { "down" } else { "up" })
+        });
+        show(&window);
+        apply_inputs(&window, all_on());
+        tab_to_mark_all_read(&window);
+
+        for key in ["n", "l", "j", "k"] {
+            press_key(&window, key);
+        }
+        press_key(&window, Key::DownArrow);
+        press_key(&window, Key::UpArrow);
+
+        assert_eq!(*calls.borrow(), ["next unread", "mark all read", "down", "up", "down", "up"]);
+        assert_eq!(focus_holder(&window), "Mark All Read");
+    }
+
+    #[test]
+    fn left_and_right_arrow_move_the_pane_focus_while_the_button_has_focus() {
+        use slint::platform::Key;
+        let window = new_window();
+        let steps = Rc::new(RefCell::new(Vec::new()));
+        window.on_navigate_sidebar({
+            let steps = steps.clone();
+            move |delta| steps.borrow_mut().push(delta)
+        });
+        show(&window);
+        apply_inputs(&window, all_on());
+        tab_to_mark_all_read(&window);
+
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 0);
+        press_key(&window, "j");
+        assert_eq!(*steps.borrow(), [1]);
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(focus_holder(&window), "Mark All Read");
+    }
+
+    #[test]
+    fn a_click_on_the_button_does_not_change_the_focused_pane_also_while_disabled() {
+        for (inputs, runs) in [(all_on(), 1), (nothing_selected(), 0)] {
+            let window = new_window();
+            let calls = Rc::new(Cell::new(0));
+            window.on_mark_all_read({
+                let calls = calls.clone();
+                move || calls.set(calls.get() + 1)
+            });
+            show(&window);
+            apply_inputs(&window, inputs);
+            window.set_focused_panel(0);
+
+            click(&header_button(&window, "Mark All Read").scope);
+
+            assert_eq!(calls.get(), runs);
+            assert_eq!(window.get_focused_panel(), 0);
+            assert_eq!(focus_holder(&window), "none", "the click moves no keyboard focus");
+        }
+    }
+
+    #[test]
+    fn a_click_elsewhere_on_the_header_still_makes_the_list_the_focused_pane() {
+        let window = new_window();
+        window.set_list_header_title("Tech".into());
+        show(&window);
+        window.set_focused_panel(0);
+
+        click(&by_type(&window, "PaneHeader")[1]);
+
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(focus_holder(&window), "panes");
+    }
+
+    #[test]
+    fn a_narrow_list_cuts_the_name_and_the_button_keeps_its_size() {
+        let window = new_window();
+        window.set_list_header_title("Tech".into());
+        window.set_list_header_detail("55 unread".into());
+        show(&window);
+        let button = header_button(&window, "Mark All Read");
+        let before = size_of(&button.scope);
+        assert_eq!(property(&by_type(&window, "PaneHeader")[1], "title-is-cut"), "false");
+
+        window.set_article_list_width(160.0);
+        window.set_list_header_title("A very long folder name that cannot fit in the list header".into());
+        show(&window);
+
+        let header = &by_type(&window, "PaneHeader")[1];
+        let group = &by_type(&window, "HeaderGroup")[0];
+        assert_eq!(property(header, "title-is-cut"), "true");
+        assert_eq!(size_of(&button.scope), before);
+        assert_eq!(size_of(group).0, before.0 + 8.0, "the group is as wide as its button and the gap");
+        assert_eq!(right_edge(group), right_edge(header) - 12.0);
+        let title = &by_id(&window, "PaneHeader::title-text")[1];
+        assert!(right_edge(title) <= group.absolute_position().x, "the name stops before the group");
+    }
+
+    #[test]
+    fn the_focus_ring_shows_only_with_keyboard_focus() {
+        let window = new_window();
+        show(&window);
+        apply_inputs(&window, all_on());
+        let rings = || by_id(&window, "HeaderButton::ring").len();
+        assert_eq!(rings(), 0);
+
+        hover(&window, &header_button(&window, "Mark All Read").scope);
+        assert_eq!(rings(), 0, "hover shows no ring");
+        click(&header_button(&window, "Mark All Read").scope);
+        assert_eq!(rings(), 0, "a click gives no keyboard focus");
+
+        tab_to_mark_all_read(&window);
+        assert_eq!(rings(), 1);
+        tab(&window, false);
+        assert_eq!(rings(), 0);
     }
 
     #[test]

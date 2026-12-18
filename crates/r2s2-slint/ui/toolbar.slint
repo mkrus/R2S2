@@ -82,7 +82,6 @@ export component Toolbar inherits Rectangle {
     in property <ActionState> refresh-all-action;
     in property <ActionState> refresh-feed-action;
     in property <ActionState> next-unread-action;
-    in property <ActionState> mark-all-read-action;
     in property <ActionState> open-in-browser-action;
     in property <ToolbarTips> tips;
     in property <bool> busy;
@@ -92,7 +91,6 @@ export component Toolbar inherits Rectangle {
     callback refresh-all();
     callback refresh-feed();
     callback next-unread();
-    callback mark-all-read();
     callback open-in-browser();
     // A focused button became disabled.
     callback focus-released();
@@ -174,20 +172,6 @@ export component Toolbar inherits Rectangle {
             description: root.next-unread-action.reason;
             clicked => {
                 root.next-unread();
-            }
-            focus-released => {
-                root.focus-released();
-            }
-        }
-
-        ToolButton {
-            icon: @image-url("icons/lucide/check-check.svg");
-            name: "Mark All Read";
-            tip: root.tips.mark-all-read;
-            enabled: root.mark-all-read-action.enabled;
-            description: root.mark-all-read-action.reason;
-            clicked => {
-                root.mark-all-read();
             }
             focus-released => {
                 root.focus-released();

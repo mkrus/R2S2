@@ -439,7 +439,6 @@ export component AppWindow inherits Window {
             refresh-all-action: root.refresh-all-action;
             refresh-feed-action: root.refresh-feed-action;
             next-unread-action: root.next-unread-action;
-            mark-all-read-action: root.mark-all-read-action;
             open-in-browser-action: root.open-in-browser-action;
             tips: root.toolbar-tips;
             busy: root.sync-running;
@@ -457,9 +456,6 @@ export component AppWindow inherits Window {
             }
             next-unread => {
                 root.next-unread();
-            }
-            mark-all-read => {
-                root.mark-all-read();
             }
             open-in-browser => {
                 root.open-in-browser();
@@ -574,9 +570,17 @@ export component AppWindow inherits Window {
                     header-title: root.list-header-title;
                     header-detail: root.list-header-detail;
                     placeholder: root.list-placeholder;
+                    mark-all-read-action: root.mark-all-read-action;
+                    mark-all-read-tip: root.toolbar-tips.mark-all-read;
                     article-selected(id) => {
                         root.click-pane(1);
                         root.article-selected(id);
+                    }
+                    mark-all-read => {
+                        root.mark-all-read();
+                    }
+                    focus-released => {
+                        scope.focus();
                     }
                 }
             }
