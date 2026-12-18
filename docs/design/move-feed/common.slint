@@ -1,0 +1,550 @@
+// Shared pieces of the move-feed designs.
+// Sample data only: no part of this file touches the app or its database.
+// The rows, offsets and colors are those of crates/r2s2-slint/ui/feed_list.slint.
+import { Palette } from "std-widgets.slint";
+
+export global Sel {
+    out property <color> accent: Palette.accent-background;
+    out property <color> text: root.accent.to-oklch().lightness > 0.58 ? #000000 : #ffffff;
+    out property <color> secondary: Palette.foreground.with-alpha(70%);
+    out property <color> unfocused: Palette.foreground.with-alpha(1).mix(Palette.background.with-alpha(1), 0.12);
+}
+
+// kind: 0 feed, 1 folder, 2 source, 3 the Starred row.
+export struct Row {
+    kind: int,
+    title: string,
+    count: int,
+    indent: int,
+    open: bool,
+}
+
+export global Data {
+    // One source: the header is hidden. Folders at level 0, feeds at level 1.
+    out property <[Row]> one: [
+        { kind: 3, title: "Starred", count: 2, indent: 0, open: true },
+        { kind: 1, title: "Tech", count: 55, indent: 0, open: true },
+        { kind: 0, title: "Hacker News", count: 41, indent: 1, open: true },
+        { kind: 0, title: "Rust Blog", count: 6, indent: 1, open: true },
+        { kind: 0, title: "Slint Blog", count: 8, indent: 1, open: true },
+        { kind: 1, title: "News", count: 23, indent: 0, open: true },
+        { kind: 0, title: "Ars Technica", count: 17, indent: 1, open: true },
+        { kind: 0, title: "BBC News", count: 6, indent: 1, open: true },
+        { kind: 1, title: "Podcasts", count: 12, indent: 0, open: false },
+        { kind: 1, title: "Unfiled", count: 4, indent: 0, open: true },
+        { kind: 0, title: "Daring Fireball", count: 4, indent: 1, open: true },
+    ];
+    // Two sources: the headers show. Folders at level 1, feeds at level 2.
+    out property <[Row]> two: [
+        { kind: 3, title: "Starred", count: 2, indent: 0, open: true },
+        { kind: 2, title: "Local", count: 82, indent: 0, open: true },
+        { kind: 1, title: "Tech", count: 55, indent: 1, open: true },
+        { kind: 0, title: "Hacker News", count: 41, indent: 2, open: true },
+        { kind: 0, title: "Rust Blog", count: 6, indent: 2, open: true },
+        { kind: 1, title: "News", count: 23, indent: 1, open: true },
+        { kind: 0, title: "Ars Technica", count: 17, indent: 2, open: true },
+        { kind: 1, title: "Unfiled", count: 4, indent: 1, open: true },
+        { kind: 0, title: "Daring Fireball", count: 4, indent: 2, open: true },
+        { kind: 2, title: "Feedbin", count: 8, indent: 0, open: true },
+        { kind: 1, title: "Reading", count: 8, indent: 1, open: true },
+        { kind: 0, title: "The Verge", count: 8, indent: 2, open: true },
+    ];
+}
+
+component StarIcon inherits Image {
+    in property <color> tint;
+    source: @image-url("icons/star-filled.svg");
+    colorize: root.tint;
+    image-fit: contain;
+}
+
+// One 32 pixel row of the sidebar, as feed_list.slint draws it.
+component SideRow inherits Rectangle {
+    in property <Row> item;
+    in property <bool> selected: false;
+    in property <bool> focused: false;
+    // Dims the icon and the title only, not the count.
+    in property <float> body-opacity: 1.0;
+    property <bool> on-accent: root.selected && root.focused;
+    property <color> fg: root.on-accent ? Sel.text : Palette.foreground;
+    property <color> sec: root.on-accent ? Sel.text : Sel.secondary;
+    property <length> cx: 8px + (root.item.kind == 0 ? (root.item.indent - 1) * 12px + 38px : root.item.indent * 12px);
+    property <length> title-x: root.item.kind == 3 ? 60px : root.item.kind == 0 ? root.cx + 24px : root.item.kind == 1 ? root.cx + 52px : root.cx + 28px;
+    property <length> count-w: root.item.count > 0 ? cnt.preferred-width + 8px : 0px;
+    property <color> tile: root.on-accent ? Sel.text.with-alpha(6%) : Palette.foreground.with-alpha(root.selected ? 8% : 12%);
+    height: 32px;
+
+    Rectangle {
+        x: 6px;
+        y: 1px;
+        width: parent.width - 12px;
+        height: parent.height - 2px;
+        border-radius: 6px;
+        background: !root.selected ? transparent : root.focused ? Palette.accent-background : Sel.unfocused;
+    }
+
+    if root.item.kind == 1 || root.item.kind == 2 : Image {
+        x: root.cx + 5px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: root.item.open ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+        colorize: root.sec;
+    }
+    if root.item.kind == 1 : Image {
+        x: root.cx + 28px;
+        y: 6px;
+        width: 20px;
+        height: 20px;
+        source: @image-url("icons/folder.svg");
+        colorize: root.sec;
+    }
+    if root.item.kind == 0 : Rectangle {
+        x: root.cx;
+        y: 6px;
+        width: 20px;
+        height: 20px;
+        border-radius: 5px;
+        background: root.tile;
+        opacity: root.body-opacity;
+        Image {
+            width: 11px;
+            height: 11px;
+            source: @image-url("icons/rss.svg");
+            colorize: root.on-accent ? Sel.text : Sel.secondary;
+        }
+    }
+    if root.item.kind == 3 : Rectangle {
+        x: 36px;
+        y: 6px;
+        width: 20px;
+        height: 20px;
+        border-radius: 5px;
+        background: root.tile;
+        StarIcon {
+            width: 14px;
+            height: 14px;
+            tint: root.on-accent ? Sel.text : Sel.secondary;
+        }
+    }
+    Text {
+        x: root.title-x;
+        width: max(0px, parent.width - root.title-x - 12px - root.count-w);
+        text: root.item.title;
+        opacity: root.body-opacity;
+        font-size: root.item.kind == 2 ? 14px : 13px;
+        font-weight: root.item.kind == 2 ? 800 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+        color: root.fg;
+    }
+    cnt := Text {
+        x: parent.width - 12px - self.preferred-width;
+        text: root.item.count > 0 ? "\{root.item.count}" : "";
+        font-size: 12px;
+        vertical-alignment: center;
+        color: root.sec;
+    }
+}
+
+// The arrow, and the arrow with the system no-drop badge. A mock of the pointer.
+export component Pointer inherits Rectangle {
+    in property <bool> refused: false;
+    width: 24px;
+    height: 24px;
+    Path {
+        width: 14px;
+        height: 20px;
+        viewbox-width: 14;
+        viewbox-height: 20;
+        commands: "M 1 1 L 1 16 L 5 12.5 L 8 19 L 10.5 18 L 7.5 11.5 L 12.5 11.5 Z";
+        fill: #000000;
+        stroke: #ffffff;
+        stroke-width: 1px;
+    }
+    if root.refused : Rectangle {
+        x: 10px;
+        y: 11px;
+        width: 13px;
+        height: 13px;
+        border-radius: 7px;
+        background: #ffffff;
+        border-width: 2px;
+        border-color: #d13438;
+        Path {
+            width: 7px;
+            height: 7px;
+            viewbox-width: 7;
+            viewbox-height: 7;
+            commands: "M 0.5 6.5 L 6.5 0.5";
+            stroke: #d13438;
+            stroke-width: 2px;
+        }
+    }
+}
+
+// The drag image. kind 1: none. kind 2: one static glyph. kind 3: a bitmap of the row.
+component Ghost inherits Rectangle {
+    in property <int> kind: 1;
+    in property <string> title;
+    if root.kind == 2 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        background: #6b6b6b;
+        opacity: 0.92;
+        Image {
+            width: 16px;
+            height: 16px;
+            source: @image-url("icons/rss.svg");
+            colorize: #ffffff;
+        }
+    }
+    if root.kind == 3 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 158px;
+        height: 30px;
+        border-radius: 6px;
+        background: Palette.alternate-background;
+        border-width: 1px;
+        border-color: Palette.border;
+        opacity: 0.92;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #00000040;
+        drop-shadow-offset-y: 2px;
+        Rectangle {
+            x: 8px;
+            y: 5px;
+            width: 20px;
+            height: 20px;
+            border-radius: 5px;
+            background: Palette.foreground.with-alpha(12%);
+            Image {
+                width: 11px;
+                height: 11px;
+                source: @image-url("icons/rss.svg");
+                colorize: Sel.secondary;
+            }
+        }
+        Text {
+            x: 36px;
+            text: root.title;
+            font-size: 13px;
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+    }
+}
+
+// A sidebar with its caption.
+// design: -1 no target mark, 0 A (ring on the folder row), 1 B (ring on the block), 2 C (bar and tint on the block).
+// first and count: the rows of the target block. For A, only the folder row counts.
+export component Panel inherits Rectangle {
+    in property <[Row]> rows: Data.one;
+    in property <int> design: -1;
+    in property <int> first: -1;
+    in property <int> count: 1;
+    in property <int> sel: -1;
+    in property <bool> focused: true;
+    in property <int> scroll: 0;
+    in property <int> dim: -1;
+    in property <int> ptr-row: -1;
+    in property <bool> refused: false;
+    in property <int> ghost: 1;
+    in property <string> ghost-title: "Ars Technica";
+    in property <string> caption;
+    in property <length> pane-h: 52px + 6px + root.rows.length * 32px + 6px;
+    in property <color> ring: Palette.accent-background;
+    // Draws the 14 pixel overlay scrollbar over the list.
+    in property <bool> bar: false;
+    in property <bool> bar-hover: false;
+    in property <float> dim-opacity: 0.4;
+    // Dim the title and the icon only.
+    in property <bool> dim-body: false;
+    property <length> first-top: (root.first - root.scroll) * 32px;
+    property <bool> first-on-accent: root.sel == root.first && root.focused;
+    width: 260px;
+    height: root.pane-h + 56px;
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.pane-h;
+        background: Palette.background;
+        border-width: 1px;
+        border-color: Palette.border;
+
+        Rectangle {
+            y: 0px;
+            height: 52px;
+            background: Palette.alternate-background;
+            VerticalLayout {
+                alignment: center;
+                padding-left: 12px;
+                Text { text: "Feeds"; font-size: 13px; font-weight: 700; color: Palette.foreground; }
+                Text { text: "118 unread"; font-size: 12px; color: Sel.secondary; }
+            }
+        }
+
+        Rectangle {
+            y: 58px;
+            height: parent.height - 58px - 1px;
+            x: 1px;
+            width: parent.width - 2px;
+            clip: true;
+
+            // The tint sits under the rows, so the text stays on a plain fill.
+            if root.design == 0 && root.first >= 0 && root.sel != root.first : Rectangle {
+                x: 6px;
+                y: root.first-top + 1px;
+                width: parent.width - 12px;
+                height: 30px;
+                border-radius: 6px;
+                background: Palette.accent-background.with-alpha(14%);
+            }
+            if root.design == 1 && root.first >= 0 : Rectangle {
+                x: 6px;
+                y: root.first-top + 1px;
+                width: parent.width - 12px;
+                height: root.count * 32px - 2px;
+                border-radius: 6px;
+                background: Palette.accent-background.with-alpha(10%);
+            }
+            if root.design == 2 && root.first >= 0 : Rectangle {
+                x: 6px;
+                y: root.first-top + 1px;
+                width: parent.width - 12px;
+                height: root.count * 32px - 2px;
+                border-radius: 6px;
+                background: Palette.accent-background.with-alpha(12%);
+            }
+
+            for r[i] in root.rows : SideRow {
+                y: (i - root.scroll) * 32px;
+                width: parent.width;
+                item: r;
+                selected: i == root.sel;
+                focused: root.focused;
+                opacity: i == root.dim && !root.dim-body ? root.dim-opacity : 1.0;
+                body-opacity: i == root.dim && root.dim-body ? root.dim-opacity : 1.0;
+            }
+
+            // A: the ring is the border of the row. It is the selected-row text color on an accent row.
+            if root.design == 0 && root.first >= 0 : Rectangle {
+                x: 6px;
+                y: root.first-top + 1px;
+                width: parent.width - 12px;
+                height: 30px;
+                border-radius: 6px;
+                border-width: 2px;
+                border-color: root.first-on-accent ? Sel.text : root.ring;
+            }
+            // B: the ring is outside the 6 pixel inset, with a 2 pixel gap to the rows.
+            if root.design == 1 && root.first >= 0 : Rectangle {
+                x: 2px;
+                y: root.first-top - 1px;
+                width: parent.width - 4px;
+                height: root.count * 32px + 2px;
+                border-radius: 9px;
+                border-width: 2px;
+                border-color: root.ring;
+            }
+            // C: a 3 pixel bar in the inset, left of the rows.
+            if root.design == 2 && root.first >= 0 : Rectangle {
+                x: 1px;
+                y: root.first-top + 1px;
+                width: 3px;
+                height: root.count * 32px - 2px;
+                border-radius: 1.5px;
+                background: root.ring;
+            }
+            // At rest, a thin thumb only. On hover, a 14 pixel track and the thumb.
+            if root.bar && root.bar-hover : Rectangle {
+                x: parent.width - 14px;
+                width: 14px;
+                background: Palette.alternate-background.with-alpha(85%);
+            }
+            if root.bar : Rectangle {
+                x: parent.width - 4px - self.width;
+                y: 6px;
+                width: root.bar-hover ? 6px : 2px;
+                height: 130px;
+                border-radius: 3px;
+                background: Palette.foreground.with-alpha(45%);
+            }
+        }
+    }
+
+    if root.ptr-row >= 0 : Pointer {
+        x: parent.width * 0.62;
+        y: 58px + (root.ptr-row - root.scroll) * 32px + 14px;
+        refused: root.refused;
+    }
+    if root.ptr-row >= 0 && root.ghost > 1 : Ghost {
+        x: root.ghost == 3 ? parent.width * 0.62 - 120px : parent.width * 0.62 + 14px;
+        y: 58px + (root.ptr-row - root.scroll) * 32px + 30px;
+        kind: root.ghost;
+        title: root.ghost-title;
+    }
+
+    Text {
+        x: 2px;
+        y: root.pane-h + 6px;
+        width: parent.width - 4px;
+        height: 48px;
+        text: root.caption;
+        wrap: word-wrap;
+        font-size: 12px;
+        color: Palette.foreground;
+        vertical-alignment: top;
+    }
+}
+
+// ---- Menus. A mock of the Fluent popup: the app sets only the titles, the order and the enabled flags.
+
+export struct Entry {
+    title: string,
+    enabled: bool,
+    sub: bool,
+    hover: bool,
+    sep: bool,
+}
+
+export component Popup inherits Rectangle {
+    in property <[Entry]> entries;
+    in property <length> menu-w: 190px;
+    width: root.menu-w;
+    height: 8px + root.entries.length * 32px;
+    background: Palette.alternate-background;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Palette.border;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000050;
+    drop-shadow-offset-y: 4px;
+    for e[i] in root.entries : Rectangle {
+        x: 4px;
+        y: 4px + i * 32px;
+        width: parent.width - 8px;
+        height: 32px;
+        if e.sep : Rectangle {
+            y: 15px;
+            height: 1px;
+            background: Palette.border;
+        }
+        if !e.sep : Rectangle {
+            border-radius: 4px;
+            background: e.hover ? Palette.foreground.with-alpha(8%) : transparent;
+            Text {
+                x: 10px;
+                text: e.title;
+                font-size: 13px;
+                vertical-alignment: center;
+                color: e.enabled ? Palette.foreground : Palette.foreground.with-alpha(38%);
+            }
+            if e.sub : Image {
+                x: parent.width - 26px;
+                y: (parent.height - self.height) / 2;
+                width: 14px;
+                height: 14px;
+                source: @image-url("icons/chevron-right.svg");
+                colorize: e.enabled ? Palette.foreground : Palette.foreground.with-alpha(38%);
+            }
+        }
+    }
+}
+
+export global More {
+    // A folder taller than the view.
+    out property <[Row]> tall: [
+        { kind: 3, title: "Starred", count: 2, indent: 0, open: true },
+        { kind: 1, title: "Tech", count: 96, indent: 0, open: true },
+        { kind: 0, title: "Hacker News", count: 41, indent: 1, open: true },
+        { kind: 0, title: "Rust Blog", count: 6, indent: 1, open: true },
+        { kind: 0, title: "Slint Blog", count: 8, indent: 1, open: true },
+        { kind: 0, title: "LWN", count: 5, indent: 1, open: true },
+        { kind: 0, title: "Phoronix", count: 9, indent: 1, open: true },
+        { kind: 0, title: "Julia Evans", count: 2, indent: 1, open: true },
+        { kind: 0, title: "Dan Luu", count: 1, indent: 1, open: true },
+        { kind: 0, title: "Simon Willison", count: 12, indent: 1, open: true },
+        { kind: 0, title: "Fasterthanlime", count: 3, indent: 1, open: true },
+        { kind: 0, title: "The Verge", count: 7, indent: 1, open: true },
+        { kind: 0, title: "Daring Fireball", count: 4, indent: 1, open: true },
+        { kind: 0, title: "Lobsters", count: 14, indent: 1, open: true },
+        { kind: 0, title: "Ars Technica", count: 17, indent: 1, open: true },
+        { kind: 1, title: "News", count: 23, indent: 0, open: true },
+    ];
+    // Long titles, for a 180 pixel sidebar.
+    out property <[Row]> long: [
+        { kind: 3, title: "Starred", count: 2, indent: 0, open: true },
+        { kind: 1, title: "Design and Development", count: 55, indent: 0, open: true },
+        { kind: 0, title: "Simon Willison's Weblog", count: 12, indent: 1, open: true },
+        { kind: 0, title: "The Verge - All Posts", count: 7, indent: 1, open: true },
+        { kind: 1, title: "News", count: 23, indent: 0, open: true },
+        { kind: 0, title: "Ars Technica", count: 17, indent: 1, open: true },
+    ];
+}
+
+export global Menus {
+    // The feed is in Unfiled: Unfiled is the disabled entry.
+    out property <[Entry]> targets-unfiled: [
+        { title: "Tech", enabled: true, sub: false, hover: false, sep: false },
+        { title: "News", enabled: true, sub: false, hover: false, sep: false },
+        { title: "Podcasts", enabled: true, sub: false, hover: false, sep: false },
+        { title: "Unfiled", enabled: false, sub: false, hover: false, sep: false },
+    ];
+    // A source with no folder: the one entry is the disabled Unfiled.
+    out property <[Entry]> targets-none: [
+        { title: "Unfiled", enabled: false, sub: false, hover: false, sep: false },
+    ];
+    // Starred row or nothing selected.
+    out property <[Entry]> edit-off: [
+        { title: "Rename Folder…", enabled: false, sub: false, hover: false, sep: false },
+        { title: "Remove Feed", enabled: false, sub: false, hover: false, sep: false },
+        { title: "Move to Folder", enabled: false, sub: true, hover: false, sep: false },
+        { title: "Remove Source", enabled: false, sub: false, hover: false, sep: false },
+    ];
+    // A source (not Local) is selected.
+    out property <[Entry]> edit-source: [
+        { title: "Rename Folder…", enabled: false, sub: false, hover: false, sep: false },
+        { title: "Remove Feed", enabled: false, sub: false, hover: false, sep: false },
+        { title: "Move to Folder", enabled: false, sub: true, hover: false, sep: false },
+        { title: "Remove Source", enabled: true, sub: false, hover: true, sep: false },
+    ];
+    // The folders of the source of Ars Technica, in sidebar order, then Unfiled.
+    out property <[Entry]> targets: [
+        { title: "Tech", enabled: true, sub: false, hover: false, sep: false },
+        { title: "News", enabled: false, sub: false, hover: false, sep: false },
+        { title: "Podcasts", enabled: true, sub: false, hover: false, sep: false },
+        { title: "Unfiled", enabled: true, sub: false, hover: false, sep: false },
+    ];
+    out property <[Entry]> targets-sep: [
+        { title: "Tech", enabled: true, sub: false, hover: false, sep: false },
+        { title: "News", enabled: false, sub: false, hover: false, sep: false },
+        { title: "Podcasts", enabled: true, sub: false, hover: false, sep: false },
+        { title: "", enabled: true, sub: false, hover: false, sep: true },
+        { title: "Unfiled", enabled: true, sub: false, hover: false, sep: false },
+    ];
+    out property <[Entry]> context: [
+        { title: "Remove Feed", enabled: true, sub: false, hover: false, sep: false },
+        { title: "Move to Folder", enabled: true, sub: true, hover: true, sep: false },
+    ];
+    // A feed is selected.
+    out property <[Entry]> edit-feed: [
+        { title: "Rename Folder…", enabled: false, sub: false, hover: false, sep: false },
+        { title: "Remove Feed", enabled: true, sub: false, hover: false, sep: false },
+        { title: "Move to Folder", enabled: true, sub: true, hover: true, sep: false },
+        { title: "Remove Source", enabled: false, sub: false, hover: false, sep: false },
+    ];
+    // A folder is selected.
+    out property <[Entry]> edit-folder: [
+        { title: "Rename Folder…", enabled: true, sub: false, hover: true, sep: false },
+        { title: "Remove Feed", enabled: false, sub: false, hover: false, sep: false },
+        { title: "Move to Folder", enabled: false, sub: true, hover: false, sep: false },
+        { title: "Remove Source", enabled: false, sub: false, hover: false, sep: false },
+    ];
+}

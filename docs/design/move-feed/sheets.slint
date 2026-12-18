@@ -1,0 +1,64 @@
+// The states of one target mark. design: 0 A, 1 B, 2 C.
+import { Palette } from "std-widgets.slint";
+import { Panel, Data, More } from "common.slint";
+
+export component TargetsBase inherits Window {
+    in property <int> design: 0;
+    width: 830px;
+    height: 984px;
+    background: Palette.alternate-background;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 12px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Panel { design: root.design; first: 1; count: 4; sel: 6; ptr-row: 1; caption: "1. Over the Tech folder row. The dragged feed, Ars Technica, is the selected row."; }
+            Panel { design: root.design; first: 1; count: 4; sel: 6; ptr-row: 3; caption: "2. Over Rust Blog, a feed row inside Tech. It counts as a drop on Tech."; }
+            Panel { design: root.design; first: 8; count: 1; sel: 6; ptr-row: 8; caption: "3. Over Podcasts, a collapsed folder. The drop expands it."; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Panel { design: root.design; first: 9; count: 2; sel: 6; ptr-row: 9; caption: "4. Over the Unfiled folder row, which shows while it has feeds."; }
+            Panel { design: root.design; first: 1; count: 4; sel: 1; ptr-row: 1; caption: "5. The target Tech is the selected row, and the sidebar has focus (accent)."; }
+            Panel { design: root.design; first: 1; count: 4; sel: 1; focused: false; ptr-row: 1; caption: "6. The target Tech is the selected row, and another pane has focus (gray)."; }
+        }
+    }
+}
+
+export component EdgeBase inherits Window {
+    in property <int> design: 0;
+    width: 960px;
+    height: 540px;
+    background: Palette.alternate-background;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        alignment: start;
+        Panel { width: 180px; design: root.design; first: 1; count: 4; sel: 6; ptr-row: 1; caption: "7. Sidebar at its 180 pixel minimum, over the folder row."; }
+        Panel { width: 180px; design: root.design; first: 1; count: 4; sel: 6; ptr-row: 3; caption: "8. At 180 pixels, over a feed row."; }
+        Panel { width: 260px; pane-h: 320px; scroll: 2; design: root.design; first: 1; count: 4; sel: 6; ptr-row: 3; caption: "9. The list is scrolled: the Tech row is above the top, and the pointer is on Rust Blog."; }
+        Panel { width: 260px; rows: Data.two; design: root.design; first: 2; count: 3; sel: 6; ptr-row: 2; caption: "10. Two sources. Over Tech of Local; the Ars Technica feed is from the same source."; }
+    }
+}
+
+// Neighbors, a tall folder and long titles.
+export component MoreBase inherits Window {
+    in property <int> design: 0;
+    width: 1570px;
+    height: 500px;
+    background: Palette.alternate-background;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        alignment: start;
+        Panel { design: root.design; first: 1; count: 4; sel: 0; ptr-row: 3; caption: "11. The Starred row, just above the block, is selected."; }
+        Panel { design: root.design; first: 1; count: 4; sel: 4; ptr-row: 3; caption: "12. The last row of the block, Slint Blog, is selected."; }
+        Panel { design: root.design; first: 1; count: 4; sel: 5; ptr-row: 3; caption: "13. News, the row just below the block, is selected."; }
+        Panel { rows: More.tall; pane-h: 352px; bar: true; design: root.design; first: 1; count: 15; sel: -1; ptr-row: 5; caption: "14. A folder of 14 feeds, taller than the view. The scrollbar at rest: a thin thumb."; }
+        Panel { rows: More.tall; pane-h: 352px; bar: true; bar-hover: true; design: root.design; first: 1; count: 15; sel: -1; ptr-row: 5; caption: "15. The same, with the pointer on the scrollbar: the 14 pixel track shows over the ring."; }
+        Panel { width: 180px; rows: More.long; design: root.design; first: 1; count: 3; sel: 5; ptr-row: 2; caption: "16. At 180 pixels, long titles are cut."; }
+    }
+}

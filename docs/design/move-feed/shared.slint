@@ -1,0 +1,121 @@
+// States and menus that are the same in every design.
+import { Palette } from "std-widgets.slint";
+import { Panel, Data, Popup, Menus, Sel } from "common.slint";
+
+component Note inherits Text {
+    font-size: 12px;
+    color: Palette.foreground;
+    wrap: word-wrap;
+}
+
+// A refused target shows no mark. Only the pointer changes.
+export component Refused inherits Window {
+    width: 1100px;
+    height: 556px;
+    background: Palette.alternate-background;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        alignment: start;
+        Panel { sel: 6; ptr-row: 0; refused: true; caption: "1. Over the Starred row. It is not a target."; }
+        Panel { rows: Data.two; sel: 6; ptr-row: 9; refused: true; caption: "2. Over the Feedbin source header. A source header is not a target."; }
+        Panel { rows: Data.two; sel: 6; ptr-row: 10; refused: true; caption: "3. Over Reading, a folder of another source. A move across sources is refused."; }
+        Panel { sel: 6; ptr-row: 5; refused: true; caption: "4. Over News, the folder that holds the feed. A drop there does nothing, and so does a drop on its feed rows."; }
+    }
+}
+
+// The dragged row and the drag image. The target mark is design A's.
+// The dragged feed is not selected unless a panel says so: a drag does not select.
+export component Dragged inherits Window {
+    width: 830px;
+    height: 2436px;
+    background: Palette.alternate-background;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 12px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Panel { design: 0; first: 1; sel: 2; ptr-row: 1; caption: "1. A plain row. Another row, Hacker News, is selected. No mark on the dragged row."; }
+            Panel { design: 0; first: 1; sel: 2; dim: 6; ptr-row: 1; caption: "2. The same, with the dragged row dimmed to 40%."; }
+            Panel { design: 0; first: 1; sel: 6; focused: false; dim: 6; ptr-row: 1; caption: "3. The dragged row is the gray selected row of an unfocused sidebar, dimmed."; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Panel { design: 0; first: 1; sel: 6; dim: 6; ptr-row: 1; caption: "4. The dragged row is the accent selected row, dimmed."; }
+            Panel { design: 0; first: 1; sel: 2; ptr-row: 1; ghost: 2; caption: "5. Outside the spec unless asked: one static glyph as the drag image."; }
+            Panel { design: 0; first: 1; sel: 2; dim: 6; ptr-row: 1; ghost: 3; caption: "6. Outside the spec unless asked: a bitmap of the row as the drag image."; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Panel { design: 0; first: 1; sel: 2; dim: 6; dim-opacity: 0.6; ptr-row: 1; caption: "7. A lighter dim, 60%, on a plain row."; }
+            Panel { design: 0; first: 1; sel: 2; dim: 6; dim-opacity: 0.7; ptr-row: 1; caption: "8. A lighter dim, 70%, on a plain row."; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Panel { design: 0; first: 1; sel: 2; dim: 6; dim-opacity: 0.85; ptr-row: 1; caption: "9. A dim of 85% on the whole row, on a plain row."; }
+            Panel { design: 0; first: 1; sel: 2; dim: 6; dim-opacity: 0.4; dim-body: true; ptr-row: 1; caption: "10. A dim of 40% on the icon and the title only. The count is not dimmed."; }
+            Panel { design: 0; first: 1; sel: 2; dim: 6; dim-opacity: 0.7; dim-body: true; ptr-row: 1; caption: "11. A dim of 70% on the icon and the title only. The count is not dimmed."; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Panel { design: 0; first: 1; sel: 6; dim: 6; dim-opacity: 0.7; dim-body: true; ptr-row: 1; caption: "12. The recommended dim, 70% on the icon and the title, on the dragged feed when it is the accent selected row."; }
+            Panel { design: 0; first: 1; sel: 6; focused: false; dim: 6; dim-opacity: 0.7; dim-body: true; ptr-row: 1; caption: "13. The same, on the gray selected row of an unfocused sidebar."; }
+        }
+    }
+}
+
+export component MenuContext inherits Window {
+    width: 880px;
+    height: 520px;
+    background: Palette.alternate-background;
+    Panel { x: 12px; y: 12px; sel: 2; ptr-row: 6; caption: "Right click on Ars Technica. The selection stays on Hacker News."; }
+    Popup { x: 178px; y: 280px; entries: Menus.context; }
+    Popup { x: 364px; y: 280px; entries: Menus.targets; }
+    Note { x: 364px; y: 424px; width: 230px; text: "The spec as written: the folders in sidebar order, then Unfiled. The folder that holds the feed, News, is disabled."; }
+    Popup { x: 620px; y: 280px; entries: Menus.targets-sep; }
+    Note { x: 620px; y: 460px; width: 240px; text: "Variant: a separator before Unfiled."; }
+}
+
+component MenuBar inherits Rectangle {
+    height: 32px;
+    background: Palette.alternate-background;
+    Rectangle { x: 40px; y: 4px; width: 40px; height: 24px; border-radius: 4px; background: Palette.foreground.with-alpha(8%); }
+    Text { x: 12px; text: "File"; font-size: 13px; vertical-alignment: center; color: Palette.foreground; }
+    Text { x: 49px; text: "Edit"; font-size: 13px; vertical-alignment: center; color: Palette.foreground; }
+    Text { x: 100px; text: "View"; font-size: 13px; vertical-alignment: center; color: Palette.foreground; }
+    Text { x: 148px; text: "Article"; font-size: 13px; vertical-alignment: center; color: Palette.foreground; }
+}
+
+export component MenuEdit inherits Window {
+    width: 880px;
+    height: 470px;
+    background: Palette.background;
+    MenuBar { x: 0px; y: 0px; width: parent.width; }
+    Note { x: 280px; y: 44px; width: 300px; text: "A feed is selected (Ars Technica)."; }
+    Popup { x: 40px; y: 34px; entries: Menus.edit-feed; }
+    Popup { x: 226px; y: 98px; entries: Menus.targets; }
+    Popup { x: 440px; y: 98px; entries: Menus.targets-sep; }
+    Note { x: 440px; y: 274px; width: 240px; text: "Variant: a separator before Unfiled."; }
+    Note { x: 280px; y: 330px; width: 300px; text: "A folder is selected (Tech): Move to Folder is disabled and shows no reason."; }
+    MenuBar { x: 0px; y: 286px; width: parent.width; }
+    Popup { x: 40px; y: 320px; entries: Menus.edit-folder; }
+}
+
+// Menus for the states that the first sheets leave out.
+export component MenuMore inherits Window {
+    width: 880px;
+    height: 400px;
+    background: Palette.background;
+    Note { x: 12px; y: 8px; width: 400px; text: "Move to Folder submenu, a feed that is in Unfiled (left), and a feed of a source with no folder (right)."; }
+    Popup { x: 12px; y: 48px; entries: Menus.targets-unfiled; }
+    Popup { x: 230px; y: 48px; entries: Menus.targets-none; menu-w: 150px; }
+    Note { x: 450px; y: 8px; width: 400px; text: "Edit menu with the Starred row or nothing selected (left), and a source selected (right)."; }
+    Popup { x: 450px; y: 48px; entries: Menus.edit-off; }
+    Popup { x: 660px; y: 48px; entries: Menus.edit-source; }
+}
