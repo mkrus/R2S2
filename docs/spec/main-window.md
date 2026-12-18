@@ -290,6 +290,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Removing a source clears the selection on screen, and the saved keys `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
   It does so only when the selection is that source, or one of its folders or feeds.
   Removing a source that holds no part of the selection leaves the selection as it is.
+- Removing a feed, or a source with that feed, removes its articles too, starred ones included.
+  Removing a feed deletes its articles through the foreign key.
+  Removing a source deletes its feeds, and their articles go the same way.
 - When a removal leaves one source, its header hides.
   If that source itself is selected, the selection clears.
   A selected folder or feed of that source stays selected.
@@ -545,6 +548,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Saving a fetch
 
+- A sync keeps `is_read` and `is_starred` of an article that it updates.
+  A new article is unread and unstarred.
 - The sync saves the articles of a 200 and the values of the feed from it in one transaction.
   The values are the title, `site_url`, `ETag`, `Last-Modified` and the time of the last fetch (`last_fetched_at`).
   Either all of them are stored, or none.
@@ -792,3 +797,144 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The row height of 90 pixels, the fill colors and the selected-row text colors stay.
   It changes the Article list line "The unread dot sits in a narrow gutter before the icon, or before the text when the row has no icon", for the position of the gutter.
   The icon size and the gutter and dot sizes in the design record of the Feed icons section stay, and its positions move as stated here.
+- **Not built**: The Article menu has two more items, Star and Mark as Unread, with the bare keys S and U.
+  This rule applies after the O rule above, so the lines named here read "N, L, O, S and U" where they name keys.
+  The items act on the open article, and both are disabled with no article open.
+  They are toggles, with no check mark, and the title names what the item does.
+  The S item is "Star" on an article that is not starred, and "Unstar" on a starred one.
+  The U item is "Mark as Unread" on a read article, and "Mark as Read" on an unread one.
+  With no article open, the titles are "Star" and "Mark as Unread".
+  The key does the same as the item, and does nothing while the item is disabled.
+  S and U work in every pane, and while a toolbar button, a header button or a splitter has keyboard focus.
+  They do not fire while a text field of a dialog has focus.
+  They do not change the focused pane or the selection.
+  The window has no toolbar button and no header button for them, so no tooltip gives a reason.
+  It adds two bullets to the Keyboard section.
+  "S runs Star: it stars the open article, or unstars it when it is starred.
+  It does nothing while Star is disabled."
+  "U runs Mark as Unread: it sets the open article unread, or read when it is unread.
+  It does nothing while Mark as Unread is disabled."
+  It changes these lines.
+  Menu bar: "Article holds Next Unread (N), Mark All Read (L) and Open in Browser" also lists Star (S) and Mark as Unread (U).
+  Menu bar: "N and L are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding" also names S and U.
+  Menu bar: "Neither key fires while a text field of a dialog has focus" also covers S and U.
+  Menu bar: "Each shortcut uses `Control`, which Slint maps to Command on macOS, except N and L" also excepts S and U.
+  Toolbar: "N and L also work while a splitter has focus" also names S and U.
+  Actions: "Star, mark as unread and search are not part of this area" leaves out star and mark as unread, and the list of actions above it gains Star and Mark as Unread.
+- **Not built**: Mark as Unread on the open article sets it unread, and Mark as Read sets it read.
+  Both are saved at once, as Star is.
+  The article stays open, and the article view does not change.
+  Its row gets the unread look, or the read look.
+  Every unread count in the sidebar changes at once.
+  Those are the counts of its feed, its folder and its source.
+  They are also the count of the Starred row, when the article is starred, and the total.
+  The count in the list header, and the count of the selected row, change when the article counts in the list.
+  So the Layout line "It is the same number as the count of the selected row in the sidebar." stays true.
+  The rule for an unstarred row that stays in the Starred list is in its own bullet below.
+  The Article list line "While the list shows unread articles only, an article that becomes read stays in the list." stays true for an article that Mark as Read sets read.
+- **Not built**: An article that Mark as Unread sets unread stays unread while it is open.
+  Being open does not mark it read, and it stays unread when another article opens.
+  A click on its own row, a key step onto it, or Mark All Read marks it read.
+  Mark All Read selects no article on the Starred row.
+  It marks the open article read.
+  It changes the Article list line "A click on a row selects the article and marks it read." to two sentences.
+  "A click on a row selects the article and marks it read, the open row and an unstarred row that stays in the Starred list included."
+  "A row of the list that the user steps onto, by J, K, Down Arrow or Up Arrow, does the same."
+- **Not built**: The restore at start opens the saved article and never changes its read state.
+  It changes the Sidebar line "After a restart, the saved article is in the list although it is read, in its place by date."
+  The line then reads "After a restart, the saved article is in the list in its place by date, read or unread as the user left it."
+  It changes the Sidebar line "The restore opens it." to "The restore opens it, and its read state stays as saved."
+- **Not built**: Next Unread never selects the open article.
+  Today its scan of the list wraps and ends on the open article, which is always read.
+  The scan now skips the open article.
+  The search of the next row does too: a row is a candidate only when it holds an unread article other than the open one.
+  With another unread article in the list, N selects it, the wrap included.
+  With none in the list and unread articles elsewhere, N goes on to the next row with unread articles, as it does today.
+  It never goes back to the open article.
+  With no other unread article anywhere, N and the menu item stay enabled, because an unread article exists, and do nothing.
+  On the Starred row, N stays in the Starred list.
+  It changes the Keyboard line "It looks in the article list first, then in the next feed or folder with unread articles." to add "It never selects the open article."
+  It changes the Actions line "Next Unread is disabled when no article in any feed is unread." to add "With the Starred row selected, it is disabled when no starred article is unread."
+- **Not built**: Star sets `is_starred` on the open article, and Unstar clears it.
+  The change is saved at once.
+  A starred article shows a star in its article list row, and in the article view.
+  The UI design step draws the look.
+  The star in the article view is exposed to assistive technology as "Starred", and does not rely on color or shape alone.
+  The UI design step decides the element.
+  Star and Unstar change the unread count of the Starred row at once, when the article is unread.
+  The accessible description of a row that is starred has these parts in order.
+  They are "Unread" on an unread row, "Starred", the feed name, then the time or date.
+  It changes the Article list line "Its accessible description is the feed name and the time or date, after "Unread" on an unread row."
+- **Not built**: While the Starred list shows an article that Unstar clears, its row stays, shown unstarred.
+  The Article list lines "While the list shows unread articles only, an article that becomes read stays in the list." and "When the filter changes to unread articles only, the open article keeps its row." stay true for the Starred list.
+  While the unstarred article is the open article, a use of the filter keeps its row, and J and K step on from it.
+  When it is no longer the open article, the row leaves the list at the next use of the filter.
+  Both leave the list at the next selection of a sidebar row.
+  The open article stays in the view.
+  That row does not count in the list header count or the Starred count, and N skips it.
+  So Mark as Unread and Mark as Read on it change no Starred count and no header count.
+  Its feed, folder, source and total counts do change.
+  It changes the Layout line "The count is the unread articles in the list shown." to "The count is the unread articles in the list shown, not counting an unstarred row that stays in the Starred list."
+  Star on that row stars it again, and it counts again.
+  A sync keeps that row, as a sync keeps a kept read article.
+  Removing a feed or a source removes that row only when the article belongs to the removed feed or source.
+- **Not built**: The sidebar has a fixed row "Starred" above the first source.
+  The row is there with one source and with several, and with no feeds.
+  With no feeds, the row stays at the top, and the text "No feeds yet. Use Add Feed or Import OPML." shows below it.
+  It is outside every source, has no chevron and no context menu, and a collapsed source never hides it.
+  The Starred row is a row of its own kind, not a feed, a folder or a source.
+  A click on it selects it, and shows the starred articles of every feed, read ones too.
+  The click opens the first unread article of the list, else the top article, as a click on a feed row does.
+  The row shows its unread count, hidden at zero.
+  The count is the unread starred articles over all feeds.
+  The total unread count in the sidebar header does not include the Starred count, so no article counts twice.
+  A key step in the sidebar can select the row: it is the first row in the order of Up Arrow, Down Arrow, J and K.
+  The row is selectable for accessibility and reports its selected state.
+  It looks as a selected feed row does, in the focused pane and in another pane.
+  The UI design step draws the star icon and the row look.
+  It changes the Sidebar line "The sidebar lists sources, folders and feeds as one flat list." to "The sidebar lists the Starred row, then sources, folders and feeds as one flat list."
+  The Sidebar line "A source header shows only when there are two or more sources." stays true, because the Starred row is not a source header.
+  It changes the Layout line "With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."" to "With no feeds, the sidebar shows the Starred row, and below it "No feeds yet. Use Add Feed or Import OPML."".
+- **Not built**: The Starred row acts as a feed row.
+  The list shows all starred articles by default, and the filter button and the filter item work on its list.
+  Each selection of the row sets the default again.
+  The list header shows "Starred" and the unread count of the list.
+  The list is in the order of the other lists: unread articles only is by date, newest first, and all articles is unread first, then by date, newest first.
+  Mark All Read marks every article that the list shows as read, an unstarred row that stays too, and never selects another row.
+  So no row keeps the unread look after L.
+  Next Unread looks only in the Starred list, and is disabled when no starred article is unread, with the reason "No unread articles."
+  N and L never jump from the Starred row to another row, and never jump into it.
+  The Starred row has no context menu, and the existing disabled rules for its kind apply to Refresh Feed, Remove Feed, Rename Folder and Remove Source.
+  With no starred article, the list shows "No starred articles."
+  With starred articles that the filter hides, it shows "No unread articles."
+  Removing a feed while the Starred row is selected reloads the list without that feed's articles, and closes the open article if it belongs to that feed.
+  Removing a source while the Starred row is selected, from the context menu of the source, leaves the Starred row selected and `selected_starred` "true".
+  The list reloads without the articles of that source.
+  The counts follow, and the open article closes if it belongs to that source.
+  The Sidebar line "Removing a source that holds no part of the selection leaves the selection as it is." stays true, because the Starred row is not part of any source.
+  The rows of the Starred list show the feed icon of each article, as for a folder.
+  It changes the Article list line "An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder or a source." to "An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder, a source or the Starred row."
+  It changes the Article list line "A folder shows only its unread articles by default, and a feed shows all its articles." to "A folder shows only its unread articles by default, and a feed and the Starred row show all their articles."
+  The Layout line "With nothing selected, the list shows "Select a feed, folder or source to see its articles."" stays true, because the Starred row is a selection.
+  The Actions line "Mark All Read marks the articles of the selection as read." stays true.
+  Its articles for the Starred row are every article that the list shows, as the Mark All Read rule above says.
+  It changes the Actions line "It then selects the next sidebar row of the same kind with unread articles" to add "With the Starred row selected, it selects no other row."
+  It changes the Keyboard line "L runs Mark All Read: it marks all articles of the selected feed, folder or source as read." to "… of the selected feed, folder, source or the Starred row as read."
+  It changes the Keyboard line "It then jumps to the next row of the same kind with unread articles." to "It then jumps to the next row of the same kind with unread articles, except from the Starred row, where the selection stays."
+- **Not built**: The app saves the selection of the Starred row, and restores it at the next start.
+  The saved key is `selected_starred`, "true" or "false", and a missing or invalid value means "false".
+  Selecting the Starred row sets it to "true", and gives the other selection keys their none values.
+  Selecting any other row sets it to "false".
+  Selecting the Starred row clears `selected_article_id`.
+  The check order of the restore is the feed, then the folder, then the source, then the Starred row.
+  It changes these Sidebar lines.
+  "The app saves the selected source, feed or folder with its source, and the selected article."
+  "The saved keys are `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`."
+  "Selecting a feed, a folder or a source sets the keys of that selection, and gives the other keys their none value."
+  "The app selects the saved selection and article again at the next start."
+  "If more than one saved key is set, it checks the feed first, then the folder, then the source."
+- **Not built**: The remove dialog of Remove Feed and Remove Source names the starred articles that go with the feed or the source, when there are any.
+  With none, the dialog is as it is today.
+  It adds one line with the count, "N starred articles go with it." for 2 or more, and "1 starred article goes with it." for one.
+  The count line comes after the lines that name the feed or the source and say what goes with it, and before the line "This removes it from R2S2 only."
+  The Actions line "A small dialog names the feed or the source that the action acts on, and says what goes with it." stays true, and the count line adds to it.
