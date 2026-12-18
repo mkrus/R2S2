@@ -1,8 +1,9 @@
 use r2s2_core::model::Selection;
+use slint::{Model, ModelRc, VecModel};
 
 use crate::actions::{self, ActionState, Actions};
 use crate::app::AppState;
-use crate::{ActionState as WindowActionState, AppWindow, TipText, ToolbarTips};
+use crate::{ActionState as WindowActionState, AppWindow, MoveTarget, TipText, ToolbarTips};
 
 /// The text of a toolbar tooltip.
 /// The reason is empty while the action can run.
@@ -101,6 +102,7 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_star_action(window_action(a.star));
     window.set_mark_unread_action(window_action(a.mark_unread));
     window.set_remove_feed_action(window_action(a.remove_feed));
+    window.set_move_feed_action(window_action(a.move_feed));
     window.set_rename_folder_action(window_action(a.rename_folder));
     window.set_remove_source_action(window_action(a.remove_source));
     window.set_refresh_all_action(window_action(a.refresh_all));
@@ -125,6 +127,19 @@ pub fn apply_pane_texts(window: &AppWindow, texts: &PaneTexts) {
     window.set_list_placeholder(texts.list_placeholder.as_str().into());
 }
 
+/// Show the move targets in the model that the window holds.
+/// The model changes only when the targets differ, so a refresh does not rebuild a native menu.
+fn set_move_targets(window: &AppWindow, targets: Vec<MoveTarget>) {
+    let shown = window.get_move_targets();
+    if let Some(model) = shown.as_any().downcast_ref::<VecModel<MoveTarget>>() {
+        if !model.iter().eq(targets.iter().cloned()) {
+            model.set_vec(targets);
+        }
+    } else {
+        window.set_move_targets(ModelRc::new(VecModel::from(targets)));
+    }
+}
+
 /// Copy the app state to the window.
 /// Call it after every change that can alter what an action depends on,
 /// or what a header or a placeholder shows.
@@ -132,6 +147,9 @@ pub fn refresh(window: &AppWindow, state: &AppState) {
     apply(window, &ui_state(state));
     apply_pane_texts(window, &state.pane_texts());
     window.set_list_show_icons(shows_feed_icons(&state.action_inputs().selection));
+    let (targets, current) = state.move_menu();
+    set_move_targets(window, targets);
+    window.set_move_current_folder(current);
     let (starred, read) = state.open_flags();
     window.set_article_starred(starred);
     window.set_article_is_read(read);

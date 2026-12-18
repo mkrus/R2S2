@@ -1,4 +1,4 @@
-import { ActionState, FeedListItem, ArticleItem, PaneWidths, ToolbarTips } from "types.slint";
+import { ActionState, FeedListItem, ArticleItem, MoveTarget, PaneWidths, ToolbarTips } from "types.slint";
 import { FeedList } from "feed_list.slint";
 import { ArticleList } from "article_list.slint";
 import { ArticleView } from "article_view.slint";
@@ -167,6 +167,7 @@ export component AppWindow inherits Window {
     // The Edit menu acts on the selected row.
     callback rename-selected-folder();
     callback remove-selected-feed();
+    callback move-selected-feed(int);
     callback remove-selected-source();
 
     in property <ActionState> mark-all-read-action;
@@ -179,6 +180,10 @@ export component AppWindow inherits Window {
     // True while the open article is starred.
     in property <bool> article-starred: false;
     in property <ActionState> remove-feed-action;
+    in property <ActionState> move-feed-action;
+    // The folders that the selected feed can move to, and the folder that holds it.
+    in property <[MoveTarget]> move-targets;
+    in property <int> move-current-folder: -2;
     in property <ActionState> rename-folder-action;
     in property <ActionState> remove-source-action;
     in property <ActionState> refresh-all-action;
@@ -261,6 +266,18 @@ export component AppWindow inherits Window {
                 enabled: root.remove-feed-action.enabled;
                 activated => {
                     root.remove-selected-feed();
+                }
+            }
+
+            Menu {
+                title: "Move to Folder";
+                enabled: root.move-feed-action.enabled;
+                for target in root.move-targets: MenuItem {
+                    title: target.title;
+                    enabled: target.id != root.move-current-folder;
+                    activated => {
+                        root.move-selected-feed(target.id);
+                    }
                 }
             }
 

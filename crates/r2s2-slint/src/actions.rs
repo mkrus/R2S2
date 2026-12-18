@@ -48,6 +48,7 @@ pub struct Actions {
     pub star: ActionState,
     pub mark_unread: ActionState,
     pub remove_feed: ActionState,
+    pub move_feed: ActionState,
     pub rename_folder: ActionState,
     pub remove_source: ActionState,
     pub refresh_all: ActionState,
@@ -82,6 +83,7 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
         star: ActionState::when(inputs.selected_article.is_some()),
         mark_unread: ActionState::when(inputs.selected_article.is_some()),
         remove_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
+        move_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
         rename_folder: ActionState::when(
             matches!(selection, Selection::Folder { folder_id, .. } if *folder_id != UNFILED_FOLDER_ID),
         ),
@@ -259,6 +261,22 @@ mod tests {
         let state = actions(&stale).open_in_browser;
         assert!(!state.enabled);
         assert_eq!(state.reason, "Select an article first.");
+    }
+
+    #[test]
+    fn the_move_to_folder_action_is_enabled_only_for_a_selected_feed() {
+        let move_feed = |selection| actions(&with_selection(selection)).move_feed;
+        assert_eq!(move_feed(Selection::Feed(9)), ActionState { enabled: true, reason: "" });
+        for selection in [
+            Selection::None,
+            folder(5),
+            folder(UNFILED_FOLDER_ID),
+            Selection::Source(LOCAL_SOURCE_ID),
+            Selection::Source(2),
+            Selection::Starred,
+        ] {
+            assert_eq!(move_feed(selection.clone()), ActionState { enabled: false, reason: "" }, "{selection:?}");
+        }
     }
 
     #[test]

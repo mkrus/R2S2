@@ -97,6 +97,10 @@ impl SqliteStore {
         queries::insert_feed_in_source(&self.conn, url, folder_id, source_id)
     }
 
+    pub fn set_feed_folder(&self, feed_id: i64, folder_id: Option<i64>) -> anyhow::Result<()> {
+        queries::set_feed_folder(&self.conn, feed_id, folder_id)
+    }
+
     pub fn delete_feed(&self, feed_id: i64) -> anyhow::Result<()> {
         queries::delete_feed(&self.conn, feed_id)
     }

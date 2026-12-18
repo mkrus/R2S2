@@ -20,6 +20,13 @@ export struct FeedListItem {
     has-icon: bool,
 }
 
+// A folder that a feed can move to.
+// The id is -1 for "Unfiled".
+export struct MoveTarget {
+    id: int,
+    title: string,
+}
+
 // Article row in the article list.
 export struct ArticleItem {
     id: int,

@@ -102,7 +102,7 @@ pub fn open_menu(window: &AppWindow, menu: &str) {
     click(&menu_entry(window, menu));
 }
 
-fn menu_entry(window: &AppWindow, text: &str) -> ElementHandle {
+pub fn menu_entry(window: &AppWindow, text: &str) -> ElementHandle {
     i_slint_backend_testing::ElementQuery::from_root(window)
         .match_accessible_label(text)
         .find_first()
@@ -113,6 +113,15 @@ fn menu_entry(window: &AppWindow, text: &str) -> ElementHandle {
 /// A disabled item takes the click and does nothing.
 pub fn click_menu_item(window: &AppWindow, menu: &str, item: &str) {
     open_menu(window, menu);
+    click(&menu_entry(window, item));
+    close_menu(window);
+}
+
+/// Opens a menu and one of its submenus by their titles, and clicks an item of the submenu.
+/// A disabled item takes the click and does nothing.
+pub fn click_submenu_item(window: &AppWindow, menu: &str, submenu: &str, item: &str) {
+    open_menu(window, menu);
+    click(&menu_entry(window, submenu));
     click(&menu_entry(window, item));
     close_menu(window);
 }

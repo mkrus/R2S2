@@ -171,6 +171,23 @@ pub fn insert_feed(
     insert_feed_in_source(conn, url, folder_id, 1)
 }
 
+/// Put a feed in a folder of its own source, or in no folder with `None`.
+/// It writes no other column.
+/// An unknown feed, an unknown folder, or a folder of another source is an error and changes nothing.
+pub fn set_feed_folder(conn: &Connection, feed_id: i64, folder_id: Option<i64>) -> anyhow::Result<()> {
+    let changed = match folder_id {
+        None => conn.execute("UPDATE feeds SET folder_id = NULL WHERE id = ?1", params![feed_id]),
+        Some(folder) => conn.execute(
+            "UPDATE feeds SET folder_id = ?2
+             WHERE id = ?1 AND source_id = (SELECT source_id FROM folders WHERE id = ?2)",
+            params![feed_id, folder],
+        ),
+    }
+    .context("set_feed_folder")?;
+    anyhow::ensure!(changed == 1, "set_feed_folder: no feed {feed_id} that can move to folder {folder_id:?}");
+    Ok(())
+}
+
 /// The stored icon of each feed that has one.
 /// A row whose icon cannot be read as bytes is logged and skipped.
 pub fn get_feed_icons(conn: &Connection) -> anyhow::Result<Vec<(i64, Vec<u8>)>> {
@@ -1045,5 +1062,136 @@ mod tests {
         assert!(!get_folder_expanded(&db, folder_id).unwrap());
         set_folder_expanded(&db, folder_id, true).unwrap();
         assert!(get_folder_expanded(&db, folder_id).unwrap());
+    }
+
+    fn folder_of(db: &Connection, feed_id: i64) -> Option<i64> {
+        get_feeds(db).unwrap().into_iter().find(|f| f.id == feed_id).unwrap().folder_id
+    }
+
+    #[test]
+    fn set_feed_folder_moves_a_feed_into_a_folder_and_out_to_none() {
+        let db = test_db();
+        let news = insert_folder(&db, "News").unwrap();
+        let tech = insert_folder(&db, "Tech").unwrap();
+        let feed = insert_feed(&db, "https://a.example/rss", Some(news)).unwrap();
+
+        set_feed_folder(&db, feed, Some(tech)).unwrap();
+        assert_eq!(folder_of(&db, feed), Some(tech));
+        set_feed_folder(&db, feed, None).unwrap();
+        assert_eq!(folder_of(&db, feed), None);
+        set_feed_folder(&db, feed, Some(news)).unwrap();
+        assert_eq!(folder_of(&db, feed), Some(news));
+    }
+
+    #[test]
+    fn set_feed_folder_writes_no_other_column() {
+        let db = test_db();
+        let news = insert_folder(&db, "News").unwrap();
+        let tech = insert_folder(&db, "Tech").unwrap();
+        let feed = insert_feed(&db, "https://a.example/rss", Some(news)).unwrap();
+        update_feed_meta(
+            &db,
+            feed,
+            &FeedMetaUpdate {
+                title: Some("A".into()),
+                site_url: Some("https://a.example".into()),
+                etag: Some("e".into()),
+                last_modified: Some("m".into()),
+                last_fetched_at: Some("2026-06-10T12:00:00+00:00".into()),
+            },
+        )
+        .unwrap();
+        db.execute("UPDATE feeds SET position = 4 WHERE id = ?1", params![feed]).unwrap();
+        set_feed_icon(&db, feed, "https://a.example/rss", Some(&[1, 2, 3]), at("2026-06-10T12:00:00Z")).unwrap();
+        upsert_articles(&db, &[make_article(feed, "g1", false), make_article(feed, "g2", true)]).unwrap();
+        let articles = get_articles_for_feed(&db, feed).unwrap();
+        type Columns = (Vec<Feed>, Option<String>, Vec<(i64, Vec<u8>)>);
+        let columns = |db: &Connection| -> Columns {
+            let fetched = db
+                .query_row("SELECT last_fetched_at FROM feeds WHERE id = ?1", params![feed], |r| r.get(0))
+                .unwrap();
+            let mut feeds = get_feeds(db).unwrap();
+            feeds[0].folder_id = None;
+            (feeds, fetched, get_feed_icons(db).unwrap())
+        };
+        let before = columns(&db);
+
+        set_feed_folder(&db, feed, Some(tech)).unwrap();
+
+        assert_eq!(columns(&db), before);
+        assert_eq!(get_articles_for_feed(&db, feed).unwrap(), articles);
+    }
+
+    #[test]
+    fn set_feed_folder_refuses_a_folder_of_another_source_and_changes_nothing() {
+        let db = test_db();
+        let news = insert_folder(&db, "News").unwrap();
+        let second = insert_source(&db, SourceKind::Local, "Second").unwrap();
+        let foreign = insert_folder_in_source(&db, "Other", second).unwrap();
+        let feed = insert_feed(&db, "https://a.example/rss", Some(news)).unwrap();
+
+        assert!(set_feed_folder(&db, feed, Some(foreign)).is_err());
+
+        assert_eq!(folder_of(&db, feed), Some(news));
+    }
+
+    #[test]
+    fn set_feed_folder_with_an_unknown_feed_or_folder_is_an_error_and_changes_nothing() {
+        let db = test_db();
+        let news = insert_folder(&db, "News").unwrap();
+        let feed = insert_feed(&db, "https://a.example/rss", Some(news)).unwrap();
+
+        assert!(set_feed_folder(&db, feed, Some(news + 100)).is_err());
+        assert_eq!(folder_of(&db, feed), Some(news));
+        assert!(set_feed_folder(&db, feed + 100, Some(news)).is_err());
+        assert!(set_feed_folder(&db, feed + 100, None).is_err());
+        assert_eq!(get_feeds(&db).unwrap().len(), 1);
+        assert_eq!(folder_of(&db, feed), Some(news));
+    }
+
+    #[test]
+    fn an_import_of_a_stored_url_does_not_undo_a_move() {
+        let db = test_db();
+        let news = insert_folder(&db, "News").unwrap();
+        let tech = insert_folder(&db, "Tech").unwrap();
+        let feed = insert_feed(&db, "https://a.example/rss", Some(news)).unwrap();
+        set_feed_folder(&db, feed, Some(tech)).unwrap();
+
+        let again = insert_feed_in_source(&db, "https://a.example/rss", Some(news), 1).unwrap();
+
+        assert_eq!(again, feed);
+        assert_eq!(folder_of(&db, feed), Some(tech));
+    }
+
+    #[test]
+    fn a_feed_meta_update_from_a_sync_keeps_the_folder() {
+        let db = test_db();
+        let news = insert_folder(&db, "News").unwrap();
+        let tech = insert_folder(&db, "Tech").unwrap();
+        let feed = insert_feed(&db, "https://a.example/rss", Some(news)).unwrap();
+        set_feed_folder(&db, feed, Some(tech)).unwrap();
+
+        update_feed_meta(&db, feed, &FeedMetaUpdate { title: Some("A".into()), ..Default::default() }).unwrap();
+
+        assert_eq!(folder_of(&db, feed), Some(tech));
+    }
+
+    #[test]
+    fn a_moved_feed_sits_by_position_then_id_among_the_feeds_of_its_new_folder() {
+        let db = test_db();
+        let news = insert_folder(&db, "News").unwrap();
+        let tech = insert_folder(&db, "Tech").unwrap();
+        let ids: Vec<i64> = (0..3)
+            .map(|i| insert_feed(&db, &format!("https://{i}.example/rss"), Some(tech)).unwrap())
+            .collect();
+        let moved = insert_feed(&db, "https://m.example/rss", Some(news)).unwrap();
+        assert!(ids[0] < ids[1] && ids[1] < ids[2] && ids[2] < moved);
+        db.execute("UPDATE feeds SET position = 1 WHERE id = ?1", params![ids[2]]).unwrap();
+
+        set_feed_folder(&db, moved, Some(tech)).unwrap();
+
+        let in_tech: Vec<i64> =
+            get_feeds(&db).unwrap().into_iter().filter(|f| f.folder_id == Some(tech)).map(|f| f.id).collect();
+        assert_eq!(in_tech, [ids[0], ids[1], moved, ids[2]]);
     }
 }
