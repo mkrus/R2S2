@@ -1034,3 +1034,87 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The Article list line "Each selection of a sidebar row sets this default again." stays true for the same reason.
   The Article list line "That covers a click, a click on the selected row, a key step, the jump of Mark All Read or Next Unread, and the restore at start." reads "… a key step that moves, …".
   The kept-row lines "until the next selection of a sidebar row" stay true for the same reason.
+- **Not built**: A feed row can be dragged onto a folder, to move the feed to that folder (issue #10).
+  Only feed rows can be dragged.
+  A source row, a folder row, the row of the "Unfiled" folder and the Starred row cannot.
+  The targets are a folder other than "Unfiled", the "Unfiled" folder of the same source, and a feed row inside a folder.
+  A drop on a feed row inside a folder counts as a drop on that folder.
+  That holds for a feed row inside the "Unfiled" folder too.
+  A drop on the folder that already holds the feed does nothing.
+  A source header and the Starred row are not targets.
+  A move across sources is refused, so a target of another source does not accept the drop.
+  The "Unfiled" folder is a target only while the sidebar shows its row.
+  The drag allows move only, with no copy and no link.
+  A drop from another app is refused.
+  A refused drop shows no text, and no target shows a mark for it.
+  While a feed is over a target, the target shows a mark.
+  The design sets its look.
+  A drop outside a target, or Escape, changes nothing.
+  A drag does not select the row, does not close the open article and does not move the pane focus.
+  There is no confirmation and no undo.
+  Folders cannot be dragged or reordered, and a feed cannot be reordered.
+  The sidebar does not scroll by itself while a drag runs.
+  It adds to the Sidebar section.
+- **Not built**: A move sets the folder of the feed, and the store keeps it.
+  A move to a folder other than "Unfiled" sets `folder_id` to that folder.
+  A move to the "Unfiled" folder sets `folder_id` to none.
+  The sync does not write a feed's folder, so a sync keeps the move, and so does a restart.
+  An OPML import does not undo a move.
+  The import skips a URL that is already stored, so a moved feed keeps its folder.
+  The moved feed takes its place in the new folder by the existing order, which is `position`, then `id`.
+  No order data is written.
+  The unread counts of the old folder, the new folder and their source are recalculated at once.
+  The sidebar shows the "Unfiled" folder while it has feeds.
+  So its row appears when a feed moves into it, and disappears when the last feed leaves it.
+  A folder other than "Unfiled" that loses its last feed keeps its row.
+  A move to a collapsed folder expands it, by a drop and by the Move to Folder menu.
+  The app saves the expanded state as a click on the chevron does.
+  The "Unfiled" folder never collapses, because the sidebar builds it expanded every time.
+  So a move to it needs no expand rule.
+  Folders still come only from OPML import, and the app has no New Folder action.
+  When the store write fails, nothing changes on screen, and the app logs a warning, as the chevron save does.
+  It adds to the Sidebar section.
+- **Not built**: A move keeps the selection.
+  A selected feed that moves stays selected.
+  The sidebar scrolls to its row at its new place, as it does after Mark All Read.
+  When its new folder is collapsed, the folder expands, as the rule above says.
+  A selected feed that moves does not reload its list, because its articles do not change.
+  Only the place of its row and the counts change.
+  With a source selected, a move inside the source does not reload the list, for the same reason.
+  The Starred list does not change and does not reload after a move, because starred articles stay starred in their feed.
+  With a folder or the "Unfiled" folder selected, a move into it or out of it reloads the article list.
+  The open article closes only when its feed is no longer in the selected row, as for a removed feed.
+  Otherwise it stays open.
+  When the selected "Unfiled" folder loses its last feed by a move, the row disappears, the selection clears on screen and the open article closes.
+  This is the Sidebar rule for a removal: "When it removes the last feed of the selected "Unfiled" folder, the row disappears and the selection clears on screen."
+  It holds for a removal and for a move.
+  A move does not change the saved selection keys.
+  A reload by a move is not a selection of a sidebar row, as a reload by a removal is not.
+  Today a removal reloads the list with the unread filter state it had, and keeps the read rows that the list already shows while the filter shows unread articles only.
+  A move does the same.
+  So the filter state stays.
+  A feed that moves in adds only its unread articles under that filter.
+  A feed that moves out takes its kept read rows with it.
+  The Article list lines "Each selection of a sidebar row sets this default again" and "until the next selection of a sidebar row" stay true.
+  The Article list line "A reload of the list from a sync or from a feed removal keeps it" also names a reload from a move.
+  It adds to the Sidebar section, next to the removal rules.
+- **Not built**: Move to Folder is a submenu on the context menu of a feed row, and in the Edit menu for the selected feed.
+  It is the way to move a feed without a drag.
+  The submenu lists the folders of the source of the feed in sidebar order, then "Unfiled" last.
+  Two folders can share a name, because an OPML import does not dedupe, and their entries keep the sidebar order.
+  It always lists "Unfiled", also when the sidebar shows no row for it.
+  The current folder of the feed is listed and shown disabled, so a feed in no folder shows "Unfiled" disabled.
+  Choosing an entry moves the feed with the same rules as a drop on that folder.
+  The context menu acts on the row that the menu opened on, and does not change the selection.
+  The Edit menu acts on the selected feed.
+  The Edit item sits right after Remove Feed.
+  It is disabled unless the selected row is a feed, so a folder, a source, the Starred row or no selection disables it.
+  It joins the Actions rule that each of Remove Feed, Rename Folder and Remove Source is disabled unless the selected row is of its kind.
+  A disabled item shows no reason, as the Actions line "No menu item and no status line shows the reason" says for every menu item.
+  The move has no keyboard shortcut.
+  It changes these lines.
+  Menu bar: "Edit holds Rename Folder…, Remove Feed and Remove Source." reads "Edit holds Rename Folder…, Remove Feed, Move to Folder and Remove Source."
+  Sidebar: "The context menu of a row holds Remove Source, Rename Folder… or Remove Feed, by row kind." also lists Move to Folder on a feed row.
+  Actions: the list of actions gains Move to Folder.
+  Toolbar: "Import OPML, Quit, Rename Folder, Remove Feed and Remove Source are in the menus only." reads "Import OPML, Quit, Rename Folder, Remove Feed, Move to Folder and Remove Source are in the menus only."
+  Toolbar: "The context menu keeps the removal and rename items." reads "The context menu keeps the removal, rename and Move to Folder items."
