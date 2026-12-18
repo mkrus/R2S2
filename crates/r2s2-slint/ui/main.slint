@@ -118,6 +118,7 @@ export component AppWindow inherits Window {
     callback folder-toggled(int);
     callback source-toggled(int);
     callback open-first-article();
+    callback open-list-top();
     callback remove-source(int);
     callback rename-folder(int, string);
     callback remove-feed(int);
@@ -396,6 +397,7 @@ export component AppWindow inherits Window {
             activated => {
                 if (root.focused-panel == 0) {
                     root.set-pane(1);
+                    root.open-list-top();
                 } else if (root.focused-panel == 1 && root.article-has-content) {
                     root.set-pane(2);
                 }

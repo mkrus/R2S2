@@ -1819,6 +1819,15 @@ fn first_unread_or_top(articles: &[Article]) -> Option<i64> {
     articles.iter().find(|a| !a.is_read).or(articles.first()).map(|a| a.id)
 }
 
+/// The article that Right Arrow from the sidebar opens.
+/// It is the first row as shown, and only while no article is open.
+fn top_article_to_open(articles: &[Article], open: Option<i64>) -> Option<i64> {
+    if open.is_some() {
+        return None;
+    }
+    articles.first().map(|a| a.id)
+}
+
 /// Connect the sidebar rows, the toggles and the article selection.
 fn connect_selection(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.on_feed_selected({
@@ -1918,6 +1927,21 @@ fn connect_selection(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         move || {
             let Some(win) = window_weak.upgrade() else { return };
             let id = first_unread_or_top(&state.borrow().current_articles);
+            if let Some(id) = id {
+                win.invoke_article_selected(id as i32);
+            }
+        }
+    });
+
+    window.on_open_list_top({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let Some(win) = window_weak.upgrade() else { return };
+            let id = {
+                let s = state.borrow();
+                top_article_to_open(&s.current_articles, s.selected_article)
+            };
             if let Some(id) = id {
                 win.invoke_article_selected(id as i32);
             }
@@ -4967,6 +4991,23 @@ mod tests {
         assert_eq!(first_unread_or_top(&[]), None);
     }
 
+    #[test]
+    fn top_article_to_open_is_row_zero_as_shown_and_not_the_first_unread() {
+        let list = [read_article(1, "a", true), read_article(1, "b", false)];
+        let list: Vec<_> = list.into_iter().enumerate().map(|(i, a)| Article { id: i as i64 + 10, ..a }).collect();
+        assert_eq!(top_article_to_open(&list, None), Some(10));
+        assert_eq!(first_unread_or_top(&list), Some(11));
+    }
+
+    #[test]
+    fn top_article_to_open_is_none_with_an_article_open_or_an_empty_list() {
+        let list = [read_article(1, "a", false)];
+        let list: Vec<_> = list.into_iter().map(|a| Article { id: 10, ..a }).collect();
+        assert_eq!(top_article_to_open(&list, Some(10)), None);
+        assert_eq!(top_article_to_open(&list, Some(99)), None);
+        assert_eq!(top_article_to_open(&[], None), None);
+    }
+
     struct SidebarFixture {
         state: Rc<RefCell<AppState>>,
         window: AppWindow,
@@ -5110,6 +5151,78 @@ mod tests {
 
         assert_eq!(f.window.get_selected_article_id(), -1);
         assert_eq!(f.unread_in(f.feed), 2);
+    }
+
+    #[test]
+    fn right_arrow_from_the_sidebar_opens_the_first_row_after_a_key_step() {
+        use slint::platform::Key;
+        let f = sidebar_fixture();
+        f.window.invoke_feed_selected(f.feed as i32);
+        f.window.set_focused_panel(0);
+        let first = f.state.borrow().current_articles[0].id;
+        assert_eq!(f.window.get_selected_article_id(), -1, "a key step opens nothing");
+
+        crate::ui_test::press_key(&f.window, Key::RightArrow);
+
+        assert_eq!(f.window.get_selected_article_id(), first as i32);
+        assert!(f.window.get_article_has_content());
+        assert_eq!(f.state.borrow().selected_article, Some(first));
+        assert_eq!(f.state.borrow().store.session_load("selected_article_id").unwrap(), Some(first.to_string()));
+        let read = |id: i64| f.state.borrow().store.get_articles_for_feed(f.feed).unwrap()
+            .iter().find(|a| a.id == id).unwrap().is_read;
+        assert!(read(first));
+        assert_eq!(f.unread_in(f.feed), 1);
+        assert_eq!(f.window.get_focused_panel(), 1);
+    }
+
+    #[test]
+    fn right_arrow_after_a_click_on_a_sidebar_row_keeps_the_open_article() {
+        use slint::platform::Key;
+        let f = sidebar_fixture();
+        f.click_row(SidebarKind::Feed, f.feed);
+        let second = f.state.borrow().current_articles[1].id;
+        f.window.invoke_article_selected(second as i32);
+        f.window.set_focused_panel(0);
+
+        crate::ui_test::press_key(&f.window, Key::RightArrow);
+
+        assert_eq!(f.window.get_selected_article_id(), second as i32);
+        assert_eq!(f.state.borrow().selected_article, Some(second));
+        assert_eq!(f.window.get_focused_panel(), 1);
+    }
+
+    #[test]
+    fn right_arrow_with_an_empty_list_only_moves_the_pane_focus() {
+        use slint::platform::Key;
+        let f = sidebar_fixture();
+        f.window.invoke_feed_selected(f.empty_feed as i32);
+        f.window.set_focused_panel(0);
+        assert!(f.state.borrow().current_articles.is_empty());
+
+        crate::ui_test::press_key(&f.window, Key::RightArrow);
+
+        assert_eq!(f.window.get_selected_article_id(), -1);
+        assert!(!f.window.get_article_has_content());
+        assert_eq!(f.state.borrow().selected_article, None);
+        assert_eq!(f.window.get_focused_panel(), 1);
+    }
+
+    #[test]
+    fn right_arrow_in_a_folder_with_only_read_articles_opens_nothing() {
+        use slint::platform::Key;
+        let j = filter_jump_fixture();
+        j.f.state.borrow().store.mark_all_read_feed(j.news_feed).unwrap();
+        j.f.state.borrow_mut().reload_sidebar();
+        j.f.window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, j.news as i32);
+        j.f.window.set_focused_panel(0);
+        assert!(j.f.state.borrow().unread_only);
+        assert!(j.f.state.borrow().current_articles.is_empty(), "the filter leaves no row");
+
+        crate::ui_test::press_key(&j.f.window, Key::RightArrow);
+
+        assert_eq!(j.f.window.get_selected_article_id(), -1);
+        assert_eq!(j.f.state.borrow().selected_article, None);
+        assert_eq!(j.f.window.get_focused_panel(), 1);
     }
 
     #[test]

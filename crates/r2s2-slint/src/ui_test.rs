@@ -3518,6 +3518,49 @@ mod tests {
         assert_eq!(window.get_focused_panel(), 1);
     }
 
+    /// Counts the runs of the `open-list-top` callback.
+    fn count_list_top_runs(window: &AppWindow) -> Rc<Cell<usize>> {
+        let runs = Rc::new(Cell::new(0));
+        window.on_open_list_top({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        runs
+    }
+
+    #[test]
+    fn right_arrow_runs_the_callback_while_the_scope_a_toolbar_button_or_a_header_button_has_focus() {
+        use slint::platform::Key;
+        for (tabs, holder) in [(0, "none"), (1, TOOLBAR_ORDER[0]), (8, "Mark All Read")] {
+            let window = new_window();
+            let runs = count_list_top_runs(&window);
+            show(&window);
+            apply_inputs(&window, all_on());
+            window.set_focused_panel(0);
+            tab_through(&window, tabs, false);
+            assert_eq!(focus_holder(&window), holder);
+
+            press_key(&window, Key::RightArrow);
+
+            assert_eq!((runs.get(), window.get_focused_panel()), (1, 1), "focus holder {holder}");
+            assert_eq!(focus_holder(&window), holder);
+        }
+    }
+
+    #[test]
+    fn right_arrow_from_the_list_and_from_the_view_does_not_run_the_callback() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        let runs = count_list_top_runs(&window);
+        assert_eq!(window.get_focused_panel(), 1);
+
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 2);
+        press_key(&window, Key::RightArrow);
+
+        assert_eq!(runs.get(), 0);
+    }
+
     #[test]
     fn left_arrow_in_the_view_returns_to_the_list_and_in_the_list_goes_to_the_sidebar() {
         use slint::platform::Key;

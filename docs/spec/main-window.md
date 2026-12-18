@@ -503,6 +503,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It does nothing while Mark All Read is disabled.
 - Right Arrow moves the focused pane one step to the right, while no splitter has focus.
   From the sidebar it goes to the article list.
+  With an article open, it keeps that article selected and only moves the pane focus.
+  With no article open and a list that is not empty, it selects the first row of the list as shown.
+  It opens that article as a click on its row does: the view shows it, the list scrolls to it, the app saves `selected_article_id`, and the article becomes read.
+  On an empty list it only moves the pane focus.
+  The rule also holds while the sidebar is the focused pane and a toolbar button or a header button has the keyboard focus.
   From the article list it goes to the article view, only while an article is open.
   In the article view it does nothing.
 - Left Arrow moves the focused pane one step to the left, while no splitter has focus.
@@ -731,13 +736,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-- **Not built**: Right Arrow from the sidebar, with an article open, keeps it selected and only moves the pane focus to the list.
-  With no article open and a list that is not empty, it selects the first row of the list as shown.
-  It opens that article as a click on its row does: the view shows it, the list scrolls to it, the app saves `selected_article_id`, and the article becomes read.
-  It also moves the pane focus to the list.
-  On an empty list it only moves the pane focus.
-  The rule also applies while the sidebar is the focused pane and a toolbar button or a header button has the keyboard focus.
-  It changes the Keyboard line "From the sidebar it goes to the article list".
 - **Not built**: O runs Open in Browser in every pane, the sidebar included, as N and L run their actions.
   It follows the enabled state of Open in Browser.
   It works while a toolbar button, a header button or a splitter has keyboard focus.
