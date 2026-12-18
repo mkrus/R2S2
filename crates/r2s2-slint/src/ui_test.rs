@@ -3470,7 +3470,7 @@ mod tests {
 
     /// Clicks the first line of the body text, which is in view at any scroll offset of zero.
     fn click_body_text(window: &AppWindow) {
-        let body = find_by_type(window, "StyledText");
+        let body = find_by_id(window, "ArticleView::body-text");
         let at = body.absolute_position();
         let position = slint::LogicalPosition::new(at.x + 20.0, at.y + 8.0);
         for event in [
@@ -4174,5 +4174,255 @@ mod tests {
         let weights: Vec<String> = list_items(&window).iter().map(|row| property(row, "title-weight")).collect();
 
         assert_eq!(weights, ["800", "400", "400"]);
+    }
+
+    // ── O and Return ────────────────────────────────────────────────────────────
+
+    /// Counts the runs of Open in Browser, with the action enabled or not.
+    fn count_open_in_browser(window: &AppWindow, enabled: bool) -> Rc<Cell<u32>> {
+        window.set_open_in_browser_action(crate::ActionState { enabled, reason: "".into() });
+        let runs = Rc::new(Cell::new(0));
+        window.on_open_in_browser({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        runs
+    }
+
+    /// The shortcut text of each item of a menu, by item title.
+    fn menu_shortcuts(window: &AppWindow, menu: &str) -> Vec<(String, String)> {
+        open_menu(window, menu);
+        let find = |id: &str| {
+            i_slint_backend_testing::ElementQuery::from_root(window)
+                .match_descendants()
+                .match_id(id)
+                .find_all()
+        };
+        let shortcuts = find("MenuItemBase::shortcut");
+        let items = find("MenuItemBase::label")
+            .into_iter()
+            .map(|label| {
+                let shortcut = shortcuts
+                    .iter()
+                    .find(|s| s.absolute_position().y == label.absolute_position().y)
+                    .and_then(|s| s.accessible_label())
+                    .unwrap_or_default();
+                (label.accessible_label().unwrap_or_default().to_string(), shortcut.to_string())
+            })
+            .collect::<Vec<_>>();
+        close_menu(window);
+        let mut unique = Vec::new();
+        for item in items {
+            if !unique.contains(&item) {
+                unique.push(item);
+            }
+        }
+        unique
+    }
+
+    #[test]
+    fn o_runs_open_in_browser_in_every_pane_the_sidebar_included() {
+        let window = new_window();
+        let runs = count_open_in_browser(&window, true);
+        show(&window);
+
+        for (pane, expected) in [(0, 1), (1, 2), (2, 3)] {
+            window.set_focused_panel(pane);
+            press_key(&window, "o");
+            assert_eq!(runs.get(), expected, "pane {pane}");
+            assert_eq!(window.get_focused_panel(), pane);
+        }
+    }
+
+    #[test]
+    fn o_works_while_a_toolbar_button_a_header_button_or_a_splitter_has_focus() {
+        let window = new_window();
+        let runs = count_open_in_browser(&window, true);
+        show(&window);
+        apply_inputs(&window, all_on());
+        window.set_open_in_browser_action(crate::ActionState { enabled: true, reason: "".into() });
+
+        tab_through(&window, 2, false);
+        assert_eq!(focus_holder(&window), "Add Feed");
+        press_key(&window, "o");
+        assert_eq!(runs.get(), 1);
+        assert_eq!(focus_holder(&window), "Add Feed");
+
+        tab_through(&window, 6, false);
+        assert_eq!(focus_holder(&window), "Mark All Read");
+        press_key(&window, "o");
+        assert_eq!(runs.get(), 2);
+        assert_eq!(focus_holder(&window), "Mark All Read");
+
+        focus_splitter(&window, 0);
+        press_key(&window, "o");
+        assert_eq!(runs.get(), 3);
+        assert_eq!(focus_holder(&window), "sidebar splitter");
+    }
+
+    #[test]
+    fn o_does_nothing_while_open_in_browser_is_disabled() {
+        let window = new_window();
+        let runs = count_open_in_browser(&window, false);
+        show(&window);
+
+        for pane in 0..3 {
+            window.set_focused_panel(pane);
+            press_key(&window, "o");
+        }
+
+        assert_eq!(runs.get(), 0);
+    }
+
+    #[test]
+    fn return_runs_open_in_browser_in_the_list_and_in_the_view() {
+        use slint::platform::Key;
+        let window = new_window();
+        let runs = count_open_in_browser(&window, true);
+        show(&window);
+
+        window.set_focused_panel(1);
+        press_key(&window, Key::Return);
+        assert_eq!(runs.get(), 1);
+        window.set_focused_panel(2);
+        press_key(&window, Key::Return);
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn return_does_nothing_in_the_sidebar() {
+        let window = new_window();
+        let runs = count_open_in_browser(&window, true);
+        show(&window);
+        window.set_focused_panel(0);
+
+        press_key(&window, slint::platform::Key::Return);
+
+        assert_eq!(runs.get(), 0);
+    }
+
+    #[test]
+    fn return_does_nothing_while_open_in_browser_is_disabled() {
+        let window = new_window();
+        let runs = count_open_in_browser(&window, false);
+        show(&window);
+
+        for pane in 1..3 {
+            window.set_focused_panel(pane);
+            press_key(&window, slint::platform::Key::Return);
+        }
+
+        assert_eq!(runs.get(), 0);
+    }
+
+    #[test]
+    fn return_with_a_splitter_focused_follows_the_last_pane() {
+        use slint::platform::Key;
+        let window = new_window();
+        let runs = count_open_in_browser(&window, true);
+        show(&window);
+        focus_splitter(&window, 0);
+
+        for (pane, expected) in [(1, 1), (2, 2), (0, 2)] {
+            window.set_focused_panel(pane);
+            press_key(&window, Key::Return);
+            assert_eq!(runs.get(), expected, "pane {pane}");
+            assert_eq!(focus_holder(&window), "sidebar splitter");
+        }
+    }
+
+    #[test]
+    fn return_on_a_focused_toolbar_button_activates_that_button_once_and_not_open_in_browser() {
+        use slint::platform::Key;
+        let window = new_window();
+        let refreshes = Rc::new(Cell::new(0));
+        window.on_refresh_all({
+            let refreshes = refreshes.clone();
+            move || refreshes.set(refreshes.get() + 1)
+        });
+        let runs = count_open_in_browser(&window, true);
+        show(&window);
+        apply_inputs(&window, all_on());
+        window.set_open_in_browser_action(crate::ActionState { enabled: true, reason: "".into() });
+        window.set_focused_panel(1);
+
+        tab_through(&window, 3, false);
+        assert_eq!(focus_holder(&window), "Refresh All");
+        press_key(&window, Key::Return);
+        assert_eq!((refreshes.get(), runs.get()), (1, 0));
+
+        tab_through(&window, 3, false);
+        assert_eq!(focus_holder(&window), "Open in Browser");
+        press_key(&window, Key::Return);
+        assert_eq!(runs.get(), 1, "the button runs it, and the scope does not run it again");
+    }
+
+    #[test]
+    fn return_on_a_focused_header_button_activates_that_button_only() {
+        use slint::platform::Key;
+        let window = new_window();
+        let marks = Rc::new(Cell::new(0));
+        window.on_mark_all_read({
+            let marks = marks.clone();
+            move || marks.set(marks.get() + 1)
+        });
+        let runs = count_open_in_browser(&window, true);
+        show(&window);
+        apply_inputs(&window, all_on());
+        window.set_open_in_browser_action(crate::ActionState { enabled: true, reason: "".into() });
+        window.set_focused_panel(1);
+        tab_to_mark_all_read(&window);
+
+        press_key(&window, Key::Return);
+
+        assert_eq!((marks.get(), runs.get()), (1, 0));
+    }
+
+    #[test]
+    fn o_and_return_work_after_a_click_in_the_body_text() {
+        use slint::platform::Key;
+        let window = window_with_a_long_article();
+        let runs = count_open_in_browser(&window, true);
+        window.set_focused_panel(0);
+
+        click_body_text(&window);
+        press_key(&window, Key::Return);
+        assert_eq!(runs.get(), 1);
+        assert_eq!(window.get_focused_panel(), 2);
+
+        window.set_focused_panel(0);
+        click_body_text(&window);
+        press_key(&window, "o");
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn the_article_menu_item_open_in_browser_shows_o_and_runs_the_callback() {
+        let window = new_window();
+        let runs = count_open_in_browser(&window, true);
+        show(&window);
+
+        let shortcuts = menu_shortcuts(&window, "Article");
+        assert!(shortcuts.contains(&("Open in Browser".to_string(), "O".to_string())), "{shortcuts:?}");
+        click_menu_item(&window, "Article", "Open in Browser");
+
+        assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn the_article_menu_keys_are_n_l_and_o_and_the_other_shortcuts_use_control() {
+        let window = new_window();
+        show(&window);
+
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            menu_shortcuts(&window, "Article"),
+            [pair("Next Unread", "N"), pair("Mark All Read", "L"), pair("Open in Browser", "O")]
+        );
+        for menu in ["File", "Edit", "View"] {
+            for (item, shortcut) in menu_shortcuts(&window, menu) {
+                assert!(shortcut.is_empty() || shortcut.chars().count() > 1, "{item}: {shortcut}");
+            }
+        }
     }
 }

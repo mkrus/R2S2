@@ -3816,6 +3816,31 @@ mod tests {
     }
 
     #[test]
+    fn o_and_return_with_a_link_that_fails_the_check_open_nothing() {
+        let mut s = test_state();
+        let feed = feed_with_linked_articles(&mut s, &[Some("https://a.example/1"), Some("file:///etc/passwd")]);
+        s.load_feed(feed);
+        let good = article_id(&s, "g0");
+        let bad = article_id(&s, "g1");
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        let (calls, opener) = recording_opener();
+        connect_open_in_browser(&window, &state, opener);
+        window.set_open_in_browser_action(crate::ActionState { enabled: true, reason: "".into() });
+        crate::ui_test::show(&window);
+
+        select_article_in_window(&state, &window, good);
+        crate::ui_test::press_key(&window, "o");
+        crate::ui_test::press_key(&window, slint::platform::Key::Return);
+        assert_eq!(*calls.borrow(), ["https://a.example/1", "https://a.example/1"]);
+
+        select_article_in_window(&state, &window, bad);
+        crate::ui_test::press_key(&window, "o");
+        crate::ui_test::press_key(&window, slint::platform::Key::Return);
+        assert_eq!(calls.borrow().len(), 2);
+    }
+
+    #[test]
     fn open_link_and_open_in_browser_use_the_same_check() {
         let mut s = test_state();
         let urls = ["https://a.example/1", "http://a.example/2", "mailto:a@a.example", "file:///x", "javascript:1", "HTTP://a.example/3", ""];
@@ -4445,7 +4470,7 @@ mod tests {
         assert_ne!(view_keys[2], view_keys[3]);
         assert!(view_keys[4].ends_with('0'), "{view_keys:?}");
         assert_eq!(items("Article"), ["Next Unread", "Mark All Read", "Open in Browser"]);
-        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut"), ["N", "L", ""]);
+        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut"), ["N", "L", "O"]);
     }
 
     /// Clicks the three Edit items for a selection.

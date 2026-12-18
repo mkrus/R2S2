@@ -132,16 +132,16 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed and Remove Source.
 - View holds the sidebar item (Control+Alt+S), the filter item (Control+Shift+H), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
-- Article holds Next Unread (N), Mark All Read (L) and Open in Browser.
-  N and L are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
-  Neither key fires while a text field of a dialog has focus.
+- Article holds Next Unread (N), Mark All Read (L) and Open in Browser (O).
+  N, L and O are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
+  N, L and O do not fire while a text field of a dialog has focus.
 - Each action appears in one menu.
 - The sidebar item is one item with no check mark.
   Its title is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
 - The filter item has no check mark.
   Its title is "Show Read Articles" while the list shows unread articles only, and "Hide Read Articles" while it shows all.
   With nothing selected, the title is "Hide Read Articles", the item is disabled, and the key does nothing.
-- Each shortcut uses `Control`, which Slint maps to Command on macOS, except N and L.
+- Each shortcut uses `Control`, which Slint maps to Command on macOS, except N, L and O.
   No new shortcut takes a key that the Behavior > Keyboard section already uses.
 - Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled.
   So is the sidebar item.
@@ -183,7 +183,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A keyboard user sees the disabled state in the menus.
 - The toolbar and the header buttons sit inside the key scope.
   N, L, J, K and the arrow keys work while a toolbar button or a header button has focus.
-  N and L also work while a splitter has focus.
+  N, L and O also work while a splitter has focus.
 - Tab moves through the enabled toolbar buttons from left to right.
   Then it moves to the key scope that holds the panes, then to Mark All Read, then to the filter button, then to the first splitter, then to the second splitter.
   A disabled header button is not in the order.
@@ -193,6 +193,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   An example is Refresh All when a sync starts.
   The pane that last had focus then keeps working.
 - Enter and Space activate the focused button.
+  Return on a focused toolbar button or header button activates that button only, and does not run Open in Browser.
 - The icons come from the Lucide set, which has an open license.
   The app copies of the icons and the license file of the set are in `crates/r2s2-slint/ui/icons/lucide/`.
   The build embeds the icons in the binary.
@@ -204,7 +205,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Star, mark as unread and search are not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
-- The Open in Browser menu item and toolbar button open the link only when it passes the check of the Article view section.
+- The Open in Browser menu item, the toolbar button, O and Return open the link only when it passes the check of the Article view section.
   A link that fails the check opens nothing, and the action stays enabled.
 - An action that cannot run shows as disabled, in the menu, in the toolbar and in the list header.
   The Behavior > Menu bar line "A menu item is disabled while its action cannot run" covers the menus only.
@@ -512,6 +513,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The rule also holds while the sidebar is the focused pane and a toolbar button or a header button has the keyboard focus.
   From the article list it goes to the article view, only while an article is open.
   In the article view it does nothing.
+- O runs Open in Browser in every pane, the sidebar included.
+  It follows the enabled state of Open in Browser.
+  It works while a toolbar button, a header button or a splitter has keyboard focus.
+- Return runs Open in Browser only while the article list or the article view is the focused pane.
+  In the sidebar, Return does nothing.
+  While a splitter has keyboard focus and the last focused pane is the list or the view, Return runs Open in Browser.
+  It follows the enabled state of Open in Browser.
 - Left Arrow moves the focused pane one step to the left, while no splitter has focus.
   From the article view it goes to the article list.
   From the article list it goes to the sidebar.
@@ -738,26 +746,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-- **Not built**: O runs Open in Browser in every pane, the sidebar included, as N and L run their actions.
-  It follows the enabled state of Open in Browser.
-  It works while a toolbar button, a header button or a splitter has keyboard focus.
-  It does not fire while a text field of a dialog has focus.
-  It adds to the Keyboard section.
-  It changes the Toolbar line "N and L also work while a splitter has focus" to name N, L and O.
-- **Not built**: Return runs Open in Browser only while the article list or the article view is the focused pane.
-  In the sidebar, Return does nothing.
-  A focused toolbar button or header button takes Return itself, as it does now.
-  While a splitter has keyboard focus and the last focused pane is the list or the view, Return runs Open in Browser.
-  It follows the enabled state of Open in Browser.
-  It does not fire while a text field of a dialog has focus.
-  It adds to the Keyboard section.
-  It adds to the Toolbar line "Enter and Space activate the focused button".
-- **Not built**: The Article menu shows O as the key of Open in Browser.
-  It changes these Menu bar lines.
-  "Article holds Next Unread (N), Mark All Read (L) and Open in Browser" lists Open in Browser with the key O.
-  "N and L are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding" reads "N, L and O are the keys".
-  "Neither key fires while a text field of a dialog has focus" reads "N, L and O do not fire while a text field of a dialog has focus".
-  "Each shortcut uses `Control`, … except N and L" reads "except N, L and O".
 - **Not built**: The title in the article view is clickable, and opens the article's link in the browser.
   It changes the Toolbar line "Open in Browser is in the toolbar and in the Article menu only" to "Open in Browser is in the toolbar, in the Article menu and in the title of the article view only".
   A click on the glyphs of the title makes the view the focused pane, as a click in the view outside the body text does, and then runs Open in Browser.

@@ -63,6 +63,8 @@ The app fetches that address.
 |---|---|
 | N | Go to the next unread article |
 | L | Mark all read, then go to the next row of the same kind with unread articles |
+| O | Open the article's link in the browser |
+| Return | Open the article's link in the browser, in the list and the view |
 | J, K, Down, Up | Go to the next or the previous row |
 | Left, Right | Move between the panes; Right from the sidebar also opens the first article when none is open |
 | Control+N | Add a feed |

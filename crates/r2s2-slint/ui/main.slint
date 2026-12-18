@@ -329,6 +329,7 @@ export component AppWindow inherits Window {
 
             MenuItem {
                 title: "Open in Browser";
+                shortcut: @keys(O);
                 enabled: root.open-in-browser-action.enabled;
                 activated => {
                     root.open-in-browser();
@@ -377,6 +378,24 @@ export component AppWindow inherits Window {
             activated => {
                 if (root.mark-all-read-action.enabled) {
                     root.mark-all-read();
+                }
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(O);
+            activated => {
+                if (root.open-in-browser-action.enabled) {
+                    root.open-in-browser();
+                }
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Return);
+            activated => {
+                if (root.focused-panel != 0 && root.open-in-browser-action.enabled) {
+                    root.open-in-browser();
                 }
             }
         }
