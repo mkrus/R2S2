@@ -26,6 +26,7 @@ export component FeedList {
     callback remove-source(int);
     callback rename-folder(int, string);
     callback remove-feed(int);
+    callback move-feed(int, int);
 
     public function show-row(row: int) {
         list.ensure-row-visible(row, ScrollBehavior.instant);
@@ -127,6 +128,16 @@ export component FeedList {
                                     title: "Remove Feed";
                                     activated => {
                                         root.remove-feed(item.id);
+                                    }
+                                }
+                                if item.kind == SidebarKind.feed : Menu {
+                                    title: "Move to Folder";
+                                    for target in item.move-targets : MenuItem {
+                                        title: target.title;
+                                        enabled: target.id != item.folder-id;
+                                        activated => {
+                                            root.move-feed(item.id, target.id);
+                                        }
                                     }
                                 }
                             }

@@ -1106,8 +1106,17 @@ fn remove_source_in_window(state: &RefCell<AppState>, window: &AppWindow, source
     ui_state::refresh(window, &s);
 }
 
-/// Connect the Edit item that moves the selected feed.
+/// Connect the Edit item that moves the selected feed, and the context menu entry that moves its own row.
 fn connect_move_feed(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_move_feed({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |feed_id, target| {
+            if let Some(win) = window_weak.upgrade() {
+                move_feed_in_window(&state, &win, feed_id, target);
+            }
+        }
+    });
     window.on_move_selected_feed({
         let state = state.clone();
         let window_weak = window.as_weak();
@@ -1819,6 +1828,8 @@ fn build_feed_items(
         indent: 0,
         icon: slint::Image::default(),
         has_icon: false,
+        folder_id: -2,
+        move_targets: ModelRc::default(),
     }];
 
     for ss in source_states {
@@ -1838,9 +1849,12 @@ fn build_feed_items(
                 indent: 0,
                 icon: slint::Image::default(),
                 has_icon: false,
+                folder_id: -2,
+                move_targets: ModelRc::default(),
             });
         }
 
+        let targets = ModelRc::new(VecModel::from(move_targets(ss)));
         if !multi_source || ss.source.expanded {
             for state in &ss.folder_states {
                 items.push(FeedListItem {
@@ -1853,6 +1867,8 @@ fn build_feed_items(
                     indent: folder_indent,
                     icon: slint::Image::default(),
                     has_icon: false,
+                    folder_id: state.folder.id as i32,
+                    move_targets: ModelRc::default(),
                 });
                 if state.expanded {
                     items.extend(state.feeds.iter().map(|feed| FeedListItem {
@@ -1865,6 +1881,8 @@ fn build_feed_items(
                         indent: feed_indent,
                         icon: icons.get(&feed.id).cloned().unwrap_or_default(),
                         has_icon: icons.contains_key(&feed.id),
+                        folder_id: feed.folder_id.unwrap_or(UNFILED_FOLDER_ID) as i32,
+                        move_targets: targets.clone(),
                     }));
                 }
             }
@@ -5810,6 +5828,293 @@ mod tests {
 
         crate::ui_test::click_submenu_item(&window, "Edit", "Move to Folder", "Unfiled");
         assert_eq!(*moved.borrow(), [5], "the current folder takes no click");
+    }
+
+    /// The window of a menu fixture, with the sidebar rows of the state.
+    fn context_fixture(state: AppState) -> MenuFixture {
+        let fixture = menu_fixture(state);
+        fixture.window.set_feed_items(ModelRc::from(fixture.state.borrow().feed_model.clone()));
+        fixture
+    }
+
+    /// Right-clicks the sidebar row of a feed.
+    fn open_feed_menu(fixture: &MenuFixture, feed: i64) {
+        crate::ui_test::close_menu(&fixture.window);
+        let row = {
+            let s = fixture.state.borrow();
+            let source = s.feed_source_id(feed as i32).unwrap();
+            s.sidebar_row(SidebarKind::Feed, source, feed as i32).unwrap()
+        };
+        feed_row_area(&fixture.window, row).mock_single_click(slint::platform::PointerEventButton::Right);
+    }
+
+    fn feed_row_area(window: &AppWindow, row: usize) -> i_slint_backend_testing::ElementHandle {
+        i_slint_backend_testing::ElementHandle::find_by_element_id(window, "FeedList::main-area")
+            .nth(row)
+            .expect("the row is shown")
+    }
+
+    /// The item of the open menu with this title.
+    /// A sidebar row can have the same accessible label.
+    fn menu_item(window: &AppWindow, title: &str) -> i_slint_backend_testing::ElementHandle {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_id("MenuItemBase::label")
+            .match_accessible_label(title)
+            .find_first()
+            .unwrap_or_else(|| panic!("no menu item {title}"))
+    }
+
+    /// The titles of the open menu with their enabled state.
+    fn open_menu_entries(window: &AppWindow) -> Vec<(String, bool)> {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_id("MenuItemBase::label")
+            .find_all()
+            .iter()
+            .filter_map(|e| Some((e.accessible_label()?.to_string(), item_enabled(e))))
+            .collect()
+    }
+
+    /// The entries of the Move to Folder submenu of the context menu of a feed row.
+    fn context_submenu_entries(fixture: &MenuFixture, feed: i64) -> Vec<(String, bool)> {
+        open_feed_menu(fixture, feed);
+        crate::ui_test::click(&crate::ui_test::menu_entry(&fixture.window, "Move to Folder"));
+        let entries = open_menu_entries(&fixture.window).split_off(2);
+        crate::ui_test::close_menu(&fixture.window);
+        entries
+    }
+
+    /// Right-clicks the row of a feed, and chooses an entry of its Move to Folder submenu.
+    fn choose_from_context_menu(fixture: &MenuFixture, feed: i64, entry: &str) {
+        open_feed_menu(fixture, feed);
+        crate::ui_test::click(&crate::ui_test::menu_entry(&fixture.window, "Move to Folder"));
+        crate::ui_test::click(&menu_item(&fixture.window, entry));
+        crate::ui_test::close_menu(&fixture.window);
+    }
+
+    #[test]
+    fn a_feed_row_holds_its_folder_and_the_targets_of_its_source_and_the_feeds_of_a_source_share_one_model() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let second = second_source(&s);
+        let other = s.store.insert_feed_in_source("https://o.example/feed", None, second).unwrap();
+        s.reload_sidebar();
+        let row = |kind: SidebarKind, id: i64| {
+            s.feed_model.iter().find(|i| i.kind == kind && i64::from(i.id) == id).unwrap()
+        };
+        let titles = |item: &FeedListItem| item.move_targets.iter().map(|t| t.title.to_string()).collect::<Vec<_>>();
+        let address = |item: &FeedListItem| item.move_targets.as_any() as *const dyn std::any::Any as *const ();
+
+        let (a, b, c, u, o) = (
+            row(SidebarKind::Feed, w.a),
+            row(SidebarKind::Feed, w.b),
+            row(SidebarKind::Feed, w.c),
+            row(SidebarKind::Feed, w.u),
+            row(SidebarKind::Feed, other),
+        );
+        assert_eq!([a.folder_id, c.folder_id, u.folder_id, o.folder_id], [w.news as i32, w.tech as i32, -1, -1]);
+        assert_eq!(row(SidebarKind::Folder, w.news).folder_id, w.news as i32);
+        assert_eq!(row(SidebarKind::Source, second).folder_id, -2);
+        assert_eq!(titles(&a), ["News", "Tech", "Unfiled"]);
+        assert_eq!(titles(&o), ["Unfiled"]);
+        assert!(row(SidebarKind::Folder, w.news).move_targets.row_count() == 0);
+        assert_eq!(address(&a), address(&b));
+        assert_eq!(address(&a), address(&c));
+        assert_eq!(address(&a), address(&u));
+        assert_ne!(address(&a), address(&o));
+    }
+
+    #[test]
+    fn the_context_menu_of_a_feed_row_holds_remove_feed_then_move_to_folder() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let fixture = context_fixture(s);
+
+        open_feed_menu(&fixture, w.a);
+
+        assert_eq!(
+            open_menu_entries(&fixture.window),
+            [("Remove Feed".to_string(), true), ("Move to Folder".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn the_menu_of_a_folder_row_and_of_a_source_row_are_as_they_were() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let second = second_source(&s);
+        s.reload_sidebar();
+        let fixture = context_fixture(s);
+        let menu_of = |kind: SidebarKind, source: i32, id: i64| {
+            crate::ui_test::close_menu(&fixture.window);
+            let row = fixture.state.borrow().sidebar_row(kind, source, id as i32).unwrap();
+            feed_row_area(&fixture.window, row).mock_single_click(slint::platform::PointerEventButton::Right);
+            open_menu_entries(&fixture.window)
+        };
+
+        assert_eq!(menu_of(SidebarKind::Folder, 1, w.news), [("Rename Folder…".to_string(), true)]);
+        assert_eq!(menu_of(SidebarKind::Source, second as i32, second), [("Remove Source".to_string(), true)]);
+    }
+
+    #[test]
+    fn the_context_menu_moves_the_row_it_opened_on_and_not_the_selected_feed() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        s.select_feed(w.a);
+        let fixture = context_fixture(s);
+
+        choose_from_context_menu(&fixture, w.c, "News");
+
+        let s = fixture.state.borrow();
+        assert_eq!(folder_of(&s, w.c), Some(w.news));
+        assert_eq!(folder_of(&s, w.a), Some(w.news), "the selected feed stays where it was");
+        assert_eq!(s.selected, Selection::Feed(w.a));
+    }
+
+    #[test]
+    fn the_context_menu_changes_no_selection_no_pane_and_no_open_article() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        s.select_folder(1, w.news);
+        let fixture = context_fixture(s);
+        ui_state::refresh(&fixture.window, &fixture.state.borrow());
+        fixture.window.set_focused_panel(1);
+        fixture.window.set_selected_article_id(42);
+        fixture.window.set_article_has_content(true);
+        let folder_before = fixture.window.get_selected_folder_id();
+
+        choose_from_context_menu(&fixture, w.c, "News");
+
+        assert_eq!(folder_of(&fixture.state.borrow(), w.c), Some(w.news));
+        assert_eq!(fixture.state.borrow().selected, Selection::Folder { source_id: 1, folder_id: w.news });
+        assert_eq!(fixture.window.get_selected_folder_id(), folder_before);
+        assert_eq!(fixture.window.get_selected_feed_id(), -1);
+        assert_eq!(fixture.window.get_focused_panel(), 1);
+        assert_eq!(fixture.window.get_selected_article_id(), 42);
+        assert!(fixture.window.get_article_has_content());
+    }
+
+    #[test]
+    fn the_context_menu_lists_the_targets_of_the_source_of_its_row() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let second = second_source(&s);
+        let foreign = s.store.insert_folder_in_source("Foreign", second).unwrap();
+        let other = s.store.insert_feed_in_source("https://o.example/feed", Some(foreign), second).unwrap();
+        s.reload_sidebar();
+        let fixture = context_fixture(s);
+
+        assert_eq!(titles(&context_submenu_entries(&fixture, w.a)), ["News", "Tech", "Unfiled"]);
+        assert_eq!(
+            context_submenu_entries(&fixture, other),
+            [("Foreign".to_string(), false), ("Unfiled".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn the_context_menu_lists_unfiled_last_and_disables_the_current_folder() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let fixture = context_fixture(s);
+
+        assert_eq!(
+            context_submenu_entries(&fixture, w.a),
+            [("News".to_string(), false), ("Tech".to_string(), true), ("Unfiled".to_string(), true)]
+        );
+        assert_eq!(
+            context_submenu_entries(&fixture, w.u),
+            [("News".to_string(), true), ("Tech".to_string(), true), ("Unfiled".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn a_click_on_the_disabled_entry_moves_nothing() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let fixture = context_fixture(s);
+        // The row says the feed is in Tech, so Tech is disabled, while the store holds it in News.
+        // Only a click that the menu lets through can then change the store.
+        {
+            let s = fixture.state.borrow();
+            let row = s.sidebar_row(SidebarKind::Feed, 1, w.a as i32).unwrap();
+            let mut item = s.feed_model.row_data(row).unwrap();
+            item.folder_id = w.tech as i32;
+            s.feed_model.set_row_data(row, item);
+        }
+        let rows = sidebar_rows(&fixture.state.borrow());
+
+        choose_from_context_menu(&fixture, w.a, "Tech");
+
+        let s = fixture.state.borrow();
+        assert_eq!(folder_of(&s, w.a), Some(w.news));
+        assert_eq!(sidebar_rows(&s), rows);
+    }
+
+    #[test]
+    fn a_context_menu_move_of_the_open_articles_feed_out_of_the_selected_folder_closes_the_article() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        s.select_folder(1, w.news);
+        let a1 = article_of(&s, w.a, "a1");
+        s.open_article(a1, None);
+        let fixture = context_fixture(s);
+        show_selection(&fixture.window, &Selection::Folder { source_id: 1, folder_id: w.news });
+        fixture.window.set_selected_article_id(a1 as i32);
+        fixture.window.set_article_has_content(true);
+
+        choose_from_context_menu(&fixture, w.a, "Tech");
+
+        assert_eq!(folder_of(&fixture.state.borrow(), w.a), Some(w.tech));
+        assert_eq!(fixture.state.borrow().selected_article, None);
+        assert_eq!((fixture.window.get_selected_article_id(), fixture.window.get_article_has_content()), (-1, false));
+        assert_eq!(fixture.state.borrow().selected, Selection::Folder { source_id: 1, folder_id: w.news });
+    }
+
+    #[test]
+    fn a_context_menu_move_of_the_last_feed_out_of_the_selected_unfiled_folder_clears_the_selection() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        s.select_folder(1, UNFILED_FOLDER_ID);
+        let u1 = article_of(&s, w.u, "u1");
+        s.open_article(u1, None);
+        let fixture = context_fixture(s);
+        show_selection(&fixture.window, &Selection::Folder { source_id: 1, folder_id: UNFILED_FOLDER_ID });
+        fixture.window.set_selected_article_id(u1 as i32);
+        fixture.window.set_article_has_content(true);
+
+        choose_from_context_menu(&fixture, w.u, "News");
+
+        assert_eq!(folder_of(&fixture.state.borrow(), w.u), Some(w.news));
+        assert_eq!(fixture.state.borrow().selected, Selection::None);
+        assert_eq!(fixture.state.borrow().selected_article, None);
+        let window = &fixture.window;
+        assert_eq!((window.get_selected_folder_id(), window.get_selected_folder_source_id()), (-2, -1));
+        assert_eq!((window.get_selected_article_id(), window.get_article_has_content()), (-1, false));
+    }
+
+    #[test]
+    fn the_context_menu_move_follows_the_rules_of_step_1() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        s.store.set_folder_expanded(w.tech, false).unwrap();
+        s.reload_sidebar();
+        s.select_feed(w.a);
+        let fixture = context_fixture(s);
+
+        choose_from_context_menu(&fixture, w.a, "Tech");
+        {
+            let s = fixture.state.borrow();
+            assert_eq!(folder_of(&s, w.a), Some(w.tech));
+            assert!(s.store.get_folder_expanded(w.tech).unwrap(), "a collapsed folder expands");
+            assert_eq!(s.selected, Selection::Feed(w.a), "a selected feed stays selected");
+        }
+
+        choose_from_context_menu(&fixture, w.u, "News");
+        let rows = sidebar_rows(&fixture.state.borrow());
+        assert!(rows.iter().all(|(_, id, _)| *id != -1), "the unfiled row goes with its last feed: {rows:?}");
+
+        choose_from_context_menu(&fixture, w.b, "Unfiled");
+        assert_eq!(folder_of(&fixture.state.borrow(), w.b), None);
+        assert!(sidebar_rows(&fixture.state.borrow()).iter().any(|(_, id, _)| *id == -1));
     }
 
     /// A sidebar of many rows in the window, with the Edit callback connected.

@@ -6,6 +6,13 @@ export enum SidebarKind {
     starred,
 }
 
+// A folder that a feed can move to.
+// The id is -1 for "Unfiled".
+export struct MoveTarget {
+    id: int,
+    title: string,
+}
+
 // Flat item in the feed sidebar.
 export struct FeedListItem {
     kind: SidebarKind,
@@ -18,13 +25,11 @@ export struct FeedListItem {
     // The stored icon of a feed row, when `has-icon` is true.
     icon: image,
     has-icon: bool,
-}
-
-// A folder that a feed can move to.
-// The id is -1 for "Unfiled".
-export struct MoveTarget {
-    id: int,
-    title: string,
+    // The folder of a feed row, or -1 when it has none.
+    // A folder row has its own id, and a source row has -2.
+    folder-id: int,
+    // The folders that a feed row can move to, as the Edit menu lists them.
+    move-targets: [MoveTarget],
 }
 
 // Article row in the article list.

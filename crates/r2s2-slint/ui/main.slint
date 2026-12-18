@@ -124,6 +124,7 @@ export component AppWindow inherits Window {
     callback remove-source(int);
     callback rename-folder(int, string);
     callback remove-feed(int);
+    callback move-feed(int, int);
 
     // Scrolls the sidebar so that the row is fully visible.
     public function show-sidebar-row(row: int) {
@@ -643,6 +644,9 @@ export component AppWindow inherits Window {
                         }
                         remove-feed(id) => {
                             root.remove-feed(id);
+                        }
+                        move-feed(id, folder) => {
+                            root.move-feed(id, folder);
                         }
                     }
 

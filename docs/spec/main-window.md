@@ -131,7 +131,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O) and Quit (Control+Q).
   Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed, Move to Folder and Remove Source.
-- Move to Folder is a submenu, and the Edit item sits right after Remove Feed.
+- Move to Folder is a submenu in the Edit menu, and also in the context menu of a feed row.
+  The Edit item sits right after Remove Feed.
   It acts on the selected feed, and is disabled unless the selected row is a feed.
   So a folder, a source, the Starred row or no selection disables it.
   The submenu lists the folders of the source of the feed in sidebar order, then "Unfiled" last.
@@ -142,6 +143,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Choosing an entry moves the feed, with the rules of a move in the Sidebar section.
   The submenu follows the folders, so a rename of a folder or a move changes it.
   The move has no keyboard shortcut.
+  The submenu of the context menu lists the same entries, with the same order, the same disabled entry and no separator.
+  It lists the folders of the source of its own row.
+  Choosing an entry moves the feed of that row, with the rules of a move in the Sidebar section.
 - View holds the sidebar item (Control+Alt+S), the filter item (Control+Shift+H), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
 - Article holds Next Unread (N), Mark All Read (L), Open in Browser (O), Star (S) and Mark as Unread (U).
   N, L, O, S and U are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
@@ -174,7 +178,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   They are Sidebar, Add Feed, Refresh All, Refresh Feed, Next Unread and Open in Browser.
   Mark All Read is a header button of the article list, as the Layout section says.
   Import OPML, Quit, Rename Folder, Remove Feed, Move to Folder and Remove Source are in the menus only.
-  The context menu keeps the removal and rename items.
+  The context menu keeps the removal, rename and Move to Folder items.
 - Open in Browser is in the toolbar, in the Article menu and in the title of the article view only.
 - The Sidebar button is a normal button that toggles the sidebar.
   Its accessible name is always "Sidebar", with a checked state.
@@ -247,6 +251,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Remove Source is also disabled for the local source (id 1), as the context menu is.
   Rename Folder is also disabled for the synthetic "Unfiled" folder (id -1), in the menus and the context menu.
 - Move to Folder in the Edit menu acts on the selected feed, and is disabled unless the selected row is a feed.
+  In the context menu it acts on the row that the menu opened on, and does not change the selection.
   A disabled item shows no reason, as the line "No menu item and no status line shows the reason" says for every menu item.
 - Mark All Read is disabled only when nothing is selected.
 - Mark All Read marks the articles of the selection as read.
@@ -335,7 +340,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A step that ends on a source row selects nothing.
   A click on the selected row is not a step, and loads the list again.
   A key step opens no article, and marks nothing read.
-- The context menu of a row holds Remove Source, Rename Folder… or Remove Feed, by row kind.
+- The context menu of a row holds Remove Source, Rename Folder…, or Remove Feed then Move to Folder, by row kind.
+  Move to Folder is a submenu, and the Menu bar section states its entries.
   The local source (id 1) has no context menu.
   For the "Unfiled" folder, Rename Folder… is shown disabled.
 - Feed rows, folder rows and source rows are selectable for accessibility, and report their selected state.
@@ -362,7 +368,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   If that source itself is selected, the selection clears.
   A selected folder or feed of that source stays selected.
 - A move sets the folder of the feed, and the store keeps it.
-  The Move to Folder menu moves a feed to a folder of its own source, or to the "Unfiled" folder.
+  The Move to Folder menus, in the Edit menu and in the context menu of a feed row, move a feed to a folder of its own source, or to the "Unfiled" folder.
   A move to a folder other than "Unfiled" sets `folder_id` to that folder.
   A move to the "Unfiled" folder sets `folder_id` to none.
   A move across sources is refused.
@@ -376,7 +382,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The sidebar shows the "Unfiled" folder while it has feeds.
   So its row appears when a feed moves into it, and disappears when the last feed leaves it.
   A folder other than "Unfiled" that loses its last feed keeps its row.
-  A move to a collapsed folder expands it, by the Move to Folder menu.
+  A move to a collapsed folder expands it, by the Move to Folder menus.
   The app saves the expanded state as a click on the chevron does.
   The "Unfiled" folder never collapses, because the sidebar builds it expanded every time.
   So a move to it needs no expand rule.
@@ -1038,11 +1044,3 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Folders cannot be dragged or reordered, and a feed cannot be reordered.
   The sidebar does not scroll by itself while a drag runs.
   It adds to the Sidebar section.
-- **Not built**: Move to Folder is also a submenu on the context menu of a feed row.
-  It lists the same entries as the Edit item, which the Menu bar section states.
-  Choosing an entry moves the feed with the same rules as a drop on that folder.
-  The context menu of a feed row holds "Remove Feed", then "Move to Folder".
-  The context menu acts on the row that the menu opened on, and does not change the selection.
-  It changes these lines.
-  Sidebar: "The context menu of a row holds Remove Source, Rename Folder… or Remove Feed, by row kind." also lists Move to Folder, after Remove Feed, on a feed row.
-  Toolbar: "The context menu keeps the removal and rename items." reads "The context menu keeps the removal, rename and Move to Folder items."

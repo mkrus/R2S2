@@ -298,6 +298,49 @@ mod tests {
         assert_eq!(rename_from_the_context_menu(-1), Vec::<i32>::new());
     }
 
+    fn feed_row(id: i32, folder_id: i32, targets: &[(i32, &str)]) -> FeedListItem {
+        FeedListItem {
+            kind: SidebarKind::Feed,
+            id,
+            source_id: 1,
+            title: format!("Feed {id}").into(),
+            indent: 1,
+            folder_id,
+            move_targets: ModelRc::new(VecModel::from(
+                targets.iter().map(|(id, title)| crate::MoveTarget { id: *id, title: (*title).into() }).collect::<Vec<_>>(),
+            )),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_nested_submenu_opens_in_the_context_menu_of_a_feed_row_and_an_entry_runs_with_the_ids_of_its_row() {
+        let window = new_window();
+        let targets = [(5, "News"), (6, "Tech"), (-1, "Unfiled")];
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![feed_row(7, 5, &targets), feed_row(8, 6, &targets)])));
+        let moved = Rc::new(RefCell::new(Vec::new()));
+        window.on_move_feed({
+            let moved = moved.clone();
+            move |feed, folder| moved.borrow_mut().push((feed, folder))
+        });
+        show(&window);
+
+        let rows = ElementHandle::find_by_element_id(&window, "FeedList::main-area").collect::<Vec<_>>();
+        rows[1].mock_single_click(PointerEventButton::Right);
+        click(&menu_entry(&window, "Move to Folder"));
+        let entries: Vec<String> = i_slint_backend_testing::ElementQuery::from_root(&window)
+            .match_id("MenuItemBase::label")
+            .find_all()
+            .iter()
+            .filter_map(|e| e.accessible_label().map(|l| l.to_string()))
+            .collect();
+        assert_eq!(entries, ["Remove Feed", "Move to Folder", "News", "Tech", "Unfiled"]);
+
+        click(&menu_entry(&window, "News"));
+
+        assert_eq!(*moved.borrow(), [(8, 5)]);
+    }
+
     fn resize(window: &AppWindow, width: u32) {
         window.window().set_size(slint::PhysicalSize::new(width, 700));
     }
