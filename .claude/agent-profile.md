@@ -106,8 +106,9 @@ The facts for the UI design stage.
 - Subagents work in the worktree the brief names, with plain `git`.
 - The coordinator's history tool: plain `git`
 - Branches start from: `master`
-- Issues: none.
-  Requests come only in the owner's words.
+- Issues: optional, on GitHub, read with `gh issue view <n>`, filed with `gh issue create`.
+  A request comes as an issue number or in the owner's words.
+  File an issue only when the owner says so.
 - Pull requests: none.
   The history has no merge commits and no pull request numbers.
 - Merge: the owner merges
