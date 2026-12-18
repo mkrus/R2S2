@@ -65,6 +65,9 @@ pub(crate) struct AppState {
     pub(crate) sync_running: bool,
 }
 
+/// A sidebar row of a feed or folder, as (source id, id).
+type RowKey = (i32, i32);
+
 impl AppState {
     /// Reload sources + folders + feeds from DB and repopulate `feed_model`.
     fn reload_sidebar(&mut self) {
@@ -501,10 +504,38 @@ impl AppState {
         }
     }
 
-    /// The next feed or folder row with unread articles, after the selected row.
+    /// The next feed or folder row with another unread article, after the selected row.
+    /// The unread open article does not count for its feed row and its folder row.
     /// The search wraps, and skips source rows and the Starred row.
     fn next_unread_row(&self) -> Option<usize> {
-        self.next_unread_row_where(|kind| kind != SidebarKind::Source && kind != SidebarKind::Starred)
+        let (feed, folder) = self.open_unread_rows();
+        self.next_row_where(|item| {
+            let held = match item.kind {
+                SidebarKind::Feed => feed == Some((item.source_id, item.id)),
+                SidebarKind::Folder => folder == Some((item.source_id, item.id)),
+                _ => false,
+            };
+            let others = item.unread_count - i32::from(held);
+            others > 0 && item.kind != SidebarKind::Source && item.kind != SidebarKind::Starred
+        })
+    }
+
+    /// The feed row and the folder row that hold the open article while it is unread.
+    fn open_unread_rows(&self) -> (Option<RowKey>, Option<RowKey>) {
+        let open = self
+            .selected_article
+            .and_then(|id| self.current_articles.iter().find(|a| a.id == id))
+            .filter(|a| !a.is_read);
+        let Some(open) = open else { return (None, None) };
+        for ss in &self.source_states {
+            for fs in &ss.folder_states {
+                if let Some(feed) = fs.feeds.iter().find(|f| f.id == open.feed_id) {
+                    let feed_key = (feed.source_id as i32, feed.id as i32);
+                    return (Some(feed_key), Some((fs.folder.source_id as i32, fs.folder.id as i32)));
+                }
+            }
+        }
+        (None, None)
     }
 
     /// The next row of the kind of the selection with unread articles, after the selected row.
@@ -518,17 +549,15 @@ impl AppState {
             Selection::Folder { .. } => SidebarKind::Folder,
             Selection::Feed(_) => SidebarKind::Feed,
         };
-        self.next_unread_row_where(|k| k == kind)
+        self.next_row_where(|item| item.unread_count > 0 && item.kind == kind)
     }
 
-    fn next_unread_row_where(&self, wanted: impl Fn(SidebarKind) -> bool) -> Option<usize> {
+    fn next_row_where(&self, wanted: impl Fn(&FeedListItem) -> bool) -> Option<usize> {
         let count = self.feed_model.row_count();
         let start = self.selected_row().map_or(0, |row| row + 1);
-        (0..count).map(|offset| (start + offset) % count).find(|&i| {
-            self.feed_model
-                .row_data(i)
-                .is_some_and(|item| item.unread_count > 0 && wanted(item.kind))
-        })
+        (0..count)
+            .map(|offset| (start + offset) % count)
+            .find(|&i| self.feed_model.row_data(i).is_some_and(|item| wanted(&item)))
     }
 
     /// The row that J, K or an arrow key steps to from the selected row.
@@ -1461,7 +1490,7 @@ fn connect_next_unread(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                         .map(|offset| (start + offset) % len)
                         .find(|&i| {
                             let a = &s.current_articles[i];
-                            !a.is_read && (a.is_starred || !in_starred)
+                            a.id != current_id && !a.is_read && (a.is_starred || !in_starred)
                         });
                     if let Some(idx) = found {
                         let next_id = s.current_articles[idx].id;
@@ -1479,6 +1508,7 @@ fn connect_next_unread(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 
             // 2. No unread in current source — find the next sidebar item with
             //    unread_count > 0, starting after the currently selected entry.
+            let open_id = win.get_selected_article_id() as i64;
             let next_source: Option<(SidebarKind, i32, i32)> = {
                 let s = state.borrow();
                 s.next_unread_row()
@@ -1495,7 +1525,7 @@ fn connect_next_unread(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 }
                 // Select the first unread in the newly loaded article list.
                 let s = state.borrow();
-                if let Some(idx) = s.current_articles.iter().position(|a| !a.is_read) {
+                if let Some(idx) = s.current_articles.iter().position(|a| !a.is_read && a.id != open_id) {
                     let next_id = s.current_articles[idx].id;
                     drop(s);
                     win.invoke_article_selected(next_id as i32);
@@ -7868,6 +7898,206 @@ mod tests {
 
         assert_eq!(f.state.borrow().selected, Selection::Starred, "no jump to a feed with unread articles");
         assert_eq!(f.window.get_selected_article_id(), f.w.a1 as i32);
+    }
+
+    // ── Next Unread and the open article ──
+
+    /// A window for `state` with the selection, the list, Next Unread and the read toggle connected.
+    fn open_article_fixture(s: AppState) -> StarredFixture {
+        let window = crate::ui_test::new_window();
+        window.set_feed_items(ModelRc::from(s.feed_model.clone()));
+        window.set_article_items(ModelRc::from(s.article_model.clone()));
+        let state = Rc::new(RefCell::new(s));
+        connect_selection(&window, &state);
+        connect_next_unread(&window, &state);
+        connect_toggle_read(&window, &state);
+        ui_state::refresh(&window, &state.borrow());
+        crate::ui_test::show(&window);
+        let w = World { folder: 0, a: 0, b: 0, a1: 0, a2: 0, a3: 0, b1: 0, b2: 0 };
+        StarredFixture { state, window, w }
+    }
+
+    fn is_read(f: &StarredFixture, id: i64) -> bool {
+        let s = f.state.borrow();
+        let feeds = s.store.get_feeds().unwrap();
+        let article = feeds.iter().flat_map(|feed| s.store.get_articles_for_feed(feed.id).unwrap()).find(|a| a.id == id);
+        article.unwrap().is_read
+    }
+
+    /// Open the article, then set it unread, as U does.
+    fn open_as_unread(f: &StarredFixture, id: i64) {
+        f.window.invoke_article_selected(id as i32);
+        f.window.invoke_toggle_read();
+        assert_eq!(f.state.borrow().open_flags(), (false, false), "the open article is unread");
+    }
+
+    /// The feed `a` with a1, a2 and a3, newest last, and the feed `c` with c1.
+    /// The articles a1 and a3 are read, and a2 and c1 are unread.
+    fn two_feeds_state() -> (AppState, i64, i64, [i64; 3], i64) {
+        let mut s = test_state();
+        let a = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        let c = s.store.insert_feed("https://c.example/feed", None).unwrap();
+        let dated = |feed, guid: &str, day| Article { published_at: Some(utc(2026, 6, day, 9, 0)), ..article(feed, guid) };
+        s.store.upsert_articles(&[dated(a, "a1", 1), dated(a, "a2", 2), dated(a, "a3", 3)]).unwrap();
+        s.store.upsert_articles(&[dated(c, "c1", 4)]).unwrap();
+        let ids = [stored_id(&s, a, "a1"), stored_id(&s, a, "a2"), stored_id(&s, a, "a3")];
+        let c1 = stored_id(&s, c, "c1");
+        s.store.mark_read(ids[0]).unwrap();
+        s.store.mark_read(ids[2]).unwrap();
+        s.reload_sidebar();
+        (s, a, c, ids, c1)
+    }
+
+    #[test]
+    fn next_unread_never_selects_the_open_article_and_the_wrap_skips_it() {
+        let (mut s, a, c, ids, c1) = two_feeds_state();
+        s.store.mark_read(ids[1]).unwrap();
+        s.reload_sidebar();
+        let f = open_article_fixture(s);
+        f.window.invoke_feed_selected(a as i32);
+        open_as_unread(&f, ids[2]);
+        assert_eq!(f.state.borrow().current_articles[0].id, ids[2], "the open a3 is the first row");
+
+        f.window.invoke_next_unread();
+
+        assert_eq!(f.state.borrow().selected, Selection::Feed(c), "the scan wraps over a3 and finds nothing");
+        assert_eq!(f.window.get_selected_article_id(), c1 as i32);
+        assert!(!is_read(&f, ids[2]), "a3 is not read again");
+    }
+
+    #[test]
+    fn next_unread_goes_to_the_next_row_with_another_unread_article_and_never_back_to_the_open_one() {
+        let (s, a, c, ids, c1) = two_feeds_state();
+        let f = open_article_fixture(s);
+        f.window.invoke_feed_selected(a as i32);
+        open_as_unread(&f, ids[1]);
+
+        f.window.invoke_next_unread();
+
+        assert_eq!(f.state.borrow().selected, Selection::Feed(c));
+        assert_eq!(f.window.get_selected_article_id(), c1 as i32);
+        assert!(!is_read(&f, ids[1]), "a2 is not read again");
+        f.window.invoke_next_unread();
+        let unfiled = Selection::Folder { source_id: LOCAL_SOURCE_ID, folder_id: UNFILED_FOLDER_ID };
+        assert_eq!(f.state.borrow().selected, unfiled, "the folder row, where a2 is now the other unread article");
+        assert_eq!(f.window.get_selected_article_id(), ids[1] as i32);
+    }
+
+    /// Two sources: the local one holds the folder "News" with the feeds `a` and `c`.
+    /// The Source row is selected and a1 of `a` is open and unread.
+    /// The list that the window shows has c1 read, while the store and the counts say it is unread.
+    fn stale_folder_fixture() -> (StarredFixture, i64, i64, i64, i64) {
+        let mut s = test_state();
+        second_source(&s);
+        let news = s.store.insert_folder("News").unwrap();
+        let a = s.store.insert_feed("https://a.example/feed", Some(news)).unwrap();
+        let c = s.store.insert_feed("https://c.example/feed", Some(news)).unwrap();
+        let dated = |feed, guid: &str, day| Article { published_at: Some(utc(2026, 6, day, 9, 0)), ..article(feed, guid) };
+        s.store.upsert_articles(&[dated(a, "a1", 5), dated(c, "c1", 2)]).unwrap();
+        let (a1, c1) = (stored_id(&s, a, "a1"), stored_id(&s, c, "c1"));
+        s.store.mark_read(c1).unwrap();
+        s.reload_sidebar();
+        let f = open_article_fixture(s);
+        f.window.invoke_source_selected(LOCAL_SOURCE_ID as i32);
+        open_as_unread(&f, a1);
+        (f, news, c, a1, c1)
+    }
+
+    #[test]
+    fn after_the_jump_to_a_folder_that_holds_the_feed_of_the_open_article_the_pick_skips_the_open_article() {
+        let (f, news, _, a1, c1) = stale_folder_fixture();
+        f.state.borrow().store.mark_unread(c1).unwrap();
+        f.state.borrow_mut().reload_sidebar();
+
+        f.window.invoke_next_unread();
+
+        assert_eq!(f.state.borrow().selected, Selection::Folder { source_id: LOCAL_SOURCE_ID, folder_id: news });
+        assert_eq!(f.state.borrow().current_articles[0].id, a1, "the list of the folder shows a1 first");
+        assert_eq!(f.window.get_selected_article_id(), c1 as i32, "the pick skips a1");
+        assert!(!is_read(&f, a1));
+    }
+
+    #[test]
+    fn after_a_real_jump_to_the_folder_of_the_open_last_feed_the_pick_skips_the_open_article() {
+        let mut s = test_state();
+        let news = s.store.insert_folder("News").unwrap();
+        let a = s.store.insert_feed("https://a.example/feed", Some(news)).unwrap();
+        let c = s.store.insert_feed("https://c.example/feed", Some(news)).unwrap();
+        let dated = |feed, guid: &str, day| Article { published_at: Some(utc(2026, 6, day, 9, 0)), ..article(feed, guid) };
+        s.store.upsert_articles(&[dated(a, "a1", 1), dated(c, "c1", 2)]).unwrap();
+        let (a1, c1) = (stored_id(&s, a, "a1"), stored_id(&s, c, "c1"));
+        s.reload_sidebar();
+        let f = open_article_fixture(s);
+        f.window.invoke_feed_selected(c as i32);
+        open_as_unread(&f, c1);
+
+        f.window.invoke_next_unread();
+
+        assert_eq!(f.state.borrow().selected, Selection::Folder { source_id: LOCAL_SOURCE_ID, folder_id: news });
+        assert_eq!(f.state.borrow().current_articles[0].id, c1, "the list of the folder shows c1 first");
+        assert_eq!(f.window.get_selected_article_id(), a1 as i32);
+        assert!(!is_read(&f, c1), "c1 is not read again");
+    }
+
+    #[test]
+    fn after_that_jump_with_no_other_unread_article_in_the_folder_nothing_is_selected_and_the_open_article_is_not_chosen() {
+        let (f, news, c, a1, c1) = stale_folder_fixture();
+        f.state.borrow_mut().apply_update(UiUpdate::UnreadCountChanged { feed_id: c, unread: 1 });
+
+        f.window.invoke_next_unread();
+
+        assert_eq!(f.state.borrow().selected, Selection::Folder { source_id: LOCAL_SOURCE_ID, folder_id: news });
+        assert!(!is_read(&f, a1), "a1 is not chosen");
+        assert!(is_read(&f, c1));
+    }
+
+    #[test]
+    fn next_unread_with_no_other_unread_article_stays_enabled_and_does_nothing() {
+        let (mut s, a, _, ids, c1) = two_feeds_state();
+        s.store.mark_read(c1).unwrap();
+        s.reload_sidebar();
+        let f = open_article_fixture(s);
+        f.window.invoke_feed_selected(a as i32);
+        open_as_unread(&f, ids[1]);
+        assert!(f.window.get_next_unread_action().enabled, "a2 is unread");
+
+        f.window.invoke_next_unread();
+
+        assert_eq!(f.state.borrow().selected, Selection::Feed(a), "no jump");
+        assert_eq!(f.state.borrow().selected_article, Some(ids[1]));
+        assert!(!is_read(&f, ids[1]), "a2 is not read again");
+        assert!(f.window.get_next_unread_action().enabled);
+    }
+
+    #[test]
+    fn next_unread_on_the_starred_row_stays_in_the_starred_list_and_skips_the_open_article() {
+        let f = starred_fixture();
+        f.click_starred_row();
+        assert_eq!(f.window.get_selected_article_id(), f.w.b1 as i32);
+        f.window.invoke_toggle_read();
+        f.state.borrow_mut().mark_read_and_update(f.w.a1);
+        assert!(f.window.get_next_unread_action().enabled, "b1 is unread");
+
+        f.window.invoke_next_unread();
+
+        assert_eq!(f.state.borrow().selected, Selection::Starred);
+        assert_eq!(f.window.get_selected_article_id(), f.w.b1 as i32);
+        assert!(!is_read(&f, f.w.b1), "b1 is not read again");
+    }
+
+    #[test]
+    fn a_folder_row_whose_only_unread_article_is_the_open_one_is_not_a_candidate() {
+        let (mut s, a, _, ids, c1) = two_feeds_state();
+        s.store.mark_read(c1).unwrap();
+        s.reload_sidebar();
+        let f = open_article_fixture(s);
+        f.window.invoke_feed_selected(a as i32);
+        open_as_unread(&f, ids[1]);
+
+        let s = f.state.borrow();
+        let unfiled = s.sidebar_row(SidebarKind::Folder, LOCAL_SOURCE_ID as i32, UNFILED_FOLDER_ID as i32).unwrap();
+        assert_eq!(s.feed_model.row_data(unfiled).unwrap().unread_count, 1, "the row counts a2");
+        assert_eq!(s.next_unread_row(), None);
     }
 
     #[test]

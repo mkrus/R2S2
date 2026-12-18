@@ -270,6 +270,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   With the Starred row selected, it is disabled when no starred article is unread.
   With a source selected, it looks in that source's article list first, as it does for a folder today.
   When none of them is unread, it moves on to the next feed or folder with unread articles, counted from the selected source.
+  A feed row or a folder row counts as having unread articles only when it holds an unread article other than the open one.
+  With another unread article in the list, Next Unread selects it, the wrap included.
+  With none in the list, it goes on to the next row that has one, and never back to the open article.
+  With no other unread article anywhere, it stays enabled, because an unread article exists, and does nothing.
   It can select a feed or folder that a hidden sidebar holds.
 
 ### Sidebar
@@ -636,6 +640,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - N runs Next Unread: it selects the next unread article.
   It looks in the article list first, then in the next feed or folder with unread articles.
+  It never selects the open article.
   It does nothing while Next Unread is disabled.
 - L runs Mark All Read: it marks all articles of the selected feed, folder, source or the Starred row as read.
   With a source selected, that is every article of the feeds of that source.
@@ -893,17 +898,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-- **Not built**: Next Unread never selects the open article.
-  Today its scan of the list wraps and ends on the open article, which is always read.
-  The scan now skips the open article.
-  The search of the next row does too: a row is a candidate only when it holds an unread article other than the open one.
-  With another unread article in the list, N selects it, the wrap included.
-  With none in the list and unread articles elsewhere, N goes on to the next row with unread articles, as it does today.
-  It never goes back to the open article.
-  With no other unread article anywhere, N and the menu item stay enabled, because an unread article exists, and do nothing.
-  On the Starred row, N stays in the Starred list.
-  It changes the Keyboard line "It looks in the article list first, then in the next feed or folder with unread articles." to add "It never selects the open article."
-  It changes the Actions line "Next Unread is disabled when no article in any feed is unread." to add "With the Starred row selected, it is disabled when no starred article is unread."
 - **Not built**: Star sets `is_starred` on the open article, and Unstar clears it.
   The change is saved at once.
   A starred article shows a star in its article list row, and in the article view.
