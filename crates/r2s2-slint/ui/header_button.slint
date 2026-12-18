@@ -46,6 +46,11 @@ export component HeaderButton inherits Rectangle {
     @testable out property <bool> focused: scope.has-focus;
     @testable out property <string> tooltip-name: root.tip.name;
     @testable out property <string> tooltip-reason: root.tip.reason;
+    // True while a filled disc is behind the icon.
+    @testable out property <bool> disc-shown: root.checked;
+    @testable out property <color> disc-color: Palette.foreground;
+    @testable out property <color> glyph-color: root.disc-shown ? Sel.pane
+        : root.enabled ? Palette.foreground : Palette.foreground.with-alpha(40%);
 
     width: 36px;
 
@@ -88,13 +93,23 @@ export component HeaderButton inherits Rectangle {
                 : transparent;
         }
 
+        // A checked button shows its icon on a disc in the text color.
+        if root.disc-shown : disc := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 28px;
+            height: 28px;
+            border-radius: 14px;
+            background: root.disc-color;
+        }
+
         glyph := Image {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: 16px;
             height: 16px;
             source: root.icon;
-            colorize: root.enabled ? Palette.foreground : Palette.foreground.with-alpha(40%);
+            colorize: root.glyph-color;
             accessible-role: none;
         }
 

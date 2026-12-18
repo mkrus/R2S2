@@ -849,6 +849,7 @@ mod tests {
         window.set_refresh_feed_action(on.clone());
         window.set_next_unread_action(on.clone());
         window.set_mark_all_read_action(on.clone());
+        window.set_unread_filter_action(on.clone());
         window.set_open_in_browser_action(on);
     }
 
@@ -863,20 +864,20 @@ mod tests {
     }
 
     #[test]
-    fn tab_walks_the_toolbar_then_the_pane_scope_then_mark_all_read_then_the_splitters_and_shift_tab_walks_back() {
+    fn tab_walks_the_toolbar_then_the_pane_scope_then_both_header_buttons_then_the_splitters_and_shift_tab_walks_back() {
         let window = new_window();
         enable_every_action(&window);
         show(&window);
         assert_eq!(focus_holder(&window), "none");
 
-        let forward = tab_through(&window, 10, false);
+        let forward = tab_through(&window, 11, false);
         let mut expected: Vec<_> = TOOLBAR_ORDER.to_vec();
-        expected.extend(["panes", "Mark All Read", "sidebar splitter", "list splitter"]);
+        expected.extend(["panes", "Mark All Read", "Unread only", "sidebar splitter", "list splitter"]);
         assert_eq!(forward, expected);
 
         let backward = tab_through(&window, 9, true);
         let mut expected: Vec<_> = TOOLBAR_ORDER.iter().rev().copied().collect();
-        expected.splice(0..0, ["sidebar splitter", "Mark All Read", "panes"]);
+        expected.splice(0..0, ["sidebar splitter", "Unread only", "Mark All Read", "panes"]);
         expected.truncate(9);
         assert_eq!(backward, expected);
     }
@@ -1306,14 +1307,14 @@ mod tests {
         show(&window);
         hide_sidebar(&window);
 
-        let forward = tab_through(&window, 9, false);
+        let forward = tab_through(&window, 10, false);
         let mut expected: Vec<_> = TOOLBAR_ORDER.to_vec();
-        expected.extend(["panes", "Mark All Read", "list splitter"]);
+        expected.extend(["panes", "Mark All Read", "Unread only", "list splitter"]);
         assert_eq!(forward, expected);
         assert_eq!(tab_through(&window, 1, false), ["Sidebar"]);
 
         let backward = tab_through(&window, 3, true);
-        assert_eq!(backward, ["list splitter", "Mark All Read", "panes"]);
+        assert_eq!(backward, ["list splitter", "Unread only", "Mark All Read"]);
     }
 
     #[test]
@@ -1937,7 +1938,7 @@ mod tests {
         let groups = by_type(&window, "HeaderGroup");
         assert_eq!(groups.len(), 1, "only the list header has a group");
         let (header, group) = (&headers[1], &groups[0]);
-        assert_eq!(header_buttons(&window).len(), 1);
+        assert_eq!(header_buttons(&window).len(), 2);
         let button = header_button(&window, "Mark All Read");
         assert_eq!(property(group, "radius"), "18");
         assert_eq!(size_of(group).1, 36.0);
@@ -1950,7 +1951,8 @@ mod tests {
             8.0,
             "the visible capsule starts after the 8 pixel gap"
         );
-        assert_eq!(right_edge(&button.scope), right_edge(group), "the capsule ends at the right end");
+        let last = header_button(&window, "Unread only");
+        assert_eq!(right_edge(&last.scope), right_edge(group), "the capsule ends at the right end");
         let title = &by_id(&window, "PaneHeader::title-text")[1];
         assert!(right_edge(title) <= group.absolute_position().x, "the name is left of the group");
         let in_sidebar = headers[0].query_descendants().match_type_name("HeaderGroup").find_all();
@@ -2186,7 +2188,8 @@ mod tests {
         let group = &by_type(&window, "HeaderGroup")[0];
         assert_eq!(property(header, "title-is-cut"), "true");
         assert_eq!(size_of(&button.scope), before);
-        assert_eq!(size_of(group).0, before.0 + 8.0, "the group is as wide as its button and the gap");
+        assert_eq!(size_of(&header_button(&window, "Unread only").scope), before);
+        assert_eq!(size_of(group).0, 2.0 * before.0 + 8.0, "the group is as wide as its buttons and the gap");
         assert_eq!(right_edge(group), right_edge(header) - 12.0);
         let title = &by_id(&window, "PaneHeader::title-text")[1];
         assert!(right_edge(title) <= group.absolute_position().x, "the name stops before the group");
@@ -2208,7 +2211,199 @@ mod tests {
         tab_to_mark_all_read(&window);
         assert_eq!(rings(), 1);
         tab(&window, false);
+        assert_eq!(focus_holder(&window), "Unread only");
+        assert_eq!(rings(), 1);
+        tab(&window, false);
         assert_eq!(rings(), 0);
+    }
+
+    // ── The filter button ──────────────────────────────────────────────────────
+
+    const FILTER_REASON: &str = "Select a feed, folder or source first.";
+
+    /// Sets the action states and the tooltips for a list that is filtered or not.
+    fn apply_filter(window: &AppWindow, inputs: ActionInputs, unread_only: bool) {
+        ui_state::apply(window, &UiState::new(inputs.sync_running, unread_only, actions::actions(&inputs)));
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Tabs to the filter button: six toolbar buttons, the pane scope, Mark All Read, then the button.
+    fn tab_to_filter(window: &AppWindow) {
+        tab_through(window, 9, false);
+        assert_eq!(focus_holder(window), "Unread only");
+    }
+
+    #[test]
+    fn the_list_header_has_the_filter_button_after_mark_all_read_in_the_same_group() {
+        let window = new_window();
+        show(&window);
+
+        let names: Vec<_> = header_buttons(&window).iter().map(HeaderBtn::name).collect();
+        assert_eq!(names, ["Mark All Read", "Unread only"]);
+        let group = &by_type(&window, "HeaderGroup")[0];
+        let in_group = group.query_descendants().match_type_name("HeaderButton").find_all();
+        assert_eq!(in_group.len(), 2, "both buttons are in the one group");
+        let (first, second) = (header_button(&window, "Mark All Read"), header_button(&window, "Unread only"));
+        assert_eq!(size_of(&second.scope), (36.0, 36.0));
+        assert_eq!(second.scope.absolute_position().x, first.scope.absolute_position().x + 36.0);
+        assert_eq!(second.scope.absolute_position().y, first.scope.absolute_position().y);
+        assert_eq!(size_of(group).0, 2.0 * 36.0 + 8.0);
+    }
+
+    #[test]
+    fn the_filter_button_is_named_unread_only_and_is_checked_while_the_filter_is_on() {
+        use i_slint_backend_testing::AccessibleRole;
+        let window = new_window();
+        show(&window);
+        let filter_inputs = || ActionInputs { selection: Selection::Folder { source_id: 1, folder_id: 1 }, ..all_on() };
+        let button = header_button(&window, "Unread only");
+
+        apply_filter(&window, filter_inputs(), false);
+        assert_eq!(button.name(), "Unread only");
+        assert_eq!(button.scope.accessible_role(), Some(AccessibleRole::Button));
+        assert_eq!(button.scope.accessible_checkable(), Some(true));
+        assert_eq!(button.scope.accessible_checked(), Some(false));
+
+        apply_filter(&window, filter_inputs(), true);
+        assert_eq!(button.name(), "Unread only", "the name does not follow the state");
+        assert_eq!(button.scope.accessible_checked(), Some(true));
+        assert_eq!(header_button(&window, "Mark All Read").scope.accessible_checkable(), Some(false));
+    }
+
+    #[test]
+    fn the_disc_shows_while_the_filter_is_on_and_not_while_it_is_off() {
+        let window = new_window();
+        show(&window);
+        let button = header_button(&window, "Unread only");
+        let discs = || by_id(&window, "HeaderButton::disc");
+        let pane = window.global::<crate::Sel>().get_pane();
+        let text = window.global::<crate::Sel>().get_secondary();
+        let same_rgb = |a: slint::Color, b: slint::Color| (a.red(), a.green(), a.blue()) == (b.red(), b.green(), b.blue());
+
+        apply_filter(&window, all_on(), false);
+        assert_eq!(property(&button.header, "disc-shown"), "false");
+        assert_eq!(discs().len(), 0);
+        let glyph = color_of(&button.header, "glyph-color");
+        assert_eq!(glyph, color_of(&button.header, "disc-color"), "the icon is in the text color");
+        assert!(same_rgb(glyph, text));
+
+        apply_filter(&window, all_on(), true);
+        assert_eq!(property(&button.header, "disc-shown"), "true");
+        let disc = discs();
+        assert_eq!(disc.len(), 1, "only the filter button has a disc");
+        assert_eq!(size_of(&disc[0]), (28.0, 28.0));
+        let (b, d) = (button.scope.absolute_position(), disc[0].absolute_position());
+        assert_eq!((d.x - b.x, d.y - b.y), (4.0, 4.0), "centered in the 36 pixel slot");
+        assert!(same_rgb(color_of(&button.header, "disc-color"), text), "the disc is in the text color");
+        assert_eq!(color_of(&button.header, "glyph-color"), pane, "the icon is in the pane color");
+        assert_eq!(property(&header_button(&window, "Mark All Read").header, "disc-shown"), "false");
+    }
+
+    #[test]
+    fn with_nothing_selected_the_button_is_off_unchecked_and_disabled_with_a_two_line_tooltip_and_the_reason_as_description() {
+        let window = new_window();
+        show(&window);
+        apply_filter(&window, nothing_selected(), false);
+        let button = header_button(&window, "Unread only");
+
+        assert_eq!(tip_over(&window, "Unread only"), Some(tip_of("Hide Read Articles", Some(FILTER_REASON))));
+        assert_eq!(button.tip(), tip_of("Hide Read Articles", Some(FILTER_REASON)));
+        assert_eq!(button.scope.accessible_enabled(), Some(false));
+        assert_eq!(button.scope.accessible_checked(), Some(false));
+        assert_eq!(button.scope.accessible_description().as_deref(), Some(FILTER_REASON));
+
+        apply_filter(&window, all_on(), false);
+
+        assert_eq!(button.scope.accessible_enabled(), Some(true));
+        assert_eq!(button.scope.accessible_description().as_deref(), Some(""));
+        assert_eq!(tip_over(&window, "Unread only"), Some(tip_of("Hide Read Articles", None)));
+    }
+
+    #[test]
+    fn the_filter_button_takes_focus_keys_and_clicks_as_mark_all_read_does() {
+        use slint::platform::Key;
+        let window = new_window();
+        let toggles = Rc::new(Cell::new(0));
+        window.on_toggle_unread_filter({
+            let toggles = toggles.clone();
+            move || toggles.set(toggles.get() + 1)
+        });
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        window.on_next_unread({
+            let calls = calls.clone();
+            move || calls.borrow_mut().push("next unread")
+        });
+        window.on_mark_all_read({
+            let calls = calls.clone();
+            move || calls.borrow_mut().push("mark all read")
+        });
+        window.on_navigate_article({
+            let calls = calls.clone();
+            move |delta| calls.borrow_mut().push(if delta > 0 { "down" } else { "up" })
+        });
+        window.on_navigate_sidebar({
+            let calls = calls.clone();
+            move |_| calls.borrow_mut().push("sidebar")
+        });
+        show(&window);
+        apply_filter(&window, all_on(), false);
+        let button = header_button(&window, "Unread only");
+
+        tab_to_filter(&window);
+        press_key(&window, Key::Return);
+        press_key(&window, " ");
+        press_key(&window, "x");
+        assert_eq!(toggles.get(), 2, "Enter and Space, and no other key");
+        for key in ["n", "l", "j", "k"] {
+            press_key(&window, key);
+        }
+        assert_eq!(*calls.borrow(), ["next unread", "mark all read", "down", "up"]);
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 0);
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(focus_holder(&window), "Unread only");
+
+        apply_filter(&window, nothing_selected(), false);
+        assert_eq!(focus_holder(&window), "none", "a focus on a button that turns disabled goes to the key scope");
+        press_key(&window, "j");
+        assert_eq!(calls.borrow().last(), Some(&"down"));
+        click(&button.scope);
+        assert!(!button.focused());
+        let walked = tab_through(&window, 12, false);
+        assert!(walked.contains(&"panes".to_string()));
+        assert!(!walked.contains(&"Unread only".to_string()), "disabled, the button is no stop: {walked:?}");
+    }
+
+    #[test]
+    fn a_click_on_the_filter_button_does_not_change_the_focused_pane_also_while_disabled() {
+        for (inputs, runs) in [(all_on(), 1), (nothing_selected(), 0)] {
+            let window = new_window();
+            let toggles = Rc::new(Cell::new(0));
+            window.on_toggle_unread_filter({
+                let toggles = toggles.clone();
+                move || toggles.set(toggles.get() + 1)
+            });
+            show(&window);
+            apply_filter(&window, inputs, false);
+            window.set_focused_panel(0);
+
+            click(&header_button(&window, "Unread only").scope);
+
+            assert_eq!(toggles.get(), runs);
+            assert_eq!(window.get_focused_panel(), 0);
+            assert_eq!(focus_holder(&window), "none", "the click moves no keyboard focus");
+        }
+    }
+
+    #[test]
+    fn the_filter_icon_is_list_filter_and_mark_all_read_is_check_check() {
+        let window = new_window();
+        show(&window);
+        let list = find_by_type(&window, "ArticleList");
+
+        assert_eq!(property(&list, "filter-glyph-is-list-filter"), "true");
+        assert_eq!(property(&list, "mark-all-read-glyph-is-check-check"), "true");
     }
 
     #[test]

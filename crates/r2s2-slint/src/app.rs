@@ -6477,6 +6477,92 @@ mod tests {
         (list.absolute_position().y, list.absolute_position().y + list.size().height)
     }
 
+    /// The pointer target of a header button, by its accessible name.
+    fn header_button_scope(window: &AppWindow, name: &str) -> i_slint_backend_testing::ElementHandle {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_id("HeaderButton::scope")
+            .match_accessible_label(name)
+            .find_first()
+            .unwrap_or_else(|| panic!("no header button {name}"))
+    }
+
+    fn filter_button_tip(window: &AppWindow) -> String {
+        let button = i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_id("ArticleList::filter-button")
+            .find_first()
+            .unwrap();
+        button.testable_property_value("tooltip-name").unwrap().into()
+    }
+
+    #[test]
+    fn the_tooltip_is_the_text_of_the_menu_item() {
+        let (window, _, folder, _) = filter_window(3);
+        assert_eq!(filter_button_tip(&window), view_menu_labels(&window)[1], "nothing selected");
+
+        window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
+        assert_eq!(filter_button_tip(&window), "Show Read Articles");
+        assert_eq!(filter_button_tip(&window), view_menu_labels(&window)[1]);
+
+        window.invoke_toggle_unread_filter();
+        assert_eq!(filter_button_tip(&window), "Hide Read Articles");
+        assert_eq!(filter_button_tip(&window), view_menu_labels(&window)[1]);
+    }
+
+    /// The state and the list after a switch, to compare the ways to switch.
+    fn switched(window: &AppWindow, state: &Rc<RefCell<AppState>>) -> (bool, Vec<String>, i32, i32) {
+        let s = state.borrow();
+        (s.unread_only, guids(&s), window.get_selected_article_id(), window.get_focused_panel())
+    }
+
+    #[test]
+    fn a_click_runs_the_same_toggle_as_the_item_and_the_key() {
+        let (window, state, folder, feed) = filter_window(5);
+        window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
+        let open = stored_id(&state.borrow(), feed, "d3") as i32;
+        window.invoke_article_selected(open);
+        window.set_focused_panel(0);
+
+        let mut results = Vec::new();
+        for way in ["button", "item", "key"] {
+            for _ in 0..2 {
+                match way {
+                    "button" => crate::ui_test::click(&header_button_scope(&window, "Unread only")),
+                    "item" => {
+                        let title = if state.borrow().unread_only { "Show Read Articles" } else { "Hide Read Articles" };
+                        crate::ui_test::click_menu_item(&window, "View", title);
+                    }
+                    _ => crate::ui_test::press_chord(&window, "H", true),
+                }
+                results.push(switched(&window, &state));
+            }
+        }
+
+        assert_eq!(results[0], results[2], "each way ends in the same state");
+        assert_eq!(results[0], results[4]);
+        assert_eq!(results[1], results[3]);
+        assert_eq!(results[1], results[5]);
+        assert!(!results[0].0 && results[1].0);
+        assert_eq!(results[0].1, ["d5", "d4", "d2", "d1", "d3"], "all articles: the read one last");
+        assert_eq!(results[1].1, ["d5", "d4", "d3", "d2", "d1"], "unread only: the open one in its place");
+        assert_eq!(results[0].3, 0, "no way changes the focused pane");
+    }
+
+    #[test]
+    fn the_button_scrolls_the_list_to_the_open_article() {
+        let (window, state, folder, feed) = filter_window(30);
+        window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
+        let (top, bottom) = article_list_view(&window);
+        let open = stored_id(&state.borrow(), feed, "d2") as i32;
+        window.invoke_article_selected(open);
+
+        crate::ui_test::click(&header_button_scope(&window, "Unread only"));
+
+        assert_eq!(state.borrow().current_articles.last().unwrap().guid, "d2");
+        let shown = listed_rows(&window);
+        let (_, y) = shown.iter().find(|(title, _)| title == "d2").expect("the open row is realized");
+        assert!(*y >= top && *y + 90.0 <= bottom + 0.5, "the open row is in view: {y} in {top}..{bottom}");
+    }
+
     #[test]
     fn after_a_switch_the_list_scrolls_to_the_open_article_or_to_the_top() {
         let (window, state, folder, feed) = filter_window(30);

@@ -18,14 +18,23 @@ export component ArticleList {
     in property <string> placeholder;
     in property <ActionState> mark-all-read-action;
     in property <TipText> mark-all-read-tip;
+    // True while the list shows unread articles only.
+    in property <bool> unread-only: false;
+    in property <ActionState> filter-action;
+    // The title of the View item, which is also the tooltip of the filter button.
+    in property <string> filter-title;
 
     callback article-selected(int);
     callback mark-all-read();
+    callback toggle-filter();
     // A focused header button became disabled.
     callback focus-released();
 
     // True while the Mark All Read button shows `check-check`.
     @testable out property <bool> mark-all-read-glyph-is-check-check: mark-all-read-button.icon == @image-url("icons/lucide/check-check.svg");
+
+    // True while the filter button shows `list-filter`.
+    @testable out property <bool> filter-glyph-is-list-filter: filter-button.icon == @image-url("icons/lucide/list-filter.svg");
 
     public function show-row(row: int) {
         list.ensure-row-visible(row, ScrollBehavior.instant);
@@ -45,6 +54,22 @@ export component ArticleList {
                     description: root.mark-all-read-action.reason;
                     clicked => {
                         root.mark-all-read();
+                    }
+                    focus-released => {
+                        root.focus-released();
+                    }
+                }
+
+                filter-button := HeaderButton {
+                    icon: @image-url("icons/lucide/list-filter.svg");
+                    name: "Unread only";
+                    tip: { name: root.filter-title, reason: root.filter-action.enabled ? "" : root.filter-action.reason };
+                    enabled: root.filter-action.enabled;
+                    description: root.filter-action.reason;
+                    checkable: true;
+                    checked: root.unread-only;
+                    clicked => {
+                        root.toggle-filter();
                     }
                     focus-released => {
                         root.focus-released();

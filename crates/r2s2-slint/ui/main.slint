@@ -572,12 +572,18 @@ export component AppWindow inherits Window {
                     placeholder: root.list-placeholder;
                     mark-all-read-action: root.mark-all-read-action;
                     mark-all-read-tip: root.toolbar-tips.mark-all-read;
+                    unread-only: root.unread-only;
+                    filter-action: root.unread-filter-action;
+                    filter-title: root.unread-filter-title;
                     article-selected(id) => {
                         root.click-pane(1);
                         root.article-selected(id);
                     }
                     mark-all-read => {
                         root.mark-all-read();
+                    }
+                    toggle-filter => {
+                        root.toggle-unread-filter();
                     }
                     focus-released => {
                         scope.focus();
