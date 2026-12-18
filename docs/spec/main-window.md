@@ -222,7 +222,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It has Remove and Cancel buttons.
   Cancel has the initial focus, so Enter does not remove.
   Escape cancels.
-  The removal is local, and the dialog says so: "This removes it from R2S2 only."
+  When starred articles go with it, a line says how many: "N starred articles go with it." for 2 or more, and "1 starred article goes with it." for one.
+  With none, the dialog has no such line.
+  The app counts them when it opens the dialog.
+  The count line comes after the lines that name the feed or the source and say what goes with it.
+  The removal is local, and the dialog says so, after the count line: "This removes it from R2S2 only."
 - Remove Feed, Rename Folder and Remove Source in the menus act on the selected sidebar row.
   In the context menu they act on the row that the menu opened on, and do not change the selection.
   Each is disabled unless the selected row is of its kind: a feed, a folder or a source.
@@ -935,11 +939,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   "Selecting a feed, a folder or a source sets the keys of that selection, and gives the other keys their none value."
   "The app selects the saved selection and article again at the next start."
   "If more than one saved key is set, it checks the feed first, then the folder, then the source."
-- **Not built**: The remove dialog of Remove Feed and Remove Source names the starred articles that go with the feed or the source, when there are any.
-  With none, the dialog is as it is today.
-  It adds one line with the count, "N starred articles go with it." for 2 or more, and "1 starred article goes with it." for one.
-  The count line comes after the lines that name the feed or the source and say what goes with it, and before the line "This removes it from R2S2 only."
-  The Actions line "A small dialog names the feed or the source that the action acts on, and says what goes with it." stays true, and the count line adds to it.
 - **Not built**: The article view has a Star button, and the Mark as Unread item has none.
   The date and the Star button share one line under the title: the date at the left, and the button at the right edge of the body column.
   The line is as high as the button, 28 pixels, while an article is open.

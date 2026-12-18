@@ -437,6 +437,25 @@ pub fn unread_count_for_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<
     .context("unread_count_for_feed")
 }
 
+pub fn starred_count_for_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM articles WHERE feed_id = ?1 AND is_starred = 1",
+        params![feed_id],
+        |r| r.get(0),
+    )
+    .context("starred_count_for_feed")
+}
+
+pub fn starred_count_for_source(conn: &Connection, source_id: i64) -> anyhow::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM articles a JOIN feeds f ON f.id = a.feed_id \
+         WHERE f.source_id = ?1 AND a.is_starred = 1",
+        params![source_id],
+        |r| r.get(0),
+    )
+    .context("starred_count_for_source")
+}
+
 // ── Folder expand state ───────────────────────────────────────────────────────
 
 pub fn get_folder_expanded(conn: &Connection, folder_id: i64) -> anyhow::Result<bool> {
@@ -756,6 +775,57 @@ mod tests {
         upsert_articles(db, &[make_article(unfiled, "b1", false)]).unwrap();
         upsert_articles(db, &[make_article(other, "c1", false)]).unwrap();
         (second, foldered, unfiled)
+    }
+
+    #[test]
+    fn removing_a_feed_deletes_its_articles_starred_ones_included() {
+        let db = test_db();
+        let feed_id = insert_feed(&db, "https://example.com/rss", None).unwrap();
+        upsert_articles(&db, &[make_article(feed_id, "g1", false), make_article(feed_id, "g2", false)]).unwrap();
+        let first = get_articles_for_feed(&db, feed_id).unwrap()[0].id;
+        set_starred(&db, first, true).unwrap();
+
+        delete_feed(&db, feed_id).unwrap();
+
+        let left: i64 = db.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn removing_a_source_deletes_its_feeds_and_their_starred_articles() {
+        let db = test_db();
+        let (second, foldered, _) = two_sources(&db);
+        let other = get_articles_for_source(&db, second).unwrap()[0].id;
+        set_starred(&db, other, true).unwrap();
+
+        delete_source(&db, second).unwrap();
+
+        let left: i64 = db
+            .query_row("SELECT COUNT(*) FROM articles WHERE id = ?1", params![other], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+        assert_eq!(get_articles_for_feed(&db, foldered).unwrap().len(), 1, "the local source is untouched");
+    }
+
+    #[test]
+    fn starred_count_for_feed_and_for_source_count_only_starred_articles() {
+        let db = test_db();
+        let (second, foldered, unfiled) = two_sources(&db);
+        upsert_articles(&db, &[make_article(foldered, "a2", false), make_article(foldered, "a3", true)]).unwrap();
+        for a in get_articles_for_feed(&db, foldered).unwrap() {
+            if a.guid != "a2" {
+                set_starred(&db, a.id, true).unwrap();
+            }
+        }
+        let other = get_articles_for_source(&db, second).unwrap()[0].id;
+        set_starred(&db, other, true).unwrap();
+        let in_unfiled = get_articles_for_feed(&db, unfiled).unwrap()[0].id;
+        set_starred(&db, in_unfiled, true).unwrap();
+
+        assert_eq!(starred_count_for_feed(&db, foldered).unwrap(), 2);
+        assert_eq!(starred_count_for_feed(&db, unfiled).unwrap(), 1);
+        assert_eq!(starred_count_for_source(&db, 1).unwrap(), 3);
+        assert_eq!(starred_count_for_source(&db, second).unwrap(), 1);
     }
 
     #[test]

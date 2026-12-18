@@ -839,13 +839,19 @@ enum RemovalKind {
 }
 
 /// The title, the subject and the detail of the dialog that asks before a removal.
-fn removal_text(kind: RemovalKind, name: &str) -> (String, String, String) {
+/// `starred` is the number of starred articles that go with it.
+fn removal_text(kind: RemovalKind, name: &str, starred: i64) -> (String, String, String) {
     let (title, noun, goes) = match kind {
         RemovalKind::Feed => ("Remove Feed", "feed", "Its articles are"),
         RemovalKind::Source => ("Remove Source", "source", "Its feeds, its folders and their articles are"),
     };
     let subject = format!("Remove the {noun} “{name}”?");
-    let detail = format!("{goes} removed with it. This removes it from R2S2 only.");
+    let starred_line = match starred {
+        ..=0 => String::new(),
+        1 => "1 starred article goes with it. ".to_string(),
+        n => format!("{n} starred articles go with it. "),
+    };
+    let detail = format!("{goes} removed with it. {starred_line}This removes it from R2S2 only.");
     (title.to_string(), subject, detail)
 }
 
@@ -883,8 +889,19 @@ fn confirm_removal(
     let Some(name) = state.borrow().removal_target(kind, i64::from(id)) else {
         return;
     };
+    let starred = {
+        let s = state.borrow();
+        match kind {
+            RemovalKind::Feed => s.store.starred_count_for_feed(i64::from(id)),
+            RemovalKind::Source => s.store.starred_count_for_source(i64::from(id)),
+        }
+        .unwrap_or_else(|e| {
+            log::warn!("starred count for the remove dialog: {e}");
+            0
+        })
+    };
     let Ok(dialog) = ConfirmRemoveDialog::new() else { return };
-    let (title, subject, detail) = removal_text(kind, &name);
+    let (title, subject, detail) = removal_text(kind, &name, starred);
     dialog.set_heading(title.into());
     dialog.set_subject(subject.into());
     dialog.set_detail(detail.into());
@@ -900,7 +917,7 @@ fn confirm_removal(
         }
     });
     dialog.show().ok();
-    center_dialog_on_parent(window, &dialog, 380.0, 170.0);
+    center_dialog_on_parent(window, &dialog, 380.0, 190.0);
     if let Some(old) = holder.borrow_mut().replace(dialog) {
         old.hide().ok();
     }
@@ -3558,7 +3575,7 @@ mod tests {
 
     #[test]
     fn removal_text_names_a_feed_and_says_the_removal_is_local() {
-        let (title, subject, detail) = removal_text(RemovalKind::Feed, "Example");
+        let (title, subject, detail) = removal_text(RemovalKind::Feed, "Example", 0);
         assert_eq!(title, "Remove Feed");
         assert_eq!(subject, "Remove the feed “Example”?");
         assert_eq!(detail, "Its articles are removed with it. This removes it from R2S2 only.");
@@ -3566,7 +3583,7 @@ mod tests {
 
     #[test]
     fn removal_text_names_a_local_source_and_what_goes_with_it() {
-        let (title, subject, detail) = removal_text(RemovalKind::Source, "Mine");
+        let (title, subject, detail) = removal_text(RemovalKind::Source, "Mine", 0);
         assert_eq!(title, "Remove Source");
         assert_eq!(subject, "Remove the source “Mine”?");
         assert_eq!(
@@ -3735,6 +3752,118 @@ mod tests {
         window.invoke_remove_source(second as i32);
         click_dialog_button(holder.borrow().as_ref().unwrap(), "Remove");
         assert_eq!(source_ids(&state.borrow()), [LOCAL_SOURCE_ID]);
+    }
+
+    /// Stars the articles of `feed` that have these guids.
+    fn star_guids(state: &Rc<RefCell<AppState>>, feed: i64, guids: &[&str]) {
+        let s = state.borrow();
+        for a in s.store.get_articles_for_feed(feed).unwrap() {
+            if guids.contains(&a.guid.as_str()) {
+                s.store.set_starred(a.id, true).unwrap();
+            }
+        }
+    }
+
+    fn open_dialog_detail(window: &AppWindow, holder: &RemovalDialogHolder, feed: i64) -> String {
+        window.invoke_remove_feed(feed as i32);
+        let dialog = holder.borrow();
+        dialog.as_ref().expect("the dialog opens").get_detail().to_string()
+    }
+
+    #[test]
+    fn the_remove_feed_dialog_names_n_starred_articles_for_two_or_more() {
+        let state = Rc::new(RefCell::new(test_state()));
+        let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
+        star_guids(&state, local_feed, &["a1", "a2"]);
+        let window = crate::ui_test::new_window();
+        let holder = connect_removal(&window, &state);
+
+        assert_eq!(
+            open_dialog_detail(&window, &holder, local_feed),
+            "Its articles are removed with it. 2 starred articles go with it. This removes it from R2S2 only."
+        );
+    }
+
+    #[test]
+    fn the_remove_feed_dialog_says_1_starred_article_goes_with_it_for_one() {
+        let state = Rc::new(RefCell::new(test_state()));
+        let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
+        star_guids(&state, local_feed, &["a1"]);
+        let window = crate::ui_test::new_window();
+        let holder = connect_removal(&window, &state);
+
+        assert_eq!(
+            open_dialog_detail(&window, &holder, local_feed),
+            "Its articles are removed with it. 1 starred article goes with it. This removes it from R2S2 only."
+        );
+    }
+
+    #[test]
+    fn the_remove_dialog_with_no_starred_article_is_as_it_was() {
+        let state = Rc::new(RefCell::new(test_state()));
+        let (local_feed, second_feed) = two_unfiled_sources(&mut state.borrow_mut());
+        star_guids(&state, local_feed, &["a1"]);
+        let window = crate::ui_test::new_window();
+        let holder = connect_removal(&window, &state);
+
+        assert_eq!(
+            open_dialog_detail(&window, &holder, second_feed),
+            "Its articles are removed with it. This removes it from R2S2 only."
+        );
+    }
+
+    #[test]
+    fn the_count_line_comes_after_the_lines_that_say_what_goes_and_before_this_removes_it_from_r2s2_only() {
+        for (kind, goes) in [
+            (RemovalKind::Feed, "Its articles are removed with it."),
+            (RemovalKind::Source, "Its feeds, its folders and their articles are removed with it."),
+        ] {
+            let (_, _, detail) = removal_text(kind, "X", 3);
+            assert_eq!(
+                detail,
+                format!("{goes} 3 starred articles go with it. This removes it from R2S2 only.")
+            );
+        }
+    }
+
+    #[test]
+    fn the_remove_source_dialog_counts_the_starred_articles_of_all_its_feeds() {
+        let state = Rc::new(RefCell::new(test_state()));
+        let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
+        let second = source_ids(&state.borrow())[1];
+        let extra = state.borrow().store.insert_feed_in_source("https://c.example/feed", None, second).unwrap();
+        state.borrow().store.upsert_articles(&[article(extra, "c1")]).unwrap();
+        let second_feed = state.borrow().store.get_feeds().unwrap().iter().find(|f| f.url == "https://b.example/feed").unwrap().id;
+        star_guids(&state, second_feed, &["b1"]);
+        star_guids(&state, extra, &["c1"]);
+        star_guids(&state, local_feed, &["a1"]);
+        state.borrow_mut().reload_sidebar();
+        let window = crate::ui_test::new_window();
+        let holder = connect_removal(&window, &state);
+
+        window.invoke_remove_source(second as i32);
+
+        assert_eq!(
+            holder.borrow().as_ref().unwrap().get_detail(),
+            "Its feeds, its folders and their articles are removed with it. 2 starred articles go with it. This removes it from R2S2 only."
+        );
+    }
+
+    #[test]
+    fn the_dialog_count_is_read_when_the_dialog_opens_and_not_when_the_user_clicks_remove() {
+        let state = Rc::new(RefCell::new(test_state()));
+        let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
+        star_guids(&state, local_feed, &["a1"]);
+        let window = crate::ui_test::new_window();
+        let holder = connect_removal(&window, &state);
+        let before = open_dialog_detail(&window, &holder, local_feed);
+
+        star_guids(&state, local_feed, &["a2"]);
+
+        assert_eq!(holder.borrow().as_ref().unwrap().get_detail(), before);
+        assert!(before.contains("1 starred article goes with it."));
+        window.invoke_remove_feed(local_feed as i32);
+        assert!(holder.borrow().as_ref().unwrap().get_detail().contains("2 starred articles go with it."));
     }
 
     // ── Actions ───────────────────────────────────────────────────────────────

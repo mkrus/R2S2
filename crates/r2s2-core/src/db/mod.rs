@@ -167,6 +167,14 @@ impl SqliteStore {
         queries::unread_count_for_feed(&self.conn, feed_id)
     }
 
+    pub fn starred_count_for_feed(&self, feed_id: i64) -> anyhow::Result<i64> {
+        queries::starred_count_for_feed(&self.conn, feed_id)
+    }
+
+    pub fn starred_count_for_source(&self, source_id: i64) -> anyhow::Result<i64> {
+        queries::starred_count_for_source(&self.conn, source_id)
+    }
+
     // ── Folder expand state ───────────────────────────────────────────────────
 
     pub fn get_folder_expanded(&self, folder_id: i64) -> anyhow::Result<bool> {
