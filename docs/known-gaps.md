@@ -21,6 +21,11 @@ Each gap below is known and open.
 - The std `Spinner` in the toolbar cannot be recolored.
   In cupertino dark, its arc is 2.8:1 on the toolbar.
   The text "Syncing…" carries the state.
+- The look of the two header buttons of the article list is not tested in the real renderer.
+  That covers the capsule, the disc, the glyphs, the dim disabled glyph and the focus ring.
+  The window tests read the element tree, not pixels.
+- The screenshots in `docs/screenshots/` show the toolbar and the headers as they were before the unread filter.
+  The old toolbar has a Mark All Read button, and the old headers have one line.
 - Tooltip colors come from the style.
   The contrast of the rendered tooltip is not checked.
   `docs/design/main-window-cleanup/README.md` measured a drawing of it.
