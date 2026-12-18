@@ -81,7 +81,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A click anywhere in the sidebar or the article list makes that pane the focused pane.
   That covers a row, a chevron, a header and empty space.
   It takes the keyboard focus from a toolbar button or a splitter, too.
-  The two header buttons are the exception: a click on one does not change the focused pane, also while the button is disabled.
+  The two header buttons and the Star button are the exception: a click on one does not change the focused pane, also while a header button is disabled.
   The focus mark is the accent mixed half and half with the text color.
   It meets 3:1 on the pane colors.
 - A splitter has the slider role.
@@ -187,11 +187,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Next Unread, with no unread article: "No unread articles."
 - A disabled toolbar button and a disabled header button take no keyboard focus, and a tooltip shows on hover only.
   A keyboard user sees the disabled state in the menus.
-- The toolbar and the header buttons sit inside the key scope.
-  N, L, J, K and the arrow keys work while a toolbar button or a header button has focus.
+- The toolbar, the header buttons and the Star button sit inside the key scope.
+  N, L, J, K and the arrow keys work while a toolbar button, a header button or the Star button has focus.
   N, L, O, S and U also work while a splitter has focus.
 - Tab moves through the enabled toolbar buttons from left to right.
-  Then it moves to the key scope that holds the panes, then to Mark All Read, then to the filter button, then to the first splitter, then to the second splitter.
+  Then it moves to the key scope that holds the panes, then to Mark All Read, then to the filter button, then to the Star button, while it shows, then to the first splitter, then to the second splitter.
   A disabled header button is not in the order.
   With the sidebar hidden, only the second splitter is in the order.
   Shift+Tab goes back.
@@ -199,7 +199,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   An example is Refresh All when a sync starts.
   The pane that last had focus then keeps working.
 - Enter and Space activate the focused button.
-  Return on a focused toolbar button or header button activates that button only, and does not run Open in Browser.
+  Return on a focused toolbar button, header button or Star button activates that button only, and does not run Open in Browser.
 - The icons come from the Lucide set, which has an open license.
   The app copies of the icons and the license file of the set are in `crates/r2s2-slint/ui/icons/lucide/`.
   The build embeds the icons in the binary.
@@ -475,7 +475,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   With no time or date and a hidden feed name, the star sits at the start of the top line.
   The star has no name of its own, because the accessible description of the row says "Starred".
 - Star sets `is_starred` on the open article, and Unstar clears it.
-  The change is saved at once, and the row shows or loses its star at once.
+  The change is saved at once.
+  A starred article shows a star in its article list row, and in the article view.
+  The row and the view show or lose the star at once.
+  Star and Unstar change the unread count of the Starred row at once, when the article is unread.
   It does not change `is_read`.
 - Mark as Unread on the open article sets it unread, and Mark as Read sets it read.
   Both are saved at once, as Star is.
@@ -494,7 +497,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A click on its own row, a key step from another row onto it, or Mark All Read marks it read.
   Mark All Read selects no article on the Starred row.
   It marks the open article read.
-  Star and Unstar change the unread count of the Starred row at once, when the article is unread.
 - The Starred row acts as a feed row.
   The list shows all starred articles by default, and the filter button and the filter item work on its list.
   Each selection of the row sets the default again.
@@ -596,9 +598,37 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Article view
 
 - With no article selected, the view shows "Select an article".
-- With an article selected, the view shows the title, the date and the body.
+- With an article selected, the view shows the title, the date with the Star button, and the body.
   The date is the full date in the local time zone, in the format `%b %d, %Y`, and never the time alone.
-  An article with no date shows no date.
+  An article with no date shows no date, and the line under the title then holds the Star button alone.
+- The article view has a Star button, and the Mark as Unread item has none.
+  The date and the Star button share one line under the title: the date at the left, and the button at the right edge of the body column.
+  The line is as high as the button, 28 pixels, while an article is open.
+  The button is outside the click area of the title.
+  It shows only while an article is open, and the layout does not shift between its two states.
+  It shows an outline star and the word "Star" on an article that is not starred.
+  It shows a filled star and the word "Starred" on a starred article.
+  The star is 14 pixels and the word is 12 pixels, with 5 pixels between them.
+  The padding is 8 pixels at the left and 10 pixels at the right.
+  The star and the word are in the text color, and they stay so on hover.
+  The button is 28 pixels high, with a radius of 6.
+  On hover it has a fill of the text color at 12%.
+  The pointer over it is the arrow, as over a header button.
+  Its tooltip is the text of the Star item: "Star" on an article that is not starred, and "Unstar" on a starred one.
+  Its accessible role is button, its accessible label is always "Star", and its checked state is true on a starred article.
+  So the checked state and the visible word say the state, and the star in the view needs no other name.
+  A click on it runs the same code as the Star item and S.
+- The Star button follows the header button rules.
+  It is a Tab stop after the filter button and before the first splitter, and it takes no Tab stop while no article is open.
+  Its focus ring is 2 pixels of `Sel.focus`, inset 2 pixels from the button edge, with a radius of 4 pixels.
+  The ring runs parallel to the 6 pixel corners of the button, as the header ring runs parallel to its capsule.
+  A click on it does not change the focused pane, and does not change the selection.
+  A key on it does not make the view the focused pane.
+  Enter and Space on the focused button run Star.
+  Return on it runs Star too, because a focused button takes Return itself, so it does not run Open in Browser.
+  The keys of the key scope work while it has focus, as they do for a header button: N, L, O, S, U, J, K and the arrow keys.
+  Left Arrow and Right Arrow move the pane focus, and J and K act on the pane that last had focus.
+  When the article closes while the button has focus, the keyboard focus goes back to the key scope.
 - The body text can be selected.
   A click on a link in the body opens it in the browser, only when the link starts with `https://`, `http://` or `mailto:`, in lower case.
   Any other link opens nothing, and the app logs it.
@@ -632,7 +662,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A view narrower than 712 pixels shows a column as wide as the view less the padding.
 - Selecting another article scrolls the view to the top.
 - The article view is the third pane that can be the focused pane.
-  A click in the view outside the body text makes it the focused pane at once, except a click on the title block while the article has a link.
+  A click in the view outside the body text makes it the focused pane at once, except a click on the title block while the article has a link, and a click on the Star button.
   A click in the body text gives the text the keyboard focus.
   The view then becomes the focused pane at the next key press, and that key acts on the view.
   Left Arrow in the body text moves the focused pane to the article list, and the keyboard focus with it.
@@ -659,19 +689,19 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   With no article open and a list that is not empty, it selects the first row of the list as shown.
   It opens that article as a click on its row does: the view shows it, the list scrolls to it, the app saves `selected_article_id`, and the article becomes read.
   On an empty list it only moves the pane focus.
-  The rule also holds while the sidebar is the focused pane and a toolbar button or a header button has the keyboard focus.
+  The rule also holds while the sidebar is the focused pane and a toolbar button, a header button or the Star button has the keyboard focus.
   From the article list it goes to the article view, only while an article is open.
   In the article view it does nothing.
 - O runs Open in Browser in every pane, the sidebar included.
   It follows the enabled state of Open in Browser.
-  It works while a toolbar button, a header button or a splitter has keyboard focus.
+  It works while a toolbar button, a header button, the Star button or a splitter has keyboard focus.
 - S runs Star: it stars the open article, or unstars it when it is starred.
   It does nothing while Star is disabled.
-  It works in every pane, and while a toolbar button, a header button or a splitter has keyboard focus.
+  It works in every pane, and while a toolbar button, a header button, the Star button or a splitter has keyboard focus.
   It does not change the focused pane or the selection.
 - U runs Mark as Unread: it sets the open article unread, or read when it is unread.
   It does nothing while Mark as Unread is disabled.
-  It works in every pane, and while a toolbar button, a header button or a splitter has keyboard focus.
+  It works in every pane, and while a toolbar button, a header button, the Star button or a splitter has keyboard focus.
   It does not change the focused pane or the selection.
 - Return runs Open in Browser only while the article list or the article view is the focused pane.
   In the sidebar, Return does nothing.
@@ -691,8 +721,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   In the sidebar, a step only selects the row, as the Sidebar section says.
   A step that cannot move is not a selection, and changes nothing.
 - The app tracks the focused pane in its own property, not only in the keyboard focus.
-  While a toolbar button, a header button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus, the article view included.
-  While a toolbar button or a header button has focus, Left Arrow and Right Arrow move the pane focus.
+  While a toolbar button, a header button, the Star button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus, the article view included.
+  While a toolbar button, a header button or the Star button has focus, Left Arrow and Right Arrow move the pane focus.
   On a focused splitter they move the splitter.
 
 ### Refresh
@@ -894,7 +924,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The gray is the text color at 12% over the pane background, as an opaque color.
   It differs from the pane background by at least 1.2:1.
   Its title and its secondary text meet 4.5:1 on it, in fluent and cupertino, light and dark.
-  A toolbar button, a header button or a splitter with the keyboard focus does not change which pane is the focused pane.
+  A toolbar button, a header button, the Star button or a splitter with the keyboard focus does not change which pane is the focused pane.
 - Secondary text is the text color at 70% alpha.
   That covers dates, feed names, unread counts, header details and the empty-list texts.
 - The row and icon sizes of the sidebar and of the article list are in `docs/design/feed-icons/README.md`.
@@ -906,60 +936,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-- **Not built**: Star sets `is_starred` on the open article, and Unstar clears it.
-  The change is saved at once.
-  A starred article shows a star in its article list row, and in the article view.
-  The look is in the two bullets below: the star in the top line of the row, and the Star button in the article view.
-  Star and Unstar change the unread count of the Starred row at once, when the article is unread.
-  The accessible description of a row that is starred has these parts in order.
-  They are "Unread" on an unread row, "Starred", the feed name, then the time or date.
-  It changes the Article list line "Its accessible description is the feed name and the time or date, after "Unread" on an unread row."
-- **Not built**: The article view has a Star button, and the Mark as Unread item has none.
-  The date and the Star button share one line under the title: the date at the left, and the button at the right edge of the body column.
-  The line is as high as the button, 28 pixels, while an article is open.
-  With no date, the line holds the button alone.
-  The button is outside the click area of the title.
-  It shows only while an article is open, and the layout does not shift between its two states.
-  It shows an outline star and the word "Star" on an article that is not starred.
-  It shows a filled star and the word "Starred" on a starred article.
-  The star is 14 pixels and the word is 12 pixels, with 5 pixels between them.
-  The padding is 8 pixels at the left and 10 pixels at the right.
-  The star and the word are in the text color, and they stay so on hover.
-  The button is 28 pixels high, with a radius of 6.
-  On hover it has a fill of the text color at 12%.
-  The pointer over it is the arrow, as over a header button.
-  Its tooltip is the text of the Star item: "Star" on an article that is not starred, and "Unstar" on a starred one.
-  Its accessible role is button, its accessible label is always "Star", and its checked state is true on a starred article.
-  So the checked state and the visible word say the state, and the star in the view needs no other name.
-  A click on it runs the same code as the Star item and S.
-  It follows the header button rules.
-  It is a Tab stop after the filter button and before the first splitter.
-  Its focus ring is 2 pixels of `Sel.focus`, inset 2 pixels from the button edge, as the header button ring is.
-  The ring has a radius of 4 pixels.
-  It is inset 2 pixels, so it runs parallel to the 6 pixel corners of the button, as the header ring runs parallel to its capsule.
-  A click on it does not change the focused pane, and does not change the selection.
-  Enter and Space on the focused button run Star.
-  Return on it runs Star too, because a focused button takes Return itself, so it does not run Open in Browser.
-  The keys of the key scope work while it has focus, as they do for a header button: N, L, O, S, U, J, K and the arrow keys.
-  Left Arrow and Right Arrow move the pane focus, and J and K act on the pane that last had focus.
-  When the article closes while the button has focus, the keyboard focus goes back to the key scope.
-  The precedent is the Toolbar line "A focused toolbar button or header button that becomes disabled gives the keyboard focus back to the key scope."
-  It changes these lines.
-  Layout: "The two header buttons are the exception: a click on one does not change the focused pane, also while the button is disabled." to "The two header buttons and the Star button are the exception: …".
-  Toolbar: "Tab moves through the enabled toolbar buttons …" reads "… then to Mark All Read, then to the filter button, then to the Star button, while it shows, then to the first splitter, then to the second splitter."
-  Toolbar: "The toolbar and the header buttons sit inside the key scope." reads "The toolbar, the header buttons and the Star button sit inside the key scope."
-  Toolbar: "Enter and Space activate the focused button." stays true for it.
-  Article view: "A click in the view outside the body text makes it the focused pane at once." gains the exception of the Star button.
-  Article view: "With an article selected, the view shows the title, the date and the body." reads "With an article selected, the view shows the title, the date with the Star button, and the body."
-  Article view: "An article with no date shows no date." stays true: the line then holds the button alone.
-  Toolbar: "N, L, J, K and the arrow keys work while a toolbar button or a header button has focus." reads "… while a toolbar button, a header button or the Star button has focus."
-  Keyboard: "While a toolbar button, a header button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus, the article view included." names the Star button after "a header button".
-  Keyboard: "While a toolbar button or a header button has focus, Left Arrow and Right Arrow move the pane focus." reads "… a header button or the Star button has focus, …".
-  Appearance: "A toolbar button, a header button or a splitter with the keyboard focus does not change which pane is the focused pane." names the Star button after "a header button".
-  Planned, the Right Arrow rule: "… a toolbar button or a header button has the keyboard focus." names the Star button too.
-  Planned, the O rule: "It works while a toolbar button, a header button or a splitter has keyboard focus." names the Star button too.
-  Actions: "An action that cannot run shows as disabled, in the menu, in the toolbar and in the list header." is not affected, because the Star button is never disabled: it shows only while an article is open.
-  Planned, the Return rule: "A focused toolbar button or header button takes Return itself, as it does now." names the Star button too.
 - **Not built**: A feed row can be dragged onto a folder, to move the feed to that folder (issue #10).
   Only feed rows can be dragged.
   A source row, a folder row, the row of the "Unfiled" folder and the Starred row cannot.

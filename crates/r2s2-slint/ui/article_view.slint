@@ -1,5 +1,6 @@
 import { Palette, ScrollView } from "std-widgets.slint";
 import { Sel } from "common.slint";
+import { StarButton } from "star_button.slint";
 
 export component ArticleView {
     in property <string> title: "";
@@ -9,6 +10,8 @@ export component ArticleView {
     in property <int> article-id: -1;
     // The title is a link while the article has one.
     in property <bool> has-link: false;
+    // True while the open article is starred.
+    in property <bool> starred: false;
 
     @testable out property <length> title-size: 20px;
 
@@ -19,6 +22,11 @@ export component ArticleView {
 
     callback open-link(string);
     callback open-title-link();
+    callback toggle-star();
+    // The Star button had the keyboard focus when it hid.
+    callback star-focus-released();
+
+    @testable out property <bool> star-focused: star.focused;
 
     // A positive delta scrolls down.
     public function scroll-by(delta: length) {
@@ -95,15 +103,37 @@ export component ArticleView {
                             }
                         }
 
-                        // Date
-                        Text {
-                            text: root.published-at;
-                            font-size: 12px;
-                            color: Sel.secondary;
+                        // The date at the left and the Star button at the right edge of the column
+                        date-line := HorizontalLayout {
+                            height: 28px;
+
+                            if root.published-at != "" : date-text := Text {
+                                text: root.published-at;
+                                font-size: 12px;
+                                color: Sel.secondary;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+
+                            // With no date, this pushes the button to the right edge.
+                            if root.published-at == "" : Rectangle {
+                                horizontal-stretch: 1;
+                            }
+
+                            star := StarButton {
+                                starred: root.starred;
+                                shown: root.has-article;
+                                clicked => {
+                                    root.toggle-star();
+                                }
+                                focus-released => {
+                                    root.star-focus-released();
+                                }
+                            }
                         }
 
                         // Divider
-                        Rectangle {
+                        divider := Rectangle {
                             height: 1px;
                             background: Palette.border;
                         }

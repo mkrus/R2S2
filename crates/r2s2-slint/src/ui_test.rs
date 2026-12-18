@@ -825,7 +825,31 @@ mod tests {
             .unwrap_or_else(|| panic!("no header button {name}"))
     }
 
-    /// Names what has the keyboard focus: a toolbar or header button by its name, the pane scope,
+    /// The Star button of the article view: the `StarButton` and the focus scope inside it.
+    struct StarBtn {
+        star: ElementHandle,
+        scope: ElementHandle,
+    }
+
+    impl StarBtn {
+        fn name(&self) -> String {
+            self.scope.accessible_label().unwrap().to_string()
+        }
+
+        fn focused(&self) -> bool {
+            property(&self.star, "focused") == "true"
+        }
+    }
+
+    /// The Star buttons that the search finds: none while no article is open.
+    fn star_buttons(window: &AppWindow) -> Vec<StarBtn> {
+        let stars = by_type(window, "StarButton");
+        let scopes = by_id(window, "StarButton::scope");
+        assert_eq!(stars.len(), scopes.len());
+        stars.into_iter().zip(scopes).map(|(star, scope)| StarBtn { star, scope }).collect()
+    }
+
+    /// Names what has the keyboard focus: a toolbar, header or Star button by its name, the pane scope,
     /// a splitter, or nothing.
     fn focus_holder(window: &AppWindow) -> String {
         let root = i_slint_backend_testing::ElementRoot::root_element(window);
@@ -837,6 +861,7 @@ mod tests {
             .filter(|b| b.focused())
             .map(|b| b.name())
             .chain(header_buttons(window).into_iter().filter(|b| b.focused()).map(|b| b.name()))
+            .chain(star_buttons(window).into_iter().filter(|b| b.focused()).map(|b| b.name()))
             .collect();
         let focused = (
             buttons.as_slice(),
@@ -2444,9 +2469,11 @@ mod tests {
                 .query_descendants()
                 .match_accessible_role(i_slint_backend_testing::AccessibleRole::Button)
                 .find_all()
-                .len()
+                .iter()
+                .map(|b| b.accessible_label().unwrap_or_default().to_string())
+                .collect::<Vec<_>>()
         };
-        assert_eq!(in_view(&window), 0);
+        assert_eq!(in_view(&window), ["Star"], "the Star button is the only button in the view");
 
         let all = i_slint_backend_testing::ElementQuery::from_root(&window)
             .match_accessible_label("Open in Browser")
@@ -5351,8 +5378,8 @@ mod tests {
         let stops = tab_through(&window, 16, false);
 
         let mut expected: Vec<_> = TOOLBAR_ORDER.to_vec();
-        expected.extend(["panes", "Mark All Read", "Unread only", "sidebar splitter", "list splitter"]);
-        expected.extend(&TOOLBAR_ORDER[..5]);
+        expected.extend(["panes", "Mark All Read", "Unread only", "Star", "sidebar splitter", "list splitter"]);
+        expected.extend(&TOOLBAR_ORDER[..4]);
         assert_eq!(stops, expected);
     }
 
@@ -5556,5 +5583,542 @@ mod tests {
         let row_bottom = row.absolute_position().y + row.size().height;
         assert!(text.absolute_position().y >= row_bottom, "the text starts at {} under the row end {row_bottom}", text.absolute_position().y);
         assert!(text.size().height > 0.0, "the text has room at the minimum height");
+    }
+
+    // ── The Star button ─────────────────────────────────────────────────────────
+
+    /// A window with an open article, every action on, and the count of Star runs.
+    fn window_with_the_star_button(starred: bool) -> (AppWindow, Rc<Cell<u32>>) {
+        let window = new_window();
+        enable_every_action(&window);
+        let runs = count_stars(&window, true);
+        window.set_article_has_content(true);
+        window.set_article_title("A title".into());
+        window.set_article_published_at("Dec 18, 2026".into());
+        window.set_article_body(crate::rich_text::article_body("A paragraph of the body text."));
+        window.set_selected_article_id(5);
+        window.set_article_starred(starred);
+        show(&window);
+        (window, runs)
+    }
+
+    fn the_star_button(window: &AppWindow) -> StarBtn {
+        let mut all = star_buttons(window);
+        assert_eq!(all.len(), 1, "one Star button");
+        all.remove(0)
+    }
+
+    /// Tabs until the Star button has the focus.
+    fn tab_to_the_star_button(window: &AppWindow) {
+        tab_through(window, 9, false);
+        assert_eq!(focus_holder(window), "Unread only");
+        tab(window, false);
+        assert_eq!(focus_holder(window), "Star");
+    }
+
+    #[test]
+    fn tab_walks_the_pane_scope_mark_all_read_the_filter_button_the_star_button_then_the_splitters_and_shift_tab_walks_back() {
+        let (window, _) = window_with_the_star_button(false);
+        assert_eq!(focus_holder(&window), "none");
+
+        let forward = tab_through(&window, 12, false);
+        let mut expected: Vec<_> = TOOLBAR_ORDER.to_vec();
+        expected.extend(["panes", "Mark All Read", "Unread only", "Star", "sidebar splitter", "list splitter"]);
+        assert_eq!(forward, expected);
+
+        let backward = tab_through(&window, 8, true);
+        let mut expected: Vec<_> = TOOLBAR_ORDER.iter().rev().copied().collect();
+        expected.splice(0..0, ["sidebar splitter", "Star", "Unread only", "Mark All Read", "panes"]);
+        expected.truncate(8);
+        assert_eq!(backward, expected);
+    }
+
+    /// The stops that a walk of Tab visits, as the names of their holders.
+    fn tab_stops(window: &AppWindow, count: usize) -> Vec<String> {
+        tab_through(window, count, false)
+    }
+
+    #[test]
+    fn the_body_text_and_the_title_take_no_tab_stop_after_the_move() {
+        let (open, _) = window_with_the_star_button(false);
+        let closed = new_window();
+        enable_every_action(&closed);
+        show(&closed);
+
+        let mut without = tab_stops(&closed, 11);
+        without.insert(9, "Star".into());
+
+        assert_eq!(tab_stops(&open, 12), without);
+    }
+
+    /// Counts the callbacks that the keys of the key scope run, and Open in Browser.
+    #[derive(Default)]
+    struct KeyRuns {
+        next_unread: Cell<u32>,
+        mark_all_read: Cell<u32>,
+        open_in_browser: Cell<u32>,
+        toggle_read: Cell<u32>,
+        list_steps: Cell<i32>,
+        sidebar_steps: Cell<i32>,
+    }
+
+    fn count_keys(window: &AppWindow) -> Rc<KeyRuns> {
+        let runs = Rc::new(KeyRuns::default());
+        window.on_next_unread({
+            let runs = runs.clone();
+            move || runs.next_unread.set(runs.next_unread.get() + 1)
+        });
+        window.on_mark_all_read({
+            let runs = runs.clone();
+            move || runs.mark_all_read.set(runs.mark_all_read.get() + 1)
+        });
+        window.on_open_in_browser({
+            let runs = runs.clone();
+            move || runs.open_in_browser.set(runs.open_in_browser.get() + 1)
+        });
+        window.on_toggle_read({
+            let runs = runs.clone();
+            move || runs.toggle_read.set(runs.toggle_read.get() + 1)
+        });
+        window.on_navigate_article({
+            let runs = runs.clone();
+            move |delta| runs.list_steps.set(runs.list_steps.get() + delta)
+        });
+        window.on_navigate_sidebar({
+            let runs = runs.clone();
+            move |delta| runs.sidebar_steps.set(runs.sidebar_steps.get() + delta)
+        });
+        runs
+    }
+
+    #[test]
+    fn with_the_star_button_focused_and_the_list_the_focused_pane_j_and_k_step_the_list_and_left_arrow_moves_the_pane_to_the_sidebar() {
+        use slint::platform::Key;
+        let (window, _) = window_with_the_star_button(false);
+        let runs = count_keys(&window);
+        tab_to_the_star_button(&window);
+        window.set_focused_panel(1);
+
+        press_key(&window, "j");
+        press_key(&window, "j");
+        press_key(&window, "k");
+        assert_eq!(runs.list_steps.get(), 1);
+        assert_eq!(runs.sidebar_steps.get(), 0);
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(focus_holder(&window), "Star");
+
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 0);
+        assert_eq!(focus_holder(&window), "Star");
+
+        press_key(&window, "j");
+        assert_eq!((runs.sidebar_steps.get(), runs.list_steps.get()), (1, 1));
+    }
+
+    #[test]
+    fn no_key_on_the_star_button_makes_the_view_the_focused_pane() {
+        use slint::platform::Key;
+        let keys: [slint::SharedString; 13] = [
+            "j".into(), "k".into(), "n".into(), "l".into(), "o".into(), "s".into(), "u".into(),
+            Key::UpArrow.into(), Key::DownArrow.into(), Key::LeftArrow.into(), " ".into(),
+            Key::Return.into(), "x".into(),
+        ];
+        for pane in [0, 1] {
+            for key in keys.iter() {
+                let (window, _) = window_with_the_star_button(false);
+                tab_to_the_star_button(&window);
+                window.set_focused_panel(pane);
+
+                press_key(&window, key.clone());
+
+                assert_ne!(window.get_focused_panel(), 2, "{key:?} in pane {pane}");
+                assert_eq!(focus_holder(&window), "Star", "{key:?} in pane {pane}");
+            }
+        }
+        let (window, _) = window_with_the_star_button(false);
+        tab_to_the_star_button(&window);
+        window.set_focused_panel(1);
+        press_key(&window, Key::Tab);
+        assert_eq!(window.get_focused_panel(), 1, "Tab");
+    }
+
+    fn accessible_buttons_named_star(window: &AppWindow) -> usize {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_accessible_role(i_slint_backend_testing::AccessibleRole::Button)
+            .match_accessible_label("Star")
+            .find_all()
+            .len()
+    }
+
+    #[test]
+    fn with_no_article_open_the_button_is_not_visible_takes_no_tab_stop_and_is_not_found_by_an_accessible_search() {
+        let window = new_window();
+        enable_every_action(&window);
+        show(&window);
+
+        assert!(star_buttons(&window).is_empty());
+        assert_eq!(accessible_buttons_named_star(&window), 0);
+        let stops = tab_stops(&window, 11);
+        assert!(!stops.contains(&"Star".to_string()), "{stops:?}");
+
+        window.set_article_has_content(true);
+        assert_eq!(accessible_buttons_named_star(&window), 1);
+        window.set_article_has_content(false);
+        assert!(star_buttons(&window).is_empty());
+        assert_eq!(accessible_buttons_named_star(&window), 0);
+    }
+
+    #[test]
+    fn when_the_article_closes_while_the_button_has_focus_the_keyboard_focus_goes_to_the_key_scope() {
+        let (window, _) = window_with_the_star_button(false);
+        let runs = count_keys(&window);
+        tab_to_the_star_button(&window);
+
+        window.set_article_has_content(false);
+        pass(1);
+
+        assert_eq!(focus_holder(&window), "none");
+        press_key(&window, "j");
+        assert_eq!(runs.list_steps.get(), 1, "the key scope has the keyboard focus");
+    }
+
+    fn bottom_edge(element: &ElementHandle) -> f32 {
+        element.absolute_position().y + element.size().height
+    }
+
+    /// The date text and the button of a window, as (x, y, width, height) pairs.
+    fn date_line(window: &AppWindow) -> ((f32, f32), (f32, f32), (f32, f32)) {
+        let star = the_star_button(window).star;
+        let divider_y = by_id(window, "ArticleView::divider").remove(0).absolute_position().y;
+        let date_x = by_id(window, "ArticleView::date-text").first().map_or(-1.0, |d| d.absolute_position().x);
+        (
+            (date_x, divider_y),
+            (star.absolute_position().x + star.size().width, star.absolute_position().y),
+            size_of(&star),
+        )
+    }
+
+    #[test]
+    fn the_button_shows_only_while_an_article_is_open_and_the_layout_does_not_shift_between_its_two_states() {
+        let (outline, _) = window_with_the_star_button(false);
+        let (filled, _) = window_with_the_star_button(true);
+
+        let (before, after) = (date_line(&outline), date_line(&filled));
+        assert_eq!(before.0, after.0, "the date and the divider stay");
+        assert_eq!(before.1, after.1, "the right edge and the top of the button stay");
+        assert_eq!(before.2.1, 28.0);
+        assert_eq!(after.2.1, 28.0);
+
+        outline.set_article_has_content(false);
+        assert!(star_buttons(&outline).is_empty());
+        outline.set_article_has_content(true);
+        assert_eq!(star_buttons(&outline).len(), 1);
+    }
+
+    #[test]
+    fn the_date_and_the_button_share_one_28_pixel_line_with_the_button_at_the_right_edge_of_the_column() {
+        let (window, _) = window_with_the_star_button(false);
+        let star = the_star_button(&window).star;
+        let date = by_id(&window, "ArticleView::date-text").remove(0);
+        let column_edge = right_edge(&by_id(&window, "ArticleView::title-link").remove(0));
+
+        assert_eq!(star.size().height, 28.0);
+        assert_eq!(right_edge(&star), column_edge);
+        assert!(date.absolute_position().x < star.absolute_position().x);
+        let (date_y, date_h) = (date.absolute_position().y, date.size().height);
+        assert_eq!((date_y, date_h), (star.absolute_position().y, 28.0), "one line of 28 pixels");
+        assert_eq!(by_id(&window, "ArticleView::divider").remove(0).absolute_position().y, bottom_edge(&star) + 8.0);
+    }
+
+    #[test]
+    fn with_no_date_the_line_holds_the_button_alone() {
+        let (window, _) = window_with_the_star_button(false);
+        window.set_article_published_at("".into());
+        let star = the_star_button(&window).star;
+        let column_edge = right_edge(&by_id(&window, "ArticleView::title-link").remove(0));
+
+        assert!(by_id(&window, "ArticleView::date-text").is_empty());
+        assert_eq!(right_edge(&star), column_edge);
+        assert_eq!(star.size().height, 28.0);
+        let (with_date, _) = window_with_the_star_button(false);
+        assert_eq!(star.size().width, the_star_button(&with_date).star.size().width);
+    }
+
+    #[test]
+    fn the_button_is_outside_the_click_area_of_the_title() {
+        let (window, _) = window_with_the_star_button(false);
+        let star = the_star_button(&window).star;
+        let title = title_link(&window);
+
+        assert!(star.absolute_position().y >= bottom_edge(&title), "the button starts under the title");
+
+        window.set_focused_panel(1);
+        let runs = count_open_in_browser(&window, true);
+        click(&star);
+        assert_eq!(runs.get(), 0);
+    }
+
+    #[test]
+    fn not_starred_shows_an_outline_star_and_star_and_starred_shows_a_filled_star_and_starred() {
+        for (starred, word, outline, filled) in [(false, "Star", 1, 0), (true, "Starred", 0, 1)] {
+            let (window, _) = window_with_the_star_button(starred);
+            let button = the_star_button(&window).star;
+            assert_eq!(property(&button, "word"), word);
+            assert_eq!(by_id(&window, "StarButton::outline-star").len(), outline, "{starred}");
+            assert_eq!(by_id(&window, "StarButton::filled-star").len(), filled, "{starred}");
+        }
+    }
+
+    #[test]
+    fn the_star_is_14_pixels_the_word_12_pixels_5_pixels_apart_with_8_and_10_pixel_padding() {
+        for starred in [false, true] {
+            let (window, _) = window_with_the_star_button(starred);
+            let button = the_star_button(&window).star;
+            let glyph = by_id(&window, if starred { "StarButton::filled-star" } else { "StarButton::outline-star" }).remove(0);
+            let word = by_id(&window, "StarButton::label").remove(0);
+
+            assert_eq!(size_of(&glyph), (14.0, 14.0));
+            assert_eq!(property(&button, "word-size"), "12");
+            assert_eq!(property(&button, "gap"), "5");
+            assert_eq!(property(&button, "pad-left"), "8");
+            assert_eq!(property(&button, "pad-right"), "10");
+            assert_eq!(glyph.absolute_position().x - button.absolute_position().x, 8.0, "{starred}");
+            assert_eq!(right_edge(&button) - right_edge(&word), 10.0, "{starred}");
+            assert_eq!(word.absolute_position().x - right_edge(&glyph), 5.0, "{starred}");
+        }
+    }
+
+    #[test]
+    fn the_star_and_the_word_are_in_the_text_color_and_stay_so_on_hover() {
+        let (window, _) = window_with_the_star_button(false);
+        let button = the_star_button(&window);
+        let text = rgb(secondary(&window));
+        let colors = |window: &AppWindow| {
+            let star = by_id(window, "StarButton::outline-star").remove(0);
+            let word = by_id(window, "StarButton::label").remove(0);
+            (color_of(&star, "tint"), color_of(&word, "shown-color"))
+        };
+
+        let first = colors(&window);
+        for hovered in [false, true] {
+            if hovered {
+                hover(&window, &button.scope);
+            }
+            let (star, word) = colors(&window);
+            assert_eq!((rgb(star), rgb(word)), (text, text), "hover {hovered}");
+            assert_eq!((star, word), first, "hover {hovered}");
+        }
+    }
+
+    #[test]
+    fn the_button_is_28_high_radius_6_with_a_12_percent_fill_on_hover() {
+        let (window, _) = window_with_the_star_button(false);
+        let button = the_star_button(&window);
+        assert_eq!(button.star.size().height, 28.0);
+        assert_eq!(property(&button.star, "radius"), "6");
+        assert_eq!(color_of(&button.star, "fill").alpha(), 0);
+
+        hover(&window, &button.scope);
+
+        let fill = color_of(&button.star, "fill");
+        assert_eq!((percent(fill), rgb(fill)), (12, rgb(secondary(&window))));
+        unhover(&window);
+        assert_eq!(color_of(&the_star_button(&window).star, "fill").alpha(), 0);
+    }
+
+    #[test]
+    fn the_pointer_over_the_button_is_the_arrow() {
+        let (window, _) = window_with_the_star_button(false);
+        let button = the_star_button(&window);
+
+        move_pointer(&window, center(&button.scope));
+
+        assert_eq!(pointer_shape(&window), "BuiltIn(Default)");
+    }
+
+    #[test]
+    fn the_tooltip_is_star_or_unstar_as_the_menu_item() {
+        for (starred, title) in [(false, "Star"), (true, "Unstar")] {
+            let (window, _) = window_with_the_star_button(starred);
+            window.set_star_action(crate::ActionState { enabled: true, reason: "".into() });
+            let button = the_star_button(&window);
+
+            hover(&window, &button.scope);
+
+            assert_eq!(shown_tooltip(&window), Some(tip_of(title, None)), "{starred}");
+            assert_eq!(property(&button.star, "tooltip-name"), title);
+            let items: Vec<_> = menu_shortcuts(&window, "Article").into_iter().map(|(item, _)| item).collect();
+            assert!(items.contains(&title.to_string()), "{items:?}");
+        }
+    }
+
+    #[test]
+    fn the_role_is_button_the_label_is_always_star_and_checked_follows_the_state() {
+        use i_slint_backend_testing::AccessibleRole;
+        for starred in [false, true] {
+            let (window, _) = window_with_the_star_button(starred);
+            let button = the_star_button(&window);
+
+            assert_eq!(button.scope.accessible_role(), Some(AccessibleRole::Button));
+            assert_eq!(button.scope.accessible_label().as_deref(), Some("Star"));
+            assert_eq!(button.scope.accessible_checkable(), Some(true));
+            assert_eq!(button.scope.accessible_checked(), Some(starred));
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_button_runs_star_and_changes_no_pane_and_no_selection() {
+        for pane in [0, 1, 2] {
+            let (window, runs) = window_with_the_star_button(false);
+            window.set_focused_panel(pane);
+
+            click(&the_star_button(&window).scope);
+
+            assert_eq!(runs.get(), 1, "pane {pane}");
+            assert_eq!(window.get_focused_panel(), pane, "pane {pane}");
+            assert_eq!(window.get_selected_article_id(), 5);
+        }
+    }
+
+    #[test]
+    fn the_default_accessible_action_runs_star() {
+        let (window, runs) = window_with_the_star_button(false);
+
+        the_star_button(&window).scope.invoke_accessible_default_action();
+
+        assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn enter_space_and_return_on_the_focused_button_run_star_once_and_return_does_not_run_open_in_browser() {
+        use slint::platform::Key;
+        for key in [slint::SharedString::from(" "), Key::Return.into()] {
+            let (window, stars) = window_with_the_star_button(false);
+            let runs = count_keys(&window);
+            tab_to_the_star_button(&window);
+
+            press_key(&window, key.clone());
+
+            assert_eq!(stars.get(), 1, "{key:?}");
+            assert_eq!(runs.open_in_browser.get(), 0, "{key:?}");
+            assert_eq!(focus_holder(&window), "Star");
+        }
+    }
+
+    #[test]
+    fn n_l_o_s_u_j_k_and_the_arrows_work_while_the_star_button_has_focus() {
+        use slint::platform::Key;
+        let (window, stars) = window_with_the_star_button(false);
+        let runs = count_keys(&window);
+        window.set_mark_unread_action(crate::ActionState { enabled: true, reason: "".into() });
+        tab_to_the_star_button(&window);
+        window.set_focused_panel(1);
+
+        press_key(&window, "n");
+        press_key(&window, "l");
+        press_key(&window, "o");
+        press_key(&window, "s");
+        press_key(&window, "u");
+        press_key(&window, "j");
+        press_key(&window, Key::DownArrow);
+        press_key(&window, "k");
+        press_key(&window, Key::UpArrow);
+
+        assert_eq!(
+            (runs.next_unread.get(), runs.mark_all_read.get(), runs.open_in_browser.get(), stars.get(), runs.toggle_read.get()),
+            (1, 1, 1, 1, 1)
+        );
+        assert_eq!(runs.list_steps.get(), 0, "j and Down, then k and Up");
+        press_key(&window, "j");
+        assert_eq!(runs.list_steps.get(), 1);
+        assert_eq!(focus_holder(&window), "Star");
+    }
+
+    #[test]
+    fn left_and_right_arrow_with_the_button_focused_move_the_pane_focus_and_j_k_act_on_the_pane_that_last_had_focus() {
+        use slint::platform::Key;
+        let (window, _) = window_with_the_star_button(false);
+        let runs = count_keys(&window);
+        tab_to_the_star_button(&window);
+        window.set_focused_panel(1);
+
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 0);
+        press_key(&window, "j");
+        assert_eq!((runs.sidebar_steps.get(), runs.list_steps.get()), (1, 0));
+
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 1);
+        press_key(&window, "j");
+        assert_eq!((runs.sidebar_steps.get(), runs.list_steps.get()), (1, 1));
+
+        press_key(&window, Key::RightArrow);
+        assert_eq!(window.get_focused_panel(), 2);
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!(focus_holder(&window), "Star");
+    }
+
+    #[test]
+    fn the_star_button_ring_is_2_pixels_of_the_focus_color_inset_2_pixels_with_corners_of_radius_6() {
+        let (window, _) = window_with_the_star_button(false);
+        assert!(by_id(&window, "StarButton::ring").is_empty(), "no ring without focus");
+
+        tab_to_the_star_button(&window);
+
+        let ring = by_id(&window, "StarButton::ring").remove(0);
+        let button = the_star_button(&window).star;
+        assert_eq!(property(&ring, "line"), "2");
+        assert_eq!(property(&ring, "inset"), "2");
+        assert_eq!(property(&ring, "corner"), "4");
+        assert_eq!(color_of(&ring, "line-color"), window.global::<crate::Sel>().get_focus());
+        assert_eq!(size_of(&ring), (button.size().width - 4.0, button.size().height - 4.0));
+        assert_eq!(ring.absolute_position().x - button.absolute_position().x, 2.0);
+    }
+
+    #[test]
+    fn a_click_on_the_view_outside_the_body_text_and_the_button_still_makes_it_the_focused_pane() {
+        let (window, _) = window_with_the_star_button(false);
+        window.set_focused_panel(1);
+        let date = by_id(&window, "ArticleView::date-text").remove(0);
+
+        click(&date);
+
+        assert_eq!(window.get_focused_panel(), 2);
+    }
+
+    #[test]
+    fn a_title_of_three_lines_and_a_view_of_290_pixels_keep_the_button_inside_the_column() {
+        let (window, _) = window_with_the_star_button(true);
+        window.set_article_title(three_line_title().into());
+        window.window().set_size(slint::PhysicalSize::new(660, 700));
+        let view = find_by_type(&window, "ArticleView");
+        assert_eq!(view.size().width, 290.0);
+
+        let star = the_star_button(&window).star;
+        let title = title_link(&window);
+        let date = by_id(&window, "ArticleView::date-text").remove(0);
+
+        assert_eq!(right_edge(&star), right_edge(&title));
+        assert!(star.absolute_position().x >= title.absolute_position().x);
+        assert!(right_edge(&date) <= star.absolute_position().x, "the date ends before the button");
+        assert!(star.absolute_position().y >= bottom_edge(&title));
+        assert!(right_edge(&star) <= right_edge(&view));
+    }
+
+    #[test]
+    fn the_date_line_follows_the_title_link_look_of_milestone_4_with_no_overlap() {
+        let (window, _) = window_with_the_star_button(false);
+        let title = title_link(&window);
+        let star = the_star_button(&window).star;
+        let date = by_id(&window, "ArticleView::date-text").remove(0);
+
+        assert_eq!(property(&title, "font-size"), "20");
+        assert!(date.absolute_position().y >= bottom_edge(&title));
+        assert_eq!(date.absolute_position().y, star.absolute_position().y);
+        window.window().set_size(slint::PhysicalSize::new(660, 700));
+        let (title, star) = (title_link(&window), the_star_button(&window).star);
+        assert!(star.absolute_position().y >= bottom_edge(&title));
+        assert!(right_edge(&by_id(&window, "ArticleView::date-text").remove(0)) <= star.absolute_position().x);
     }
 }

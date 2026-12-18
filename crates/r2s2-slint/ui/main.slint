@@ -536,7 +536,7 @@ export component AppWindow inherits Window {
 
         // ── Layout ────────────────────────────────────────────────────────────
         // The panes sit under the toolbar.
-        // The splitters come after the pane scope, so Tab reaches the panes first.
+        // The view comes after the pane scope and before the splitters, so Tab reaches the panes, the Star button, then the splitters.
         panes := Rectangle {
             y: toolbar.height;
             height: parent.height - toolbar.height;
@@ -666,6 +666,65 @@ export component AppWindow inherits Window {
                 }
             }
 
+            // The body text takes the keyboard focus itself, and no pointer event reaches this scope.
+            // A key event does, so a key makes the view the focused pane, and Left Arrow leaves it.
+            view-scope := FocusScope {
+                x: root.view-x;
+                y: 0px;
+                height: parent.height;
+                width: root.width - self.x;
+                focus-on-tab-navigation: false;
+                focus-on-click: false;
+                capture-key-pressed(event) => {
+                    // The Star button is a button, so a key on it leaves the focused pane alone.
+                    if (article-view.star-focused) {
+                        return reject;
+                    }
+                    root.set-pane(2);
+                    if (event.text == Key.LeftArrow && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta) {
+                        root.click-pane(1);
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                // A click outside the body text makes the view the focused pane.
+                TouchArea {
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down && root.article-has-content) {
+                            root.click-pane(2);
+                        }
+                    }
+
+                    article-view := ArticleView {
+                        x: 0px;
+                        y: 0px;
+                        height: parent.height;
+                        width: parent.width;
+                        title: article-title;
+                        body: article-body;
+                        published-at: article-published-at;
+                        has-article: article-has-content;
+                        article-id: selected-article-id;
+                        has-link: open-in-browser-action.enabled;
+                        starred: root.article-starred;
+                        open-link(url) => {
+                            root.open-link(url);
+                        }
+                        open-title-link => {
+                            root.click-pane(2);
+                            root.open-in-browser();
+                        }
+                        toggle-star => {
+                            root.toggle-star();
+                        }
+                        star-focus-released => {
+                            scope.focus();
+                        }
+                    }
+                }
+            }
+
             sidebar-splitter := Splitter {
                 x: root.sidebar-splitter-x;
                 y: 0px;
@@ -700,54 +759,6 @@ export component AppWindow inherits Window {
                 maximum: root.highest-list-widths.list;
                 moved(delta) => {
                     root.move-splitter(1, delta);
-                }
-            }
-
-            // The body text takes the keyboard focus itself, and no pointer event reaches this scope.
-            // A key event does, so a key makes the view the focused pane, and Left Arrow leaves it.
-            view-scope := FocusScope {
-                x: root.view-x;
-                y: 0px;
-                height: parent.height;
-                width: root.width - self.x;
-                focus-on-tab-navigation: false;
-                focus-on-click: false;
-                capture-key-pressed(event) => {
-                    root.set-pane(2);
-                    if (event.text == Key.LeftArrow && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.modifiers.meta) {
-                        root.click-pane(1);
-                        return accept;
-                    }
-                    return reject;
-                }
-
-                // A click outside the body text makes the view the focused pane.
-                TouchArea {
-                    pointer-event(event) => {
-                        if (event.kind == PointerEventKind.down && root.article-has-content) {
-                            root.click-pane(2);
-                        }
-                    }
-
-                    article-view := ArticleView {
-                        x: 0px;
-                        y: 0px;
-                        height: parent.height;
-                        width: parent.width;
-                        title: article-title;
-                        body: article-body;
-                        published-at: article-published-at;
-                        has-article: article-has-content;
-                        article-id: selected-article-id;
-                        has-link: open-in-browser-action.enabled;
-                        open-link(url) => {
-                            root.open-link(url);
-                        }
-                        open-title-link => {
-                            root.click-pane(2);
-                            root.open-in-browser();
-                        }
-                    }
                 }
             }
         }

@@ -1,0 +1,128 @@
+import { Palette } from "std-widgets.slint";
+import { Sel } from "common.slint";
+
+// The Star button of the article view.
+// It follows the header button pattern: a focus scope, a ring, a tooltip and a button that takes every click.
+export component StarButton inherits Rectangle {
+    in property <bool> starred: false;
+    // False while no article is open.
+    in property <bool> shown: true;
+    callback clicked();
+    // A focused button that hides asks for its focus to go elsewhere.
+    callback focus-released();
+
+    @testable out property <bool> focused: scope.has-focus;
+    @testable out property <string> tooltip-name: root.starred ? "Unstar" : "Star";
+    @testable out property <string> word: root.starred ? "Starred" : "Star";
+    @testable out property <color> fill: touch.has-hover ? Palette.foreground.with-alpha(12%) : transparent;
+    @testable out property <length> radius: root.border-radius;
+    @testable out property <length> word-size: label.font-size;
+    @testable out property <length> gap: row.spacing;
+    @testable out property <length> pad-left: row.padding-left;
+    @testable out property <length> pad-right: row.padding-right;
+
+    height: 28px;
+    preferred-width: row.preferred-width;
+    border-radius: 6px;
+    background: root.fill;
+
+    changed shown => {
+        if (!root.shown && scope.has-focus) {
+            root.focus-released();
+        }
+    }
+
+    scope := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: button;
+        accessible-label: "Star";
+        accessible-checkable: true;
+        accessible-checked: root.starred;
+        accessible-action-default => {
+            root.clicked();
+        }
+
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+
+        row := HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 10px;
+            spacing: 5px;
+            alignment: center;
+
+            // The outline star and the filled star are two elements, so a test can tell them apart.
+            if !root.starred : outline-star := Image {
+                width: 14px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+                source: @image-url("icons/lucide/star.svg");
+                colorize: Palette.foreground;
+                accessible-role: none;
+                @testable out property <color> tint: self.colorize;
+            }
+
+            if root.starred : filled-star := Image {
+                width: 14px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+                source: @image-url("icons/lucide/star-filled.svg");
+                colorize: Palette.foreground;
+                accessible-role: none;
+                @testable out property <color> tint: self.colorize;
+            }
+
+            label := Text {
+                text: root.word;
+                font-size: 12px;
+                color: Palette.foreground;
+                @testable out property <color> shown-color: self.color;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        if scope.has-focus : ring := Rectangle {
+            @testable out property <length> inset: self.x;
+            @testable out property <length> line: self.border-width;
+            @testable out property <length> corner: self.border-radius;
+            @testable out property <color> line-color: self.border-color;
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: 4px;
+            border-width: 2px;
+            border-color: Sel.focus;
+        }
+
+        // It takes every click, so that no click reaches the view.
+        touch := TouchArea {
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+
+    // The last child, so that it sees the pointer before the button.
+    Tooltip {
+        VerticalLayout {
+            padding-left: 9px;
+            padding-right: 9px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+
+            Text {
+                text: root.tooltip-name;
+                font-weight: 700;
+                color: Palette.foreground;
+            }
+        }
+    }
+}

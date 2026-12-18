@@ -12,6 +12,7 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
 - Reads RSS, Atom and JSON feeds.
 - Groups feeds in folders, and imports OPML files.
 - Shows three panes: the sidebar with folders and feeds, the article list, and the article view.
+- Stars the open article with the Star button in the article view, the Article menu, or S.
 - Lists the starred articles of all feeds under the Starred row at the top of the sidebar.
   An article that you unstar there keeps its row until the next filter use or sidebar selection.
 - Refreshes all feeds every 15 minutes, and on demand.
