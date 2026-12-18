@@ -9,7 +9,7 @@ pub fn articles_for_selection(
     match selection {
         Selection::Feed(id) => store.get_articles_for_feed(*id),
         Selection::Folder { folder_id, source_id } => store.get_articles_for_folder(*folder_id, *source_id),
-        Selection::None | Selection::Source(_) => Ok(vec![]),
+        Selection::None | Selection::Source(_) | Selection::Starred => Ok(vec![]),
     }
 }
 
@@ -51,7 +51,7 @@ pub fn next_unread(
             .find(|a| a.id == current_article_id)
             .map(|a| a.feed_id)
             .unwrap_or(-1),
-        Selection::None | Selection::Source(_) => return Ok(None),
+        Selection::None | Selection::Source(_) | Selection::Starred => return Ok(None),
     };
 
     let start = feed_order

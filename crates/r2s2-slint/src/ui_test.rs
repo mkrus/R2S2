@@ -1388,6 +1388,7 @@ mod tests {
             selection: Selection::None,
             sync_running: false,
             any_unread: false,
+            starred_unread: 0,
             selected_article: None,
             article_has_link: false,
         }
@@ -1403,6 +1404,7 @@ mod tests {
         ActionInputs {
             selection: Selection::Feed(1),
             any_unread: true,
+            starred_unread: 0,
             selected_article: Some(2),
             article_has_link: true,
             ..idle_inputs()
@@ -4440,6 +4442,7 @@ mod tests {
                     SidebarKind::Feed => ("feed", 3),
                     SidebarKind::Folder => ("folder", 2),
                     SidebarKind::Source => ("source", 1),
+                    SidebarKind::Starred => unreachable!("the loop has no Starred row"),
                 };
                 assert_eq!(*selected.borrow(), [expected], "{kind:?}, several: {several}");
             }
@@ -5228,5 +5231,180 @@ mod tests {
 
         assert_eq!(*clicked.borrow(), [2]);
         assert_eq!(window.get_focused_panel(), 1);
+    }
+
+    // ── The Starred row ─────────────────────────────────────────────────────────
+
+    fn starred_row(unread: i32) -> FeedListItem {
+        FeedListItem { source_id: 0, ..row_of(SidebarKind::Starred, 0, "Starred", unread) }
+    }
+
+    /// The Starred row, then the nested rows of one source or of several.
+    fn window_with_starred_and_nested_rows(several: bool) -> AppWindow {
+        let window = new_window();
+        let mut rows = vec![starred_row(2)];
+        rows.extend(nested_rows(several));
+        window.set_feed_items(ModelRc::new(VecModel::from(rows)));
+        show(&window);
+        window
+    }
+
+    fn window_with_the_starred_row(selected: bool) -> AppWindow {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![starred_row(2)])));
+        window.set_selected_starred(selected);
+        show(&window);
+        window
+    }
+
+    #[test]
+    fn the_sidebar_rows_are_32_pixels_apart_with_the_starred_row_first() {
+        for several in [false, true] {
+            let window = window_with_starred_and_nested_rows(several);
+
+            let rows = list_items(&window);
+            let heights: Vec<f32> = rows.iter().map(|row| row.size().height).collect();
+            assert_eq!(heights, vec![32.0; rows.len()], "several: {several}");
+            for pair in rows.windows(2) {
+                assert_eq!(pair[1].absolute_position().y - pair[0].absolute_position().y, 32.0, "several: {several}");
+            }
+            assert_eq!(rows[0].accessible_label().as_deref(), Some("Starred"), "the first row");
+            let header = &by_type(&window, "PaneHeader")[0];
+            let header_bottom = header.absolute_position().y + header.size().height;
+            assert_eq!(rows[0].absolute_position().y - header_bottom, 6.0, "6 pixels below the header");
+        }
+    }
+
+    #[test]
+    fn the_starred_row_is_32_pixels_with_the_tile_at_36_and_the_title_at_60_with_one_source_and_with_several() {
+        for several in [false, true] {
+            let window = window_with_starred_and_nested_rows(several);
+            let row = &list_items(&window)[0];
+
+            assert_eq!(row.size().height, 32.0);
+            let tile = find_by_id(&window, "FeedList::starred-tile");
+            assert_eq!(tile.absolute_position().x - row.absolute_position().x, 36.0, "several: {several}");
+            let title = by_id(&window, "FeedList::title").remove(0);
+            assert_eq!(title.absolute_position().x - row.absolute_position().x, 60.0, "several: {several}");
+            assert_eq!(by_id(&window, "FeedList::feed-icon").len(), 1, "only the feed row has a feed icon");
+        }
+    }
+
+    #[test]
+    fn the_starred_tile_is_20_pixels_radius_5_with_a_14_pixel_star_and_the_feed_icon_alphas() {
+        let window = window_with_the_starred_row(true);
+        let tile = find_by_id(&window, "FeedList::starred-tile");
+        assert_eq!(size_of(&tile), (20.0, 20.0));
+        assert_eq!(property(&tile, "corner"), "5");
+        let glyph = find_by_id(&window, "SiteIcon::glyph");
+        let (width, height) = size_of(&glyph);
+        assert!((width - 14.0).abs() < 0.01 && (height - 14.0).abs() < 0.01, "{width} by {height}");
+        let (at, origin) = (glyph.absolute_position(), tile.absolute_position());
+        assert!((at.x - origin.x - 3.0).abs() < 0.01 && (at.y - origin.y - 3.0).abs() < 0.01, "centered");
+        let tile_color = |window: &AppWindow| color_of(&find_by_id(window, "FeedList::starred-tile"), "tile-color");
+
+        window.set_focused_panel(0);
+        assert_eq!((percent(tile_color(&window)), rgb(tile_color(&window))), (6, rgb(sel_text(&window))));
+        window.set_focused_panel(1);
+        assert_eq!((percent(tile_color(&window)), rgb(tile_color(&window))), (8, rgb(secondary(&window))));
+        window.set_selected_starred(false);
+        assert_eq!((percent(tile_color(&window)), rgb(tile_color(&window))), (12, rgb(secondary(&window))));
+        window.set_focused_panel(0);
+        assert_eq!(percent(tile_color(&window)), 12, "not selected, in the focused pane");
+    }
+
+    #[test]
+    fn the_starred_glyph_color_is_secondary_and_the_selected_text_color_on_a_focused_selected_row() {
+        let window = window_with_the_starred_row(true);
+        let glyph = |window: &AppWindow| color_of(&find_by_id(window, "FeedList::starred-tile"), "glyph-color");
+
+        window.set_focused_panel(0);
+        assert_eq!(hex(glyph(&window)), hex(sel_text(&window)), "selected, focused");
+        window.set_focused_panel(1);
+        assert_eq!(hex(glyph(&window)), hex(secondary(&window)), "selected, pane without focus");
+        window.set_selected_starred(false);
+        window.set_focused_panel(0);
+        assert_eq!(hex(glyph(&window)), hex(secondary(&window)), "not selected");
+    }
+
+    #[test]
+    fn the_starred_title_is_regular_weight_at_13_pixels() {
+        let window = window_with_the_starred_row(false);
+        let row = &list_items(&window)[0];
+
+        assert_eq!(property(row, "title-weight"), "400");
+        assert_eq!(property(row, "title-size"), "13");
+    }
+
+    #[test]
+    fn the_starred_row_looks_as_a_selected_feed_row_in_the_focused_pane_and_in_another_pane() {
+        let starred = new_window();
+        starred.set_feed_items(ModelRc::new(VecModel::from(vec![starred_row(2), row_of(SidebarKind::Feed, 3, "Feed", 2)])));
+        starred.set_selected_starred(true);
+        show(&starred);
+        let feed = new_window();
+        feed.set_feed_items(ModelRc::new(VecModel::from(vec![starred_row(2), row_of(SidebarKind::Feed, 3, "Feed", 2)])));
+        feed.set_selected_feed_id(3);
+        show(&feed);
+
+        for focus in [0, 1] {
+            starred.set_focused_panel(focus);
+            feed.set_focused_panel(focus);
+            let (starred_row, feed_row) = (&list_items(&starred)[0], &list_items(&feed)[1]);
+            for name in ["fill-color", "title-color", "count-color"] {
+                assert_eq!(hex(color_of(starred_row, name)), hex(color_of(feed_row, name)), "{name}, pane {focus}");
+            }
+            assert_ne!(color_of(starred_row, "fill-color").alpha(), 0, "the row is filled, pane {focus}");
+        }
+        starred.set_focused_panel(1);
+        assert_eq!(hex(color_of(&list_items(&starred)[0], "fill-color")), hex(unfocused(&starred)));
+        assert_eq!(color_of(&list_items(&starred)[1], "fill-color").alpha(), 0, "the feed row is not selected");
+    }
+
+    #[test]
+    fn a_feed_row_tile_and_glyph_are_unchanged_after_the_site_icon_change() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![feed_row_with(3, 1, None)])));
+        window.set_selected_feed_id(3);
+        show(&window);
+        window.set_focused_panel(0);
+
+        let icon = find_by_id(&window, "FeedList::feed-icon");
+        let glyph = find_by_id(&window, "SiteIcon::glyph");
+        let (width, height) = size_of(&glyph);
+        assert!((width - 11.2).abs() < 0.01 && (height - 11.2).abs() < 0.01, "56 percent of the square");
+        assert_eq!(size_of(&icon), (20.0, 20.0));
+        assert_eq!((percent(color_of(&icon, "tile-color")), rgb(color_of(&icon, "tile-color"))), (6, rgb(sel_text(&window))));
+        assert_eq!(hex(color_of(&icon, "glyph-color")), hex(sel_text(&window)));
+    }
+
+    #[test]
+    fn the_count_of_the_starred_row_has_a_width_at_two_and_none_at_zero() {
+        for (unread, shown) in [(2, true), (0, false)] {
+            let window = new_window();
+            window.set_feed_items(ModelRc::new(VecModel::from(vec![starred_row(unread)])));
+            show(&window);
+
+            let count_box = by_id(&window, "FeedList::count-box").remove(0);
+
+            assert_eq!(count_box.size().width > 0.0, shown, "unread {unread}");
+        }
+    }
+
+    #[test]
+    fn with_no_feeds_the_starred_row_is_shown_and_the_no_feeds_text_is_below_it_at_the_minimum_height() {
+        let window = new_window();
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![starred_row(0)])));
+        window.set_sidebar_placeholder("No feeds yet. Use Add Feed or Import OPML.".into());
+        show(&window);
+        window.window().set_size(slint::PhysicalSize::new(660, 400));
+
+        let row = &list_items(&window)[0];
+        let text = find_by_id(&window, "FeedList::placeholder-text");
+
+        assert_eq!(row.accessible_label().as_deref(), Some("Starred"));
+        let row_bottom = row.absolute_position().y + row.size().height;
+        assert!(text.absolute_position().y >= row_bottom, "the text starts at {} under the row end {row_bottom}", text.absolute_position().y);
+        assert!(text.size().height > 0.0, "the text has room at the minimum height");
     }
 }

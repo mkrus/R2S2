@@ -10,6 +10,7 @@ export component FeedList {
     in property <int> selected-folder-id: -2;
     in property <int> selected-folder-source-id: -1;
     in property <int> selected-source-id: -1;
+    in property <bool> selected-starred: false;
     in property <bool> has-focus: false;
     // The text after the title of the header.
     in property <string> header-detail;
@@ -19,6 +20,7 @@ export component FeedList {
     callback feed-selected(int);
     callback folder-selected(int, int);
     callback source-selected(int);
+    callback starred-selected();
     callback folder-toggled(int);
     callback source-toggled(int);
     callback remove-source(int);
@@ -58,7 +60,8 @@ export component FeedList {
                         property <bool> is-selected: (item.kind == SidebarKind.folder && item.id == root.selected-folder-id &&
                                                       item.source-id == root.selected-folder-source-id) ||
                                                      (item.kind == SidebarKind.feed && item.id == root.selected-feed-id) ||
-                                                     (item.kind == SidebarKind.source && item.id == root.selected-source-id);
+                                                     (item.kind == SidebarKind.source && item.id == root.selected-source-id) ||
+                                                     (item.kind == SidebarKind.starred && root.selected-starred);
                         // The content starts 8 pixels from the pane edge, and each level adds 12.
                         property <length> content-x: 8px + (item.kind == SidebarKind.feed ? (item.indent - 1) * 12px + 38px : item.indent * 12px);
 
@@ -67,7 +70,13 @@ export component FeedList {
                         @testable out property <color> count-color: is-selected && root.has-focus ? Sel.text : Sel.secondary;
                         @testable out property <color> chevron-color: is-selected && root.has-focus ? Sel.text : Sel.secondary;
                         @testable out property <color> folder-icon-color: row.chevron-color;
+                        // The local source (id 1) can't be removed, and the Starred row has no menu.
+                        @testable out property <bool> has-context-menu: !(item.kind == SidebarKind.source && item.id == 1) && item.kind != SidebarKind.starred;
                         @testable out property <int> title-weight: item.kind == SidebarKind.source ? 800 : 400;
+                        @testable out property <length> title-size: item.kind == SidebarKind.source ? 14px : 13px;
+
+                        // A source or a folder row has a chevron.
+                        property <bool> has-chevron: item.kind == SidebarKind.source || item.kind == SidebarKind.folder;
 
                         height: 32px;
 
@@ -77,13 +86,13 @@ export component FeedList {
                         accessible-item-index: index;
                         accessible-item-selectable: true;
                         accessible-item-selected: is-selected;
-                        accessible-expandable: item.kind != SidebarKind.feed;
-                        accessible-expanded: item.kind != SidebarKind.feed && item.is-expanded;
+                        accessible-expandable: row.has-chevron;
+                        accessible-expanded: row.has-chevron && item.is-expanded;
                         accessible-action-default => {
                             main-area.clicked();
                         }
                         accessible-action-expand => {
-                            if (item.kind != SidebarKind.feed && !item.is-expanded) { root.toggle(item); }
+                            if (row.has-chevron && !item.is-expanded) { root.toggle(item); }
                         }
 
                         // The selection is inset from the pane edges and 2 pixels shorter than the row pitch.
@@ -97,9 +106,8 @@ export component FeedList {
                             background: row.fill-color;
                         }
 
-                        // The local source (id 1) can't be removed, so its row has no menu.
                         ContextMenuArea {
-                            enabled: !(item.kind == SidebarKind.source && item.id == 1);
+                            enabled: row.has-context-menu;
                             Menu {
                                 if item.kind == SidebarKind.source : MenuItem {
                                     title: "Remove Source";
@@ -133,6 +141,7 @@ export component FeedList {
                                             root.source-toggled(item.id);
                                         }
                                         else if (item.kind == SidebarKind.folder) { root.folder-selected(item.source-id, item.id); }
+                                        else if (item.kind == SidebarKind.starred) { root.starred-selected(); }
                                         else { root.feed-selected(item.id); }
                                     }
                                 }
@@ -143,8 +152,23 @@ export component FeedList {
                                     spacing: 0px;
 
                                     // The chevron slot and the 4 pixel gap after it. The chevron is drawn below.
+                                    // The Starred row keeps the slot empty.
                                     if item.kind != SidebarKind.feed : Rectangle {
                                         width: 28px;
+                                    }
+                                    if item.kind == SidebarKind.starred : Rectangle {
+                                        width: 24px;
+                                        starred-tile := SiteIcon {
+                                            x: 0px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 20px;
+                                            height: 20px;
+                                            radius: 5px;
+                                            glyph: @image-url("icons/lucide/star-filled.svg");
+                                            glyph-ratio: 0.7;
+                                            on-accent: row.is-selected && root.has-focus;
+                                            on-selection: row.is-selected && !root.has-focus;
+                                        }
                                     }
                                     if item.kind == SidebarKind.folder : Rectangle {
                                         width: 24px;
@@ -178,7 +202,7 @@ export component FeedList {
                                         accessible-role: none;
                                         text: item.title;
                                         font-weight: row.title-weight;
-                                        font-size: item.kind == SidebarKind.source ? 14px : 13px;
+                                        font-size: row.title-size;
                                         horizontal-stretch: 1;
                                         vertical-alignment: center;
                                         overflow: elide;
@@ -199,8 +223,8 @@ export component FeedList {
                                     }
                                 }
 
-                                // A source or folder row only. A feed row has no chevron slot.
-                                if item.kind != SidebarKind.feed : chevron := TouchArea {
+                                // A source or folder row only. A feed row and the Starred row have no chevron.
+                                if row.has-chevron : chevron := TouchArea {
                                     x: row.content-x;
                                     width: 24px;
                                     clicked => {

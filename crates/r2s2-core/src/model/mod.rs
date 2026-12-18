@@ -102,6 +102,8 @@ pub enum Selection {
     Source(i64),
     Folder { source_id: i64, folder_id: i64 },
     Feed(i64),
+    /// The fixed "Starred" row.
+    Starred,
 }
 
 /// Result returned by navigation logic (`next_unread`, `prev_unread`).

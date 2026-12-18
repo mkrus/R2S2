@@ -323,6 +323,23 @@ pub fn get_articles_for_source(
     rows.collect::<Result<_, _>>().context("collect articles")
 }
 
+/// The starred articles of every feed, and the articles of `also`.
+/// Unread articles come first, then the newest.
+pub fn get_starred_articles(conn: &Connection, also: &[i64]) -> anyhow::Result<Vec<Article>> {
+    let marks = vec!["?"; also.len()].join(", ");
+    let sql = format!(
+        "SELECT {ARTICLE_COLUMNS_PREFIXED} FROM articles a
+         JOIN feeds f ON f.id = a.feed_id
+         WHERE a.is_starred = 1 OR a.id IN ({marks})
+         ORDER BY a.is_read ASC, a.published_at DESC"
+    );
+    let mut stmt = conn.prepare(&sql).context("prepare get_starred_articles")?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(also), row_to_article)
+        .context("query starred articles")?;
+    rows.collect::<Result<_, _>>().context("collect articles")
+}
+
 pub fn upsert_articles(conn: &Connection, articles: &[Article]) -> anyhow::Result<()> {
     let mut insert = conn
         .prepare(
@@ -412,6 +429,14 @@ pub fn mark_all_read_source(conn: &Connection, source_id: i64) -> anyhow::Result
     Ok(())
 }
 
+/// Marks the starred articles and the articles of `also` as read.
+pub fn mark_all_read_starred(conn: &Connection, also: &[i64]) -> anyhow::Result<()> {
+    let marks = vec!["?"; also.len()].join(", ");
+    let sql = format!("UPDATE articles SET is_read = 1 WHERE is_starred = 1 OR id IN ({marks})");
+    conn.execute(&sql, rusqlite::params_from_iter(also)).context("mark_all_read_starred")?;
+    Ok(())
+}
+
 pub fn first_unread_article(
     conn: &Connection,
     feed_id: i64,
@@ -435,6 +460,16 @@ pub fn unread_count_for_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<
         |r| r.get(0),
     )
     .context("unread_count_for_feed")
+}
+
+/// The unread starred articles of every feed.
+pub fn unread_count_starred(conn: &Connection) -> anyhow::Result<i32> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM articles WHERE is_starred = 1 AND is_read = 0",
+        [],
+        |r| r.get(0),
+    )
+    .context("unread_count_starred")
 }
 
 pub fn starred_count_for_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<i64> {
@@ -826,6 +861,81 @@ mod tests {
         assert_eq!(starred_count_for_feed(&db, unfiled).unwrap(), 1);
         assert_eq!(starred_count_for_source(&db, 1).unwrap(), 3);
         assert_eq!(starred_count_for_source(&db, second).unwrap(), 1);
+    }
+
+    /// Two feeds with four articles: `a` is read and starred, `b` unread and starred, `c` unread and `d` read.
+    /// Returns the feeds and the ids in that order.
+    fn starred_fixture(db: &Connection) -> (i64, i64, [i64; 4]) {
+        let one = insert_feed(db, "https://one.example/rss", None).unwrap();
+        let two = insert_feed(db, "https://two.example/rss", None).unwrap();
+        let dated = |feed, guid: &str, day: &str, read| Article {
+            published_at: Some(at(&format!("2026-06-{day}T10:00:00Z"))),
+            ..make_article(feed, guid, read)
+        };
+        upsert_articles(db, &[dated(one, "a", "09", false), dated(one, "c", "10", false)]).unwrap();
+        upsert_articles(db, &[dated(two, "b", "08", false), dated(two, "d", "11", false)]).unwrap();
+        let id = |feed, guid: &str| {
+            get_articles_for_feed(db, feed).unwrap().into_iter().find(|a| a.guid == guid).unwrap().id
+        };
+        let ids = [id(one, "a"), id(two, "b"), id(one, "c"), id(two, "d")];
+        mark_read(db, ids[0]).unwrap();
+        mark_read(db, ids[3]).unwrap();
+        set_starred(db, ids[0], true).unwrap();
+        set_starred(db, ids[1], true).unwrap();
+        (one, two, ids)
+    }
+
+    #[test]
+    fn starred_articles_are_listed_unread_first_then_by_date_from_every_feed() {
+        let db = test_db();
+        let (_, _, [a, b, ..]) = starred_fixture(&db);
+
+        let listed: Vec<i64> = get_starred_articles(&db, &[]).unwrap().iter().map(|x| x.id).collect();
+
+        assert_eq!(listed, [b, a], "the unread one first, from the other feed, then the read one");
+    }
+
+    #[test]
+    fn get_starred_articles_with_extra_ids_returns_starred_and_those_articles_in_one_order() {
+        let db = test_db();
+        let (_, _, [a, b, c, d]) = starred_fixture(&db);
+
+        let listed: Vec<i64> = get_starred_articles(&db, &[d, a, c]).unwrap().iter().map(|x| x.id).collect();
+
+        assert_eq!(listed, [c, b, d, a], "unread by date, then read by date, and `a` once");
+    }
+
+    #[test]
+    fn unread_count_starred_counts_unread_starred_articles_only() {
+        let db = test_db();
+        let (_, _, [a, b, c, _]) = starred_fixture(&db);
+        assert_eq!(unread_count_starred(&db).unwrap(), 1, "only `b`: `a` is read and `c` is unstarred");
+
+        set_starred(&db, c, true).unwrap();
+        assert_eq!(unread_count_starred(&db).unwrap(), 2);
+        mark_read(&db, b).unwrap();
+        mark_read(&db, c).unwrap();
+        assert_eq!(unread_count_starred(&db).unwrap(), 0);
+        set_starred(&db, a, false).unwrap();
+        assert_eq!(unread_count_starred(&db).unwrap(), 0);
+    }
+
+    #[test]
+    fn mark_all_read_starred_marks_the_starred_articles_and_those_of_also_only() {
+        let db = test_db();
+        let (one, two, [_, b, c, d]) = starred_fixture(&db);
+        let other = insert_feed(&db, "https://three.example/rss", None).unwrap();
+        upsert_articles(&db, &[make_article(other, "e", false)]).unwrap();
+        let e = get_articles_for_feed(&db, other).unwrap()[0].id;
+        db.execute("UPDATE articles SET is_read = 0 WHERE id = ?1", params![d]).unwrap();
+
+        mark_all_read_starred(&db, &[c]).unwrap();
+
+        let read = |feed, id| get_articles_for_feed(&db, feed).unwrap().into_iter().find(|a| a.id == id).unwrap().is_read;
+        assert!(read(two, b), "starred");
+        assert!(read(one, c), "in also");
+        assert!(!read(two, d), "unstarred and not in also");
+        assert!(!read(other, e), "another feed, unstarred");
     }
 
     #[test]

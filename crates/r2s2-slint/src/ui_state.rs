@@ -67,9 +67,9 @@ pub struct PaneTexts {
 
 /// Whether the article rows show the icon of their feed.
 /// A feed shows none, since all rows would show the same icon.
-/// A folder, even with one feed, "Unfiled" and a source show them.
+/// A folder, even with one feed, "Unfiled", a source and the Starred row show them.
 pub fn shows_feed_icons(selection: &Selection) -> bool {
-    matches!(selection, Selection::Folder { .. } | Selection::Source(_))
+    matches!(selection, Selection::Folder { .. } | Selection::Source(_) | Selection::Starred)
 }
 
 /// Whether a selection starts with the read articles hidden.
@@ -159,6 +159,7 @@ mod tests {
             selection: Selection::None,
             sync_running: true,
             any_unread: false,
+            starred_unread: 0,
             selected_article: None,
             article_has_link: false,
         };
@@ -181,6 +182,7 @@ mod tests {
                 selection: Selection::Feed(1),
                 sync_running: true,
                 any_unread: false,
+                starred_unread: 0,
                 selected_article: Some(3),
                 article_has_link: false,
             }),
@@ -206,6 +208,7 @@ mod tests {
             selection,
             sync_running: false,
             any_unread: false,
+            starred_unread: 0,
             selected_article: None,
             article_has_link: false,
         };
@@ -249,6 +252,7 @@ mod tests {
             selection: Selection::None,
             sync_running: true,
             any_unread: false,
+            starred_unread: 0,
             selected_article: Some(3),
             article_has_link: false,
         };
@@ -272,6 +276,7 @@ mod tests {
             selection: Selection::Feed(1),
             sync_running: false,
             any_unread: true,
+            starred_unread: 0,
             selected_article: Some(3),
             article_has_link: true,
         };
@@ -292,6 +297,7 @@ mod tests {
         assert!(hides_read_by_default(&Selection::Folder { source_id: 1, folder_id: 5 }), "a folder");
         assert!(hides_read_by_default(&Selection::Folder { source_id: 1, folder_id: -1 }), "Unfiled");
         assert!(hides_read_by_default(&Selection::Source(1)), "a source");
+        assert!(!hides_read_by_default(&Selection::Starred), "the Starred row");
         assert!(!hides_read_by_default(&Selection::Feed(3)), "a feed");
         assert!(!hides_read_by_default(&Selection::None), "nothing");
     }
@@ -301,6 +307,7 @@ mod tests {
         assert!(shows_feed_icons(&Selection::Folder { source_id: 1, folder_id: 5 }), "a folder");
         assert!(shows_feed_icons(&Selection::Folder { source_id: 1, folder_id: -1 }), "Unfiled");
         assert!(shows_feed_icons(&Selection::Source(1)), "a source");
+        assert!(shows_feed_icons(&Selection::Starred), "the Starred row");
         assert!(!shows_feed_icons(&Selection::Feed(3)), "a feed");
         assert!(!shows_feed_icons(&Selection::None), "nothing");
     }

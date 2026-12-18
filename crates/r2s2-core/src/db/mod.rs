@@ -127,6 +127,10 @@ impl SqliteStore {
         queries::get_articles_for_source(&self.conn, source_id)
     }
 
+    pub fn get_starred_articles(&self, also: &[i64]) -> anyhow::Result<Vec<Article>> {
+        queries::get_starred_articles(&self.conn, also)
+    }
+
     pub fn upsert_articles(&self, articles: &[Article]) -> anyhow::Result<()> {
         queries::upsert_articles(&self.conn, articles)
     }
@@ -159,12 +163,20 @@ impl SqliteStore {
         queries::mark_all_read_unfiled_for_source(&self.conn, source_id)
     }
 
+    pub fn mark_all_read_starred(&self, also: &[i64]) -> anyhow::Result<()> {
+        queries::mark_all_read_starred(&self.conn, also)
+    }
+
     pub fn first_unread_article(&self, feed_id: i64) -> anyhow::Result<Option<i64>> {
         queries::first_unread_article(&self.conn, feed_id)
     }
 
     pub fn unread_count_for_feed(&self, feed_id: i64) -> anyhow::Result<i32> {
         queries::unread_count_for_feed(&self.conn, feed_id)
+    }
+
+    pub fn unread_count_starred(&self) -> anyhow::Result<i32> {
+        queries::unread_count_starred(&self.conn)
     }
 
     pub fn starred_count_for_feed(&self, feed_id: i64) -> anyhow::Result<i64> {

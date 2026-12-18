@@ -108,6 +108,7 @@ export component AppWindow inherits Window {
     in property <int> selected-folder-id: -2;
     in property <int> selected-folder-source-id: -1;
     in property <int> selected-source-id: -1;
+    in property <bool> selected-starred: false;
     // The total unread count, as the header of the sidebar shows it.
     in property <string> sidebar-header-detail;
     in property <string> sidebar-placeholder;
@@ -115,6 +116,7 @@ export component AppWindow inherits Window {
     callback feed-selected(int);
     callback folder-selected(int, int);
     callback source-selected(int);
+    callback starred-selected();
     callback folder-toggled(int);
     callback source-toggled(int);
     callback open-first-article();
@@ -561,6 +563,7 @@ export component AppWindow inherits Window {
                         selected-folder-id: selected-folder-id;
                         selected-folder-source-id: selected-folder-source-id;
                         selected-source-id: selected-source-id;
+                        selected-starred: selected-starred;
                         has-focus: root.focused-panel == 0;
                         header-detail: root.sidebar-header-detail;
                         placeholder: root.sidebar-placeholder;
@@ -577,6 +580,11 @@ export component AppWindow inherits Window {
                         source-selected(id) => {
                             root.click-pane(0);
                             root.source-selected(id);
+                            root.open-first-article();
+                        }
+                        starred-selected => {
+                            root.click-pane(0);
+                            root.starred-selected();
                             root.open-first-article();
                         }
                         folder-toggled(id) => {

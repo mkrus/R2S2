@@ -12,13 +12,14 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
 - Reads RSS, Atom and JSON feeds.
 - Groups feeds in folders, and imports OPML files.
 - Shows three panes: the sidebar with folders and feeds, the article list, and the article view.
+- Lists the starred articles of all feeds under the Starred row at the top of the sidebar.
 - Refreshes all feeds every 15 minutes, and on demand.
 - Shows the icon of each feed in the sidebar.
-  The article list shows it while a folder, "Unfiled" or a source header is selected, and not while one feed is.
+  The article list shows it while a folder, "Unfiled", a source header or the Starred row is selected, and not while one feed is.
   The app fetches each icon in the background, and keeps it with the feed.
   A feed with no icon shows a generic feed glyph.
 - Keeps unread counts, and marks an article read when it opens.
-- Shows only the unread articles of a folder or a source, and all the articles of a feed.
+- Shows only the unread articles of a folder or a source, and all the articles of a feed or the Starred row.
   A button in the header of the list, and a View item, switch it.
 - Works with the keyboard as well as with the mouse.
 
@@ -62,7 +63,7 @@ The app fetches that address.
 | Key | Action |
 |---|---|
 | N | Go to the next unread article |
-| L | Mark all read, then go to the next row of the same kind with unread articles |
+| L | Mark all read, then go to the next row of the same kind with unread articles; the Starred row stays selected |
 | O | Open the article's link in the browser |
 | S | Star or unstar the open article |
 | Return | Open the article's link in the browser, in the list and the view |

@@ -9,6 +9,8 @@ pub struct ActionInputs {
     pub sync_running: bool,
     /// True when any article in any feed is unread.
     pub any_unread: bool,
+    /// The unread starred articles over all feeds.
+    pub starred_unread: i32,
     /// The open article, if there is one.
     pub selected_article: Option<i64>,
     pub article_has_link: bool,
@@ -61,6 +63,9 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
     } else {
         ActionState::unless(!matches!(selection, Selection::Feed(_)), "Select a feed first.")
     };
+    // The Starred list looks only in itself.
+    let any_unread =
+        if *selection == Selection::Starred { inputs.starred_unread > 0 } else { inputs.any_unread };
     let open_in_browser = if inputs.selected_article.is_none() {
         ActionState::disabled("Select an article first.")
     } else {
@@ -71,7 +76,7 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
             *selection == Selection::None,
             "Select a feed, folder or source first.",
         ),
-        next_unread: ActionState::unless(!inputs.any_unread, "No unread articles."),
+        next_unread: ActionState::unless(!any_unread, "No unread articles."),
         open_in_browser,
         star: ActionState::when(inputs.selected_article.is_some()),
         remove_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
@@ -99,6 +104,7 @@ mod tests {
             selection: Selection::None,
             sync_running: false,
             any_unread: false,
+            starred_unread: 0,
             selected_article: None,
             article_has_link: false,
         }
@@ -113,11 +119,38 @@ mod tests {
     }
 
     #[test]
+    fn next_unread_with_the_starred_row_selected_follows_the_starred_count_and_not_the_feeds() {
+        let starred = |any_unread, starred_unread| {
+            actions(&ActionInputs { any_unread, starred_unread, ..with_selection(Selection::Starred) }).next_unread
+        };
+        assert!(starred(false, 1).enabled, "a starred article is unread");
+        assert!(starred(true, 1).enabled);
+        let none = starred(true, 0);
+        assert_eq!((none.enabled, none.reason), (false, "No unread articles."), "feeds have unread articles");
+
+        let feed = ActionInputs { any_unread: true, starred_unread: 0, ..with_selection(Selection::Feed(1)) };
+        assert!(actions(&feed).next_unread.enabled, "another selection looks at all feeds");
+    }
+
+    #[test]
+    fn the_starred_selection_enables_mark_all_read_and_the_filter_and_disables_the_feed_actions() {
+        let a = actions(&with_selection(Selection::Starred));
+
+        assert!(a.mark_all_read.enabled);
+        assert!(a.toggle_unread_filter.enabled);
+        assert!(!a.remove_feed.enabled);
+        assert!(!a.rename_folder.enabled);
+        assert!(!a.remove_source.enabled);
+        assert_eq!((a.refresh_feed.enabled, a.refresh_feed.reason), (false, "Select a feed first."));
+    }
+
+    #[test]
     fn the_inputs_hold_no_sidebar_state_so_the_edit_actions_ignore_it() {
         let ActionInputs {
             selection: _,
             sync_running: _,
             any_unread: _,
+            starred_unread: _,
             selected_article: _,
             article_has_link: _,
         } = inputs();
@@ -285,6 +318,7 @@ mod tests {
         let all_on = ActionInputs {
             selection: Selection::Feed(1),
             any_unread: true,
+            starred_unread: 0,
             selected_article: Some(2),
             article_has_link: true,
             ..inputs()

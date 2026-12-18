@@ -7,6 +7,9 @@ export component SiteIcon inherits Rectangle {
     in property <bool> has-icon: false;
     in property <image> source;
     in property <length> radius: 5px;
+    // The glyph of a tile that has no icon, and its size as a share of the tile.
+    in property <image> glyph: @image-url("icons/lucide/rss.svg");
+    in property <float> glyph-ratio: 0.56;
     // The row is selected and its pane has focus.
     in property <bool> on-accent: false;
     // The row is selected and its pane has no focus.
@@ -38,11 +41,11 @@ export component SiteIcon inherits Rectangle {
     }
 
     if !root.has-icon : glyph := Image {
-        width: root.width * 0.56;
-        height: root.height * 0.56;
+        width: root.width * root.glyph-ratio;
+        height: root.height * root.glyph-ratio;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        source: @image-url("icons/lucide/rss.svg");
+        source: root.glyph;
         colorize: root.glyph-color;
         image-fit: contain;
         accessible-role: none;

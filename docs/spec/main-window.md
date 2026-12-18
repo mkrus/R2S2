@@ -118,7 +118,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - An article row has a fixed height, as the Article list section says.
 - In the sidebar, an unread count keeps its width, and only the title is cut.
 - With nothing selected, the list shows "Select a feed, folder or source to see its articles."
-  With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."
+  With no feeds, the sidebar shows the Starred row, and below it "No feeds yet. Use Add Feed or Import OPML."
   With no feeds, the list shows "No articles yet."
   While the filter leaves the list empty, and the selection holds at least one article, read or unread, the list shows "No unread articles."
   A selection with no articles at all shows "No articles yet."
@@ -234,7 +234,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Rename Folder is also disabled for the synthetic "Unfiled" folder (id -1), in the menus and the context menu.
 - Mark All Read is disabled only when nothing is selected.
 - Mark All Read marks the articles of the selection as read.
+  Its articles for the Starred row are every article that the list shows, as the Article list section says.
   It then selects the next sidebar row of the same kind with unread articles: a folder after a folder, a source after a source, a feed after a feed.
+  With the Starred row selected, it selects no other row.
   The "Unfiled" folder is a folder.
   The search starts after the selected row, follows the sidebar rows in order, and wraps at the end.
   It looks only at the rows the sidebar lists, so a feed in a collapsed folder or source is not a candidate.
@@ -259,14 +261,29 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   When the action is disabled, the key does nothing.
   This covers N, L and the new shortcuts.
 - Next Unread is disabled when no article in any feed is unread.
+  With the Starred row selected, it is disabled when no starred article is unread.
   With a source selected, it looks in that source's article list first, as it does for a folder today.
   When none of them is unread, it moves on to the next feed or folder with unread articles, counted from the selected source.
   It can select a feed or folder that a hidden sidebar holds.
 
 ### Sidebar
 
-- The sidebar lists sources, folders and feeds as one flat list.
+- The sidebar lists the Starred row, then sources, folders and feeds as one flat list.
   A source header shows only when there are two or more sources.
+  The Starred row is not a source header.
+- The sidebar has a fixed row "Starred" above the first source.
+  The row is there with one source and with several, and with no feeds.
+  With no feeds, the row stays at the top, and the text "No feeds yet. Use Add Feed or Import OPML." shows below it.
+  It is outside every source, has no chevron and no context menu, and a collapsed source never hides it.
+  The Starred row is a row of its own kind, not a feed, a folder or a source.
+  A click on it selects it, and shows the starred articles of every feed, read ones too.
+  The click opens the first unread article of the list, else the top article, as a click on a feed row does.
+  The row shows its unread count, hidden at zero.
+  The count is the unread starred articles over all feeds.
+  The total unread count in the sidebar header does not include the Starred count, so no article counts twice.
+  A key step in the sidebar can select the row: it is the first row in the order of Up Arrow, Down Arrow, J and K.
+  The row is selectable for accessibility and reports its selected state.
+  It looks as a selected feed row does, in the focused pane and in another pane.
 - Each row shows a title and, when it is above zero, an unread count.
   A feed row shows the icon of its feed before the title.
   A folder row, "Unfiled" included, shows a folder icon before the title.
@@ -301,9 +318,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Nothing is selected, and the open article closes, as when the selected feed is removed.
   A real folder that loses its last feed keeps its row and its selection.
   Removing a feed does not change the saved selection keys.
-- Removing a source clears the selection on screen, and the saved keys `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
+- Removing a source clears the selection on screen, and the saved keys `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id`, `selected_article_id` and `selected_starred`.
   It does so only when the selection is that source, or one of its folders or feeds.
   Removing a source that holds no part of the selection leaves the selection as it is.
+  The Starred row is not part of any source.
+  Removing a source while the Starred row is selected leaves the row selected and `selected_starred` "true".
+  The list reloads without the articles of that source, and the counts follow.
+  The open article closes if it belongs to that source.
 - Removing a feed, or a source with that feed, removes its articles too, starred ones included.
   Removing a feed deletes its articles through the foreign key.
   Removing a source deletes its feeds, and their articles go the same way.
@@ -326,24 +347,35 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The right padding of a row is 12 pixels.
 - A click in the strip of 8 + L × 12 pixels left of the row content selects the row, as a click on its title does.
 - The folder icon follows the chevron in every state.
-- Source, folder and feed rows are 32 pixels apart, and the list starts 6 pixels below the header.
+- Starred, source, folder and feed rows are 32 pixels apart, and the list starts 6 pixels below the header.
   The 6 pixels do not scroll.
   The selected row is a rounded rectangle, 30 pixels high with a radius of 6, inset 6 pixels from the left and right edges of the pane.
   So the selected rows of two neighbours are 2 pixels apart.
   Folder rows and feed rows have one font weight.
   The icon sizes are in the "Sizes" table, column A, of `docs/design/feed-icons/README.md`.
+- The Starred row looks as a feed with a star on a tile.
+  It is a 32 pixel row of the sidebar list, with no gap and no divider under it.
+  It scrolls with the list, as any row does.
+  The tile is 20 pixels, with a radius of 5, and holds a 14 pixel filled Lucide `star`.
+  The tile has the alphas of the feed icon tile (`crates/r2s2-slint/ui/site_icon.slint`): the text color at 12%, 8% on a gray selection, and the selected-row text color at 6% on the accent.
+  The glyph is in the secondary text color, and in the selected-row text color on a selected row of the focused pane.
+  The title "Starred" is in regular weight, at 13 pixels.
+  The tile is at 36 pixels and the title at 60 pixels from the left edge, the columns of a top-level folder with one source.
+  With several sources the row keeps these columns, because it is outside every source.
 - A sidebar row whose title is cut off shows a tooltip with the full title.
-- The app saves the selected source, feed or folder with its source, and the selected article.
-  The saved keys are `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`.
-  Selecting a feed, a folder or a source sets the keys of that selection, and gives the other keys their none value.
-  The none values are -1, and -2 for `selected_folder_id`.
+- The app saves the selected source, feed or folder with its source, or the Starred row, and the selected article.
+  The saved keys are `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id`, `selected_article_id` and `selected_starred`.
+  Selecting a feed, a folder, a source or the Starred row sets the keys of that selection, and gives the other keys their none value.
+  The none values are -1, -2 for `selected_folder_id`, and "false" for `selected_starred`.
   Selecting any of them also clears `selected_article_id`.
   A missing key or -1 means no saved source.
+  `selected_starred` is "true" or "false", and a missing or invalid value means "false".
+  Selecting the Starred row sets it to "true", and selecting any other row sets it to "false".
 - `selected_folder_source_id` is the id of the source that lists the selected folder.
   For the "Unfiled" folder of the local source, that is 1.
   Only "Unfiled" (id -1) is ambiguous, because every other folder id belongs to one source.
 - The app selects the saved selection and article again at the next start.
-  If more than one saved key is set, it checks the feed first, then the folder, then the source.
+  If more than one saved key is set, it checks the feed first, then the folder, then the source, then the Starred row.
   The first key that is set decides.
   If its target is gone, nothing is restored.
   A saved feed that no longer exists restores nothing.
@@ -367,7 +399,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Article list
 
-- A folder shows only its unread articles by default, and a feed shows all its articles.
+- A folder shows only its unread articles by default, and a feed and the Starred row show all their articles.
   The "Unfiled" folder and a source count as folders.
   Each selection of a sidebar row sets this default again.
   That covers a click, a click on the selected row, a key step, the jump of Mark All Read or Next Unread, and the restore at start.
@@ -402,7 +434,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   While the list stays filtered, the open article stays between the same neighbors, except for new articles that arrive.
   A list that shows all articles stays in the order of today: unread first, then by date, newest first.
   The Sidebar line "the first unread article, in the order the list shows" holds for both.
-- An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder or a source.
+- An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder, a source or the Starred row.
   While a feed is selected, no row shows an icon, and there is no icon gutter.
   The rule depends only on the kind of the selected row.
   A folder that holds one feed still shows icons.
@@ -428,6 +460,23 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Star sets `is_starred` on the open article, and Unstar clears it.
   The change is saved at once, and the row shows or loses its star at once.
   It does not change `is_read`.
+  Star and Unstar change the unread count of the Starred row at once, when the article is unread.
+- The Starred row acts as a feed row.
+  The list shows all starred articles by default, and the filter button and the filter item work on its list.
+  Each selection of the row sets the default again.
+  The list header shows "Starred" and the unread count of the list.
+  The list is in the order of the other lists: unread articles only is by date, newest first, and all articles is unread first, then by date, newest first.
+  Mark All Read marks every article that the list shows as read, an unstarred row that stays too, and never selects another row.
+  Next Unread looks only in the Starred list, and is disabled when no starred article is unread, with the reason "No unread articles."
+  N and L never jump from the Starred row to another row, and never jump into it.
+  The Starred row has no context menu, and the existing disabled rules for its kind apply to Refresh Feed, Remove Feed, Rename Folder and Remove Source.
+  With feeds and no starred article, the list shows "No starred articles."
+  With no feeds, the list shows "No articles yet." also while the Starred row is selected.
+  With starred articles that the filter hides, it shows "No unread articles."
+  Removing a feed while the Starred row is selected reloads the list without that feed's articles, and closes the open article if it belongs to that feed.
+  A sync that adds articles does not reload the Starred list, because a new article is never starred.
+  The rows of the Starred list show the feed icon of each article, as for a folder.
+  An unstarred open article keeps its row through a use of the filter.
 - Below the top line, the title and the summary share 3 lines.
   The title is bold when unread, and regular when read.
   A read title is in the text color, not the secondary text color.
@@ -552,9 +601,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - N runs Next Unread: it selects the next unread article.
   It looks in the article list first, then in the next feed or folder with unread articles.
   It does nothing while Next Unread is disabled.
-- L runs Mark All Read: it marks all articles of the selected feed, folder or source as read.
+- L runs Mark All Read: it marks all articles of the selected feed, folder, source or the Starred row as read.
   With a source selected, that is every article of the feeds of that source.
-  It then jumps to the next row of the same kind with unread articles.
+  It then jumps to the next row of the same kind with unread articles, except from the Starred row, where the selection stays.
   It does nothing while Mark All Read is disabled.
 - Right Arrow moves the focused pane one step to the right, while no splitter has focus.
   From the sidebar it goes to the article list.
@@ -882,63 +931,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Star on that row stars it again, and it counts again.
   A sync keeps that row, as a sync keeps a kept read article.
   Removing a feed or a source removes that row only when the article belongs to the removed feed or source.
-- **Not built**: The sidebar has a fixed row "Starred" above the first source.
-  The row is there with one source and with several, and with no feeds.
-  With no feeds, the row stays at the top, and the text "No feeds yet. Use Add Feed or Import OPML." shows below it.
-  It is outside every source, has no chevron and no context menu, and a collapsed source never hides it.
-  The Starred row is a row of its own kind, not a feed, a folder or a source.
-  A click on it selects it, and shows the starred articles of every feed, read ones too.
-  The click opens the first unread article of the list, else the top article, as a click on a feed row does.
-  The row shows its unread count, hidden at zero.
-  The count is the unread starred articles over all feeds.
-  The total unread count in the sidebar header does not include the Starred count, so no article counts twice.
-  A key step in the sidebar can select the row: it is the first row in the order of Up Arrow, Down Arrow, J and K.
-  The row is selectable for accessibility and reports its selected state.
-  It looks as a selected feed row does, in the focused pane and in another pane.
-  The look of the row is in the bullet on the Starred row look below.
-  It changes the Sidebar line "The sidebar lists sources, folders and feeds as one flat list." to "The sidebar lists the Starred row, then sources, folders and feeds as one flat list."
-  The Sidebar line "A source header shows only when there are two or more sources." stays true, because the Starred row is not a source header.
-  It changes the Layout line "With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."" to "With no feeds, the sidebar shows the Starred row, and below it "No feeds yet. Use Add Feed or Import OPML."".
-- **Not built**: The Starred row acts as a feed row.
-  The list shows all starred articles by default, and the filter button and the filter item work on its list.
-  Each selection of the row sets the default again.
-  The list header shows "Starred" and the unread count of the list.
-  The list is in the order of the other lists: unread articles only is by date, newest first, and all articles is unread first, then by date, newest first.
-  Mark All Read marks every article that the list shows as read, an unstarred row that stays too, and never selects another row.
-  So no row keeps the unread look after L.
-  Next Unread looks only in the Starred list, and is disabled when no starred article is unread, with the reason "No unread articles."
-  N and L never jump from the Starred row to another row, and never jump into it.
-  The Starred row has no context menu, and the existing disabled rules for its kind apply to Refresh Feed, Remove Feed, Rename Folder and Remove Source.
-  With feeds and no starred article, the list shows "No starred articles."
-  With no feeds, the list shows "No articles yet." also while the Starred row is selected.
-  The Layout line "With no feeds, the list shows "No articles yet."" stays true.
-  With starred articles that the filter hides, it shows "No unread articles."
-  Removing a feed while the Starred row is selected reloads the list without that feed's articles, and closes the open article if it belongs to that feed.
-  Removing a source while the Starred row is selected, from the context menu of the source, leaves the Starred row selected and `selected_starred` "true".
-  The list reloads without the articles of that source.
-  The counts follow, and the open article closes if it belongs to that source.
-  The Sidebar line "Removing a source that holds no part of the selection leaves the selection as it is." stays true, because the Starred row is not part of any source.
-  The rows of the Starred list show the feed icon of each article, as for a folder.
-  It changes the Article list line "An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder or a source." to "An article row shows the icon of its feed, only while the selected row is a folder, the "Unfiled" folder, a source or the Starred row."
-  It changes the Article list line "A folder shows only its unread articles by default, and a feed shows all its articles." to "A folder shows only its unread articles by default, and a feed and the Starred row show all their articles."
-  The Layout line "With nothing selected, the list shows "Select a feed, folder or source to see its articles."" stays true, because the Starred row is a selection.
-  The Actions line "Mark All Read marks the articles of the selection as read." stays true.
-  Its articles for the Starred row are every article that the list shows, as the Mark All Read rule above says.
-  It changes the Actions line "It then selects the next sidebar row of the same kind with unread articles" to add "With the Starred row selected, it selects no other row."
-  It changes the Keyboard line "L runs Mark All Read: it marks all articles of the selected feed, folder or source as read." to "… of the selected feed, folder, source or the Starred row as read."
-  It changes the Keyboard line "It then jumps to the next row of the same kind with unread articles." to "It then jumps to the next row of the same kind with unread articles, except from the Starred row, where the selection stays."
-- **Not built**: The app saves the selection of the Starred row, and restores it at the next start.
-  The saved key is `selected_starred`, "true" or "false", and a missing or invalid value means "false".
-  Selecting the Starred row sets it to "true", and gives the other selection keys their none values.
-  Selecting any other row sets it to "false".
-  Selecting the Starred row clears `selected_article_id`.
-  The check order of the restore is the feed, then the folder, then the source, then the Starred row.
-  It changes these Sidebar lines.
-  "The app saves the selected source, feed or folder with its source, and the selected article."
-  "The saved keys are `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id` and `selected_article_id`."
-  "Selecting a feed, a folder or a source sets the keys of that selection, and gives the other keys their none value."
-  "The app selects the saved selection and article again at the next start."
-  "If more than one saved key is set, it checks the feed first, then the folder, then the source."
 - **Not built**: The article view has a Star button, and the Mark as Unread item has none.
   The date and the Star button share one line under the title: the date at the left, and the button at the right edge of the body column.
   The line is as high as the button, 28 pixels, while an article is open.
@@ -985,16 +977,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Planned, the O rule: "It works while a toolbar button, a header button or a splitter has keyboard focus." names the Star button too.
   Actions: "An action that cannot run shows as disabled, in the menu, in the toolbar and in the list header." is not affected, because the Star button is never disabled: it shows only while an article is open.
   Planned, the Return rule: "A focused toolbar button or header button takes Return itself, as it does now." names the Star button too.
-- **Not built**: The Starred row looks as a feed with a star on a tile.
-  It is a 32 pixel row of the sidebar list, with no gap and no divider under it.
-  It scrolls with the list, as any row does.
-  The tile is 20 pixels, with a radius of 5, and holds a 14 pixel filled Lucide `star`.
-  The tile has the alphas of the feed icon tile (`crates/r2s2-slint/ui/site_icon.slint`): the text color at 12%, 8% on a gray selection, and the selected-row text color at 6% on the accent.
-  The glyph is in the secondary text color, and in the selected-row text color on a selected row of the focused pane.
-  The title "Starred" is in regular weight, at 13 pixels.
-  The tile is at 36 pixels and the title at 60 pixels from the left edge, the columns of a top-level folder with one source.
-  With several sources the row keeps these columns, because it is outside every source.
-  It changes the Sidebar line "Source, folder and feed rows are 32 pixels apart, and the list starts 6 pixels below the header." to "Starred, source, folder and feed rows are 32 pixels apart, and the list starts 6 pixels below the header."
 - **Not built**: A step that cannot move changes nothing, in the sidebar, in the article list and in the article view.
   A step that cannot move is not a selection.
   It does not select the row again, does not reload the list, and does not close the open article.
