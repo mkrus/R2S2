@@ -805,10 +805,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The U item is "Mark as Unread" on a read article, and "Mark as Read" on an unread one.
   With no article open, the titles are "Star" and "Mark as Unread".
   The key does the same as the item, and does nothing while the item is disabled.
-  S and U work in every pane, and while a toolbar button, a header button or a splitter has keyboard focus.
+  S and U work in every pane, and while a toolbar button, a header button, the Star button or a splitter has keyboard focus.
   They do not fire while a text field of a dialog has focus.
   They do not change the focused pane or the selection.
-  The window has no toolbar button and no header button for them, so no tooltip gives a reason.
+  Mark as Unread has no button, and no tooltip gives a reason for it.
+  Star has the Star button of the article view, as the Star button rule below says.
   It adds two bullets to the Keyboard section.
   "S runs Star: it stars the open article, or unstars it when it is starred.
   It does nothing while Star is disabled."
@@ -858,9 +859,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: Star sets `is_starred` on the open article, and Unstar clears it.
   The change is saved at once.
   A starred article shows a star in its article list row, and in the article view.
-  The UI design step draws the look.
-  The star in the article view is exposed to assistive technology as "Starred", and does not rely on color or shape alone.
-  The UI design step decides the element.
+  The look is in the two bullets below: the star in the top line of the row, and the Star button in the article view.
   Star and Unstar change the unread count of the Starred row at once, when the article is unread.
   The accessible description of a row that is starred has these parts in order.
   They are "Unread" on an unread row, "Starred", the feed name, then the time or date.
@@ -891,7 +890,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A key step in the sidebar can select the row: it is the first row in the order of Up Arrow, Down Arrow, J and K.
   The row is selectable for accessibility and reports its selected state.
   It looks as a selected feed row does, in the focused pane and in another pane.
-  The UI design step draws the star icon and the row look.
+  The look of the row is in the bullet on the Starred row look below.
   It changes the Sidebar line "The sidebar lists sources, folders and feeds as one flat list." to "The sidebar lists the Starred row, then sources, folders and feeds as one flat list."
   The Sidebar line "A source header shows only when there are two or more sources." stays true, because the Starred row is not a source header.
   It changes the Layout line "With no feeds, the sidebar shows "No feeds yet. Use Add Feed or Import OPML."" to "With no feeds, the sidebar shows the Starred row, and below it "No feeds yet. Use Add Feed or Import OPML."".
@@ -938,3 +937,76 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It adds one line with the count, "N starred articles go with it." for 2 or more, and "1 starred article goes with it." for one.
   The count line comes after the lines that name the feed or the source and say what goes with it, and before the line "This removes it from R2S2 only."
   The Actions line "A small dialog names the feed or the source that the action acts on, and says what goes with it." stays true, and the count line adds to it.
+- **Not built**: A starred row of the article list shows a star after the time or date, in the top line.
+  The star is a 14 pixel filled Lucide `star` in an 18 pixel slot at the right end of the top line, 4 pixels from the slot start.
+  Its color is the secondary text color of the row, and on a selected row of the focused pane the selected-row text color.
+  A starred row has its time or date 18 pixels further left, so the stars of dated rows make one column at the right edge.
+  The feed name yields the room to the slot, and the time or date is never clipped.
+  With no time or date, the star sits after the feed name and the 8 pixel gap.
+  With no time or date and a hidden feed name, the star sits at the start of the top line.
+  The star has no name of its own, because the accessible description of the row says "Starred".
+  It changes the Article list line "The top line of an article row shows the feed name at the left, and the time or date at the right." to "…, and the time or date at the right, followed by a star on a starred row."
+  It changes the Article list line "The room for the feed name is the width of the top line, less the time and an 8 pixel gap." to "The room for the feed name is the width of the top line, less the time or date, an 8 pixel gap, and the 18 pixel star slot on a starred row."
+  The Article list lines "The 8 pixel gap stays when the article has no date." and "The feed name is hidden when less than 14 pixels remain for it." stay true.
+- **Not built**: The article list has a minimum width of 180 pixels.
+  The design measured that the star slot fits beside the date "Dec 17, 2026" and the feed icon at that width, in the Fluent font.
+  A wider date text is not measured, and no rule covers it.
+  The window has a minimum width of 660 pixels.
+  It changes the Layout line "The window has a minimum size of 640 by 400 pixels, and a preferred size of 1100 by 700." to "… 660 by 400 pixels …".
+  The Layout line "The minimum width is the sum of the three pane minimums and the two splitters." stays true: the minimum stays that sum, so it grows by the 20 pixels.
+  It changes the Layout line "The article list shrinks first, down to 160 pixels." to "… down to 180 pixels."
+  It changes the Layout line "At the minimum window width, the sidebar is 180 pixels and the list is 160." to "… and the list is 180."
+  A saved window size below the new minimum is raised to it, as the Layout line "A restored window size below the minimum is raised to the minimum." says.
+- **Not built**: The article view has a Star button, and the Mark as Unread item has none.
+  The date and the Star button share one line under the title: the date at the left, and the button at the right edge of the body column.
+  The line is as high as the button, 28 pixels, while an article is open.
+  With no date, the line holds the button alone.
+  The button is outside the click area of the title.
+  It shows only while an article is open, and the layout does not shift between its two states.
+  It shows an outline star and the word "Star" on an article that is not starred.
+  It shows a filled star and the word "Starred" on a starred article.
+  The star is 14 pixels and the word is 12 pixels, with 5 pixels between them.
+  The padding is 8 pixels at the left and 10 pixels at the right.
+  The star and the word are in the text color, and they stay so on hover.
+  The button is 28 pixels high, with a radius of 6.
+  On hover it has a fill of the text color at 12%.
+  The pointer over it is the arrow, as over a header button.
+  Its tooltip is the text of the Star item: "Star" on an article that is not starred, and "Unstar" on a starred one.
+  Its accessible role is button, its accessible label is always "Star", and its checked state is true on a starred article.
+  So the checked state and the visible word say the state, and the star in the view needs no other name.
+  A click on it runs the same code as the Star item and S.
+  It follows the header button rules.
+  It is a Tab stop after the filter button and before the first splitter, and it shows the same focus mark.
+  A click on it does not change the focused pane, and does not change the selection.
+  Enter and Space on the focused button run Star.
+  Return on it runs Star too, because a focused button takes Return itself, so it does not run Open in Browser.
+  The keys of the key scope work while it has focus, as they do for a header button: N, L, O, S, U, J, K and the arrow keys.
+  Left Arrow and Right Arrow move the pane focus, and J and K act on the pane that last had focus.
+  When the article closes while the button has focus, the keyboard focus goes back to the key scope.
+  The precedent is the Toolbar line "A focused toolbar button or header button that becomes disabled gives the keyboard focus back to the key scope."
+  It changes these lines.
+  Layout: "The two header buttons are the exception: a click on one does not change the focused pane, also while the button is disabled." to "The two header buttons and the Star button are the exception: …".
+  Toolbar: "Tab moves through the enabled toolbar buttons …" reads "… then to Mark All Read, then to the filter button, then to the Star button, while it shows, then to the first splitter, then to the second splitter."
+  Toolbar: "The toolbar and the header buttons sit inside the key scope." reads "The toolbar, the header buttons and the Star button sit inside the key scope."
+  Toolbar: "Enter and Space activate the focused button." stays true for it.
+  Article view: "A click in the view outside the body text makes it the focused pane at once." gains the exception of the Star button.
+  Article view: "With an article selected, the view shows the title, the date and the body." reads "With an article selected, the view shows the title, the date with the Star button, and the body."
+  Article view: "An article with no date shows no date." stays true: the line then holds the button alone.
+  Toolbar: "N, L, J, K and the arrow keys work while a toolbar button or a header button has focus." reads "… while a toolbar button, a header button or the Star button has focus."
+  Keyboard: "While a toolbar button, a header button or a splitter has keyboard focus, J, K, Up Arrow and Down Arrow act on the pane that last had focus, the article view included." names the Star button after "a header button".
+  Keyboard: "While a toolbar button or a header button has focus, Left Arrow and Right Arrow move the pane focus." reads "… a header button or the Star button has focus, …".
+  Appearance: "A toolbar button, a header button or a splitter with the keyboard focus does not change which pane is the focused pane." names the Star button after "a header button".
+  Planned, the Right Arrow rule: "… a toolbar button or a header button has the keyboard focus." names the Star button too.
+  Planned, the O rule: "It works while a toolbar button, a header button or a splitter has keyboard focus." names the Star button too.
+  Actions: "An action that cannot run shows as disabled, in the menu, in the toolbar and in the list header." is not affected, because the Star button is never disabled: it shows only while an article is open.
+  Planned, the Return rule: "A focused toolbar button or header button takes Return itself, as it does now." names the Star button too.
+- **Not built**: The Starred row looks as a feed with a star on a tile.
+  It is a 32 pixel row of the sidebar list, with no gap and no divider under it.
+  It scrolls with the list, as any row does.
+  The tile is 20 pixels, with a radius of 5, and holds a 14 pixel filled Lucide `star`.
+  The tile has the alphas of the feed icon tile (`crates/r2s2-slint/ui/site_icon.slint`): the text color at 12%, 8% on a gray selection, and the selected-row text color at 6% on the accent.
+  The glyph is in the secondary text color, and in the selected-row text color on a selected row of the focused pane.
+  The title "Starred" is in regular weight, at 13 pixels.
+  The tile is at 36 pixels and the title at 60 pixels from the left edge, the columns of a top-level folder with one source.
+  With several sources the row keeps these columns, because it is outside every source.
+  It changes the Sidebar line "Source, folder and feed rows are 32 pixels apart, and the list starts 6 pixels below the header." to "Starred, source, folder and feed rows are 32 pixels apart, and the list starts 6 pixels below the header."
