@@ -6,3 +6,4 @@
 | 2 | Feed icons and new rows | Done | | [m2-feed-icons.md](../../history/milestones/m2-feed-icons.md) |
 | 3 | Unread filter | Done | [#4](https://github.com/mkrus/R2S2/issues/4) | [m3-unread-filter.md](../../history/milestones/m3-unread-filter.md) |
 | 4 | Article polish | Planned | [#9](https://github.com/mkrus/R2S2/issues/9), [#5](https://github.com/mkrus/R2S2/issues/5), [#6](https://github.com/mkrus/R2S2/issues/6), [#8](https://github.com/mkrus/R2S2/issues/8) | [m4-article-polish.md](m4-article-polish.md) |
+| 5 | Star and mark as unread | Planned | [#2](https://github.com/mkrus/R2S2/issues/2), [#3](https://github.com/mkrus/R2S2/issues/3) | [m5-star-unread.md](m5-star-unread.md) |
