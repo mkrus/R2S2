@@ -204,6 +204,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Star, mark as unread and search are not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
+- The Open in Browser menu item and toolbar button open the link only when it passes the check of the Article view section.
+  A link that fails the check opens nothing, and the action stays enabled.
 - An action that cannot run shows as disabled, in the menu, in the toolbar and in the list header.
   The Behavior > Menu bar line "A menu item is disabled while its action cannot run" covers the menus only.
   No menu item and no status line shows the reason, because only a toolbar button and a header button have a tooltip.

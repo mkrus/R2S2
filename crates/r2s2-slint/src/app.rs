@@ -1154,6 +1154,46 @@ fn connect_mark_all_read(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+/// The link check: feed content picks the URL, so only web and mail links pass.
+fn is_web_link(url: &str) -> bool {
+    ["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme))
+}
+
+/// Open `url` with `open` only when it passes `is_web_link`.
+fn open_web_link(url: &str, open: impl FnOnce(&str) -> std::io::Result<()>) {
+    if !is_web_link(url) {
+        log::warn!("open_link: refusing {url}");
+        return;
+    }
+    if let Err(e) = open(url) {
+        log::warn!("open_link: {e}");
+    }
+}
+
+/// Connect Open in Browser: open the link of the selected article.
+fn connect_open_in_browser(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    open: impl Fn(&str) -> std::io::Result<()> + 'static,
+) {
+    window.on_open_in_browser({
+        let state = state.clone();
+        move || {
+            let s = state.borrow();
+            if s.selected_article.is_some()
+                && let Some(link) = &s.current_article_link
+            {
+                open_web_link(link, &open);
+            }
+        }
+    });
+}
+
+/// Connect a click on a link in the article body.
+fn connect_open_link(window: &AppWindow, open: impl Fn(&str) -> std::io::Result<()> + 'static) {
+    window.on_open_link(move |url| open_web_link(url.as_str(), &open));
+}
+
 /// Connect J and K in the article list: step to the next or the previous article.
 fn connect_navigate_article(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.on_navigate_article({
@@ -2100,29 +2140,8 @@ pub fn run() -> anyhow::Result<()> {
 
     connect_unread_filter(&window, &state);
 
-    window.on_open_in_browser({
-        let state = state.clone();
-        move || {
-            let s = state.borrow();
-            if s.selected_article.is_some()
-                && let Some(link) = &s.current_article_link
-                && let Err(e) = open::that(link)
-            {
-                log::warn!("open_in_browser: {e}");
-            }
-        }
-    });
-
-    window.on_open_link(|url| {
-        // Feed content picks the URL, so only open web and mail links.
-        if !["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme)) {
-            log::warn!("open_link: refusing {url}");
-            return;
-        }
-        if let Err(e) = open::that(url.as_str()) {
-            log::warn!("open_link: {e}");
-        }
-    });
+    connect_open_in_browser(&window, &state, |url| open::that(url));
+    connect_open_link(&window, |url| open::that(url));
 
     // ── Sync loop ─────────────────────────────────────────────────────────────
 
@@ -3738,6 +3757,117 @@ mod tests {
         assert_eq!(enabled(&s), [true, false, false, false]);
         s.select_source(second);
         assert_eq!(enabled(&s), [true, false, false, true]);
+    }
+
+    type Calls = Rc<RefCell<Vec<String>>>;
+
+    fn recording_opener() -> (Calls, impl Fn(&str) -> std::io::Result<()> + 'static) {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let rec = calls.clone();
+        (calls, move |url: &str| {
+            rec.borrow_mut().push(url.to_string());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn is_web_link_accepts_https_http_and_mailto_in_lower_case() {
+        assert!(is_web_link("https://a.example/x"));
+        assert!(is_web_link("http://a.example/x"));
+        assert!(is_web_link("mailto:a@a.example"));
+    }
+
+    #[test]
+    fn is_web_link_refuses_file_javascript_ftp_upper_case_relative_and_empty_links() {
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ftp://a.example/x",
+            "HTTPS://a.example/x",
+            "Mailto:a@a.example",
+            "/relative/path",
+            "a.example/x",
+            " https://a.example/x",
+            "",
+        ] {
+            assert!(!is_web_link(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn open_in_browser_opens_a_checked_link_and_refuses_the_others() {
+        let mut s = test_state();
+        let feed = feed_with_linked_articles(&mut s, &[Some("https://a.example/1"), Some("file:///etc/passwd")]);
+        s.load_feed(feed);
+        let good = article_id(&s, "g0");
+        let bad = article_id(&s, "g1");
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        let (calls, opener) = recording_opener();
+        connect_open_in_browser(&window, &state, opener);
+
+        select_article_in_window(&state, &window, good);
+        window.invoke_open_in_browser();
+        assert_eq!(*calls.borrow(), ["https://a.example/1"]);
+
+        select_article_in_window(&state, &window, bad);
+        window.invoke_open_in_browser();
+        assert_eq!(*calls.borrow(), ["https://a.example/1"]);
+    }
+
+    #[test]
+    fn open_link_and_open_in_browser_use_the_same_check() {
+        let mut s = test_state();
+        let urls = ["https://a.example/1", "http://a.example/2", "mailto:a@a.example", "file:///x", "javascript:1", "HTTP://a.example/3", ""];
+        let feed = feed_with_linked_articles(&mut s, &urls.map(Some));
+        s.load_feed(feed);
+        let ids: Vec<i32> = (0..urls.len()).map(|n| article_id(&s, &format!("g{n}"))).collect();
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        let (browser_calls, browser) = recording_opener();
+        let (link_calls, link) = recording_opener();
+        connect_open_in_browser(&window, &state, browser);
+        connect_open_link(&window, link);
+        for (url, id) in urls.iter().zip(ids) {
+            select_article_in_window(&state, &window, id);
+            window.invoke_open_in_browser();
+            window.invoke_open_link((*url).into());
+        }
+        assert_eq!(*browser_calls.borrow(), *link_calls.borrow());
+        assert_eq!(browser_calls.borrow().len(), 3);
+    }
+
+    #[test]
+    fn a_refused_link_leaves_open_in_browser_enabled_with_no_reason() {
+        let mut s = test_state();
+        let feed = feed_with_linked_articles(&mut s, &[Some("file:///etc/passwd")]);
+        s.load_feed(feed);
+        let id = article_id(&s, "g0");
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        let (calls, opener) = recording_opener();
+        connect_open_in_browser(&window, &state, opener);
+        select_article_in_window(&state, &window, id);
+        window.invoke_open_in_browser();
+        assert!(calls.borrow().is_empty());
+        assert_eq!(reason_of(actions_of(&state.borrow()).open_in_browser), (true, ""));
+        let shown = window.get_open_in_browser_action();
+        assert_eq!((shown.enabled, shown.reason.to_string()), (true, String::new()));
+    }
+
+    #[test]
+    fn an_opener_error_is_logged_and_does_not_panic() {
+        let calls = Cell::new(0);
+        open_web_link("https://a.example/1", |_| {
+            calls.set(calls.get() + 1);
+            Err(std::io::Error::other("no browser"))
+        });
+        assert_eq!(calls.get(), 1);
+        open_web_link("file:///x", |_| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        });
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
