@@ -1,24 +1,31 @@
 import { Palette } from "std-widgets.slint";
 import { Sel } from "common.slint";
 
-// The 32 pixel header over the sidebar and over the article list.
+// The 52 pixel header over the sidebar and over the article list.
 export component PaneHeader inherits Rectangle {
     in property <string> title;
     in property <string> detail;
 
-    height: 32px;
+    @testable out property <int> title-weight: title-text.font-weight;
+    @testable out property <length> title-size: title-text.font-size;
+    @testable out property <length> detail-size: detail-text.font-size;
+    @testable out property <color> title-color: title-text.color;
+    @testable out property <color> detail-color: detail-text.color;
+    @testable out property <bool> title-elides: title-text.overflow == TextOverflow.elide;
+    @testable out property <bool> title-is-cut: title-text.preferred-width > title-text.width;
+
+    height: 52px;
     background: Palette.alternate-background;
 
-    HorizontalLayout {
+    VerticalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        spacing: 8px;
+        alignment: center;
 
         title-text := Text {
             text: root.title;
             font-size: 13px;
             font-weight: 700;
-            vertical-alignment: center;
             overflow: elide;
             color: Palette.foreground;
         }
@@ -26,9 +33,6 @@ export component PaneHeader inherits Rectangle {
         detail-text := Text {
             text: root.detail;
             font-size: 12px;
-            horizontal-stretch: 1;
-            min-width: self.preferred-width;
-            vertical-alignment: center;
             overflow: elide;
             color: Sel.secondary;
         }

@@ -91,9 +91,16 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The window has a toolbar over the panes.
   The panes fill the height under the toolbar.
 - The sidebar and the article list each have a header over their rows.
-  The sidebar header shows "Feeds" and the total unread count.
+  The sidebar header shows "Feeds" in bold on its first line.
+  The total unread count is on a second line below it, smaller and in the secondary text color.
+  The sidebar header has no buttons.
   The total is the unread articles over all feeds of all sources, with each feed counted once.
-  The list header shows the name of the selection and its unread count, or "No selection".
+  The list header shows the name of the selection in bold on its first line, or "No selection".
+  Its unread count is on a second line below it, smaller and in the secondary text color.
+  With "No selection", the header shows no count.
+  Both headers are 52 pixels high, so the lines under them are level.
+  The name is 13 pixels and the count is 12 pixels.
+  In a narrow list, the name is cut with an ellipsis.
   The count is the unread articles in the list shown.
   It is the same number as the count of the selected row in the sidebar.
   The article view has no header.

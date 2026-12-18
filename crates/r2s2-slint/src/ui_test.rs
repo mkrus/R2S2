@@ -1941,7 +1941,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_and_the_list_have_a_32_pixel_header_and_the_view_has_none() {
+    fn both_headers_are_52_pixels_high_and_the_lines_under_them_are_level() {
         let window = new_window();
         window.set_sidebar_header_detail("69 unread".into());
         window.set_list_header_title("Tech".into());
@@ -1954,8 +1954,10 @@ mod tests {
         let article_list = find_by_type(&window, "ArticleList");
         assert_eq!(headers[0].absolute_position(), feed_list.absolute_position());
         assert_eq!(headers[1].absolute_position(), article_list.absolute_position());
-        assert_eq!(headers[0].size().height, 32.0);
-        assert_eq!(headers[1].size().height, 32.0);
+        assert_eq!(headers[0].size().height, 52.0);
+        assert_eq!(headers[1].size().height, 52.0);
+        let bottom = |e: &ElementHandle| e.absolute_position().y + e.size().height;
+        assert_eq!(bottom(&headers[0]), bottom(&headers[1]), "the lines under the headers are level");
         assert_eq!(headers[0].size().width, feed_list.size().width);
         assert_eq!(headers[1].size().width, article_list.size().width);
         let in_view = find_by_type(&window, "ArticleView").query_descendants().match_type_name("PaneHeader").find_all();
@@ -1968,12 +1970,46 @@ mod tests {
         assert_eq!(details.iter().map(label).collect::<Vec<_>>(), ["69 unread", "55 unread"]);
     }
 
+    fn assert_two_lines(header: &ElementHandle, title: &ElementHandle, detail: &ElementHandle) {
+        assert_eq!(title.absolute_position().x, detail.absolute_position().x, "same left edge");
+        assert!(
+            title.absolute_position().y + title.size().height <= detail.absolute_position().y,
+            "the name is above the count"
+        );
+        let top = title.absolute_position().y - header.absolute_position().y;
+        let bottom = header.absolute_position().y + header.size().height
+            - (detail.absolute_position().y + detail.size().height);
+        assert!((top - bottom).abs() <= 1.0, "the two lines are centered: {top} above, {bottom} below");
+    }
+
     #[test]
-    fn a_long_list_header_title_is_cut_and_the_detail_keeps_its_width() {
+    fn the_name_is_above_the_count_13_bold_and_12_secondary() {
+        let window = new_window();
+        window.set_list_header_title("Tech".into());
+        window.set_list_header_detail("55 unread".into());
+        show(&window);
+
+        let header = &by_type(&window, "PaneHeader")[1];
+        let title = &by_id(&window, "PaneHeader::title-text")[1];
+        let detail = &by_id(&window, "PaneHeader::detail-text")[1];
+        assert_two_lines(header, title, detail);
+        assert_eq!(property(header, "title-size"), "13");
+        assert_eq!(property(header, "detail-size"), "12");
+        assert_eq!(property(header, "title-weight"), "700");
+        assert_eq!(hex(color_of(header, "detail-color")), hex(secondary(&window)));
+        assert_ne!(hex(color_of(header, "title-color")), hex(secondary(&window)));
+        assert!(title.size().height > detail.size().height, "the larger text makes the taller line");
+    }
+
+    #[test]
+    fn a_long_title_is_cut_and_the_count_stays_whole() {
         let window = new_window();
         window.set_list_header_title("Tech".into());
         window.set_list_header_detail("1234 unread".into());
         show(&window);
+        let before = by_id(&window, "PaneHeader::detail-text")[1].size();
+        let short_title_height = by_id(&window, "PaneHeader::title-text")[1].size().height;
+        assert_eq!(property(&by_type(&window, "PaneHeader")[1], "title-is-cut"), "false");
         window.set_article_list_width(160.0);
         window.set_list_header_title("A very long folder name that cannot fit in the list header".into());
         show(&window);
@@ -1981,10 +2017,51 @@ mod tests {
         let header = &by_type(&window, "PaneHeader")[1];
         let title = &by_id(&window, "PaneHeader::title-text")[1];
         let detail = &by_id(&window, "PaneHeader::detail-text")[1];
-        assert!(detail.size().width >= 55.0, "the detail keeps its full width: {}", detail.size().width);
         let right = |e: &ElementHandle| e.absolute_position().x + e.size().width;
-        assert!(right(detail) <= right(header), "the detail stays inside the header");
-        assert!(right(title) <= detail.absolute_position().x, "the title ends before the detail");
+        assert!(right(title) <= right(header) - 12.0, "the title stays inside the padding");
+        assert!(right(detail) <= right(header) - 12.0, "the count stays inside the padding");
+        assert_eq!(title.size().height, short_title_height, "the title is still one line");
+        assert_eq!(property(header, "title-is-cut"), "true");
+        assert_eq!(property(header, "title-elides"), "true", "the cut shows an ellipsis");
+        assert_eq!(detail.size().height, before.height, "the count keeps its height");
+        assert_eq!(detail.accessible_label().as_deref(), Some("1234 unread"));
+        assert_two_lines(header, title, detail);
+    }
+
+    #[test]
+    fn no_selection_has_a_title_and_no_count_and_keeps_the_height() {
+        let window = new_window();
+        show(&window);
+        let header = &by_type(&window, "PaneHeader")[1];
+        let title = &by_id(&window, "PaneHeader::title-text")[1];
+        let detail = &by_id(&window, "PaneHeader::detail-text")[1];
+        assert_eq!(title.accessible_label().as_deref(), Some("No selection"));
+        assert_eq!(detail.accessible_label().as_deref().unwrap_or(""), "");
+        assert_eq!(header.size().height, 52.0);
+
+        window.set_list_header_title("Tech".into());
+        window.set_list_header_detail("55 unread".into());
+        show(&window);
+        assert_eq!(by_type(&window, "PaneHeader")[1].size().height, 52.0, "the same height with a count");
+    }
+
+    #[test]
+    fn the_sidebar_header_has_the_same_two_lines_and_no_buttons() {
+        let window = new_window();
+        window.set_sidebar_header_detail("69 unread".into());
+        show(&window);
+
+        let header = &by_type(&window, "PaneHeader")[0];
+        let title = &by_id(&window, "PaneHeader::title-text")[0];
+        let detail = &by_id(&window, "PaneHeader::detail-text")[0];
+        assert_eq!(title.accessible_label().as_deref(), Some("Feeds"));
+        assert_eq!(detail.accessible_label().as_deref(), Some("69 unread"));
+        assert_two_lines(header, title, detail);
+        let buttons = header
+            .query_descendants()
+            .match_accessible_role(i_slint_backend_testing::AccessibleRole::Button)
+            .find_all();
+        assert_eq!(buttons.len(), 0, "no buttons in the sidebar header");
     }
 
     #[test]
