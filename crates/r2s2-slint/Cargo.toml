@@ -22,5 +22,5 @@ pulldown-cmark-to-cmark = "23"
 slint-build = "1.19"
 
 [dev-dependencies]
-i-slint-backend-testing = "1.19"
+i-slint-backend-testing = { version = "1.19", features = ["internal"] }
 rusqlite = "0.44"

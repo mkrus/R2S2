@@ -685,8 +685,13 @@ export component AppWindow inherits Window {
                         published-at: article-published-at;
                         has-article: article-has-content;
                         article-id: selected-article-id;
+                        has-link: open-in-browser-action.enabled;
                         open-link(url) => {
                             root.open-link(url);
+                        }
+                        open-title-link => {
+                            root.click-pane(2);
+                            root.open-in-browser();
                         }
                     }
                 }

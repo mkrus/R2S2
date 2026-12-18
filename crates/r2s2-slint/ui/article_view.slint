@@ -7,6 +7,8 @@ export component ArticleView {
     in property <string> published-at: "";
     in property <bool> has-article: false;
     in property <int> article-id: -1;
+    // The title is a link while the article has one.
+    in property <bool> has-link: false;
 
     @testable out property <length> title-size: 20px;
 
@@ -16,6 +18,7 @@ export component ArticleView {
     @testable out property <length> scroll-max: max(0px, scroll.content-height - scroll.visible-height);
 
     callback open-link(string);
+    callback open-title-link();
 
     // A positive delta scrolls down.
     public function scroll-by(delta: length) {
@@ -61,12 +64,35 @@ export component ArticleView {
                         spacing: 8px;
 
                         // Title
-                        title-text := Text {
+                        if !root.has-link : title-text := Text {
                             text: root.title;
                             font-size: root.title-size;
                             font-weight: 700;
                             wrap: word-wrap;
                             color: Palette.foreground;
+                            @testable out property <color> shown-color: self.color;
+                        }
+
+                        if root.has-link : title-link := Rectangle {
+                            @testable out property <length> font-size: title-link-text.default-font-size;
+                            @testable out property <color> shown-color: title-link-text.link-color;
+                            @testable out property <length> text-width: title-link-text.preferred-width;
+                            accessible-role: button;
+                            accessible-label: root.title;
+                            accessible-action-default => {
+                                root.open-title-link();
+                            }
+
+                            title-link-text := StyledText {
+                                width: parent.width;
+                                text: @markdown("**[\{root.title}](open)**");
+                                default-font-size: root.title-size;
+                                default-color: Sel.link;
+                                link-color: Sel.link;
+                                link-clicked(url) => {
+                                    root.open-title-link();
+                                }
+                            }
                         }
 
                         // Date
@@ -87,8 +113,8 @@ export component ArticleView {
                             text: root.body;
                             default-font-size: 15px;
                             default-color: Palette.foreground;
-                            // 70% accent and 30% text color, so links stay readable on the background.
-                            link-color: Palette.accent-background.mix(Palette.foreground, 0.7);
+                            link-color: Sel.link;
+                            @testable out property <color> shown-link-color: self.link-color;
                             selectable: true;
                             link-clicked(url) => {
                                 root.open-link(url);

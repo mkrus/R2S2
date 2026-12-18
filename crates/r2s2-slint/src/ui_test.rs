@@ -971,7 +971,7 @@ mod tests {
     }
 
     fn pass(milliseconds: u64) {
-        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(milliseconds));
+        i_slint_backend_testing::mock_elapsed_time(milliseconds);
     }
 
     /// Lets the sidebar animation end.
@@ -1418,13 +1418,13 @@ mod tests {
     fn hover(window: &AppWindow, element: &ElementHandle) {
         let position = center(element);
         window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
-        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(3));
+        i_slint_backend_testing::mock_elapsed_time(3_000);
     }
 
     fn unhover(window: &AppWindow) {
         let position = slint::LogicalPosition::new(700.0, 400.0);
         window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
-        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(1));
+        i_slint_backend_testing::mock_elapsed_time(1_000);
     }
 
     /// The name and the reason of a tooltip.
@@ -4597,5 +4597,329 @@ mod tests {
                 assert!(shortcut.is_empty() || shortcut.chars().count() > 1, "{item}: {shortcut}");
             }
         }
+    }
+
+    // ── The title link ──────────────────────────────────────────────────────────
+
+    /// A window with an open article that has a link, and the count of Open in Browser runs.
+    fn window_with_a_title_link(title: &str) -> (AppWindow, Rc<Cell<u32>>) {
+        let window = new_window();
+        let runs = count_open_in_browser(&window, true);
+        window.set_article_has_content(true);
+        window.set_article_title(title.into());
+        window.set_article_body(crate::rich_text::article_body("A paragraph of the body text."));
+        window.set_selected_article_id(5);
+        show(&window);
+        (window, runs)
+    }
+
+    /// The pointer shape that the window shows, as the name of the built-in cursor.
+    fn pointer_shape(window: &AppWindow) -> String {
+        i_slint_backend_testing::access_testing_window(window.window(), |w| format!("{:?}", w.mouse_cursor()))
+    }
+
+    /// The window position of a point of the title block.
+    fn title_point(window: &AppWindow, dx: f32, dy: f32) -> slint::LogicalPosition {
+        let at = find_by_id(window, "ArticleView::title-link-text").absolute_position();
+        slint::LogicalPosition::new(at.x + dx, at.y + dy)
+    }
+
+    fn move_pointer(window: &AppWindow, position: slint::LogicalPosition) {
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+    }
+
+    fn press_pointer(window: &AppWindow, position: slint::LogicalPosition) {
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+    }
+
+    fn release_pointer(window: &AppWindow, position: slint::LogicalPosition) {
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+    }
+
+    /// The wrapper of the title, which holds the link.
+    fn title_link(window: &AppWindow) -> ElementHandle {
+        find_by_id(window, "ArticleView::title-link")
+    }
+
+    /// A title of three lines, with a short last line.
+    fn three_line_title() -> String {
+        format!("{}end", "word ".repeat(26))
+    }
+
+    /// The pointer position of line `line` (from 0) of the title, `dx` pixels from its left edge.
+    fn title_line(window: &AppWindow, line: u32, dx: f32) -> slint::LogicalPosition {
+        let one_line = 24.0;
+        title_point(window, dx, one_line * line as f32 + one_line / 2.0)
+    }
+
+    /// Clicks a position of the window, as a press and a release.
+    fn click_at(window: &AppWindow, position: slint::LogicalPosition) {
+        pointer_click(window, position.x, position.y);
+    }
+
+    #[test]
+    fn the_title_shows_the_pointing_hand_over_its_glyphs_and_not_beside_them() {
+        let (window, _) = window_with_a_title_link("A title");
+
+        move_pointer(&window, title_line(&window, 0, 5.0));
+        assert_eq!(pointer_shape(&window), "BuiltIn(Pointer)");
+        move_pointer(&window, title_line(&window, 0, 400.0));
+        assert_eq!(pointer_shape(&window), "BuiltIn(Default)");
+    }
+
+    #[test]
+    fn the_title_link_fires_on_release_and_not_on_press() {
+        let (window, runs) = window_with_a_title_link("A title");
+        let glyph = title_line(&window, 0, 5.0);
+
+        move_pointer(&window, glyph);
+        press_pointer(&window, glyph);
+        assert_eq!(runs.get(), 0);
+        release_pointer(&window, glyph);
+
+        assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn a_press_on_the_title_block_leaves_the_keyboard_focus_alone_and_keys_still_act() {
+        use slint::platform::Key;
+        let (window, _) = window_with_a_title_link("A title");
+        let steps = record_steps(&window);
+        click(&find_by_type(&window, "ArticleList"));
+        assert_eq!(focus_holder(&window), "panes");
+        let blank = title_line(&window, 0, 400.0);
+
+        move_pointer(&window, blank);
+        press_pointer(&window, blank);
+        assert_eq!(focus_holder(&window), "panes");
+        press_key(&window, Key::DownArrow);
+        release_pointer(&window, blank);
+
+        assert_eq!(focus_holder(&window), "panes");
+        assert_eq!(*steps.borrow(), ["down"]);
+    }
+
+    #[test]
+    fn the_title_default_action_makes_the_view_the_focused_pane_and_gives_the_scope_the_keyboard_focus() {
+        use slint::platform::Key;
+        let (window, runs) = window_with_a_title_link("A title");
+        focus_splitter(&window, 0);
+        assert_eq!(focus_holder(&window), "sidebar splitter");
+        assert_eq!(window.get_focused_panel(), 1);
+
+        title_link(&window).invoke_accessible_default_action();
+
+        assert_eq!(runs.get(), 1);
+        assert_eq!(window.get_focused_panel(), 2);
+        assert_eq!(focus_holder(&window), "panes");
+        press_key(&window, Key::DownArrow);
+        assert_eq!(scroll_top(&window), 0.0, "a short body does not scroll");
+        press_key(&window, Key::LeftArrow);
+        assert_eq!(window.get_focused_panel(), 1, "a key acts on the view");
+    }
+
+    #[test]
+    fn the_title_wrapper_has_the_role_button_and_the_title_as_label_and_its_default_action_opens_the_link() {
+        use i_slint_backend_testing::AccessibleRole;
+        let (window, runs) = window_with_a_title_link("A title");
+        let wrapper = title_link(&window);
+
+        assert_eq!(wrapper.accessible_role(), Some(AccessibleRole::Button));
+        assert_eq!(wrapper.accessible_label().unwrap(), "A title");
+        wrapper.invoke_accessible_default_action();
+
+        assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn a_click_on_the_blank_part_of_a_wrapped_title_opens_nothing_and_leaves_the_focused_pane() {
+        let (window, runs) = window_with_a_title_link(&three_line_title());
+        assert_eq!(title_link(&window).size().height.round(), 71.0, "three lines");
+        assert_eq!(window.get_focused_panel(), 1);
+
+        click_at(&window, title_line(&window, 2, 400.0));
+
+        assert_eq!(runs.get(), 0);
+        assert_eq!(window.get_focused_panel(), 1);
+    }
+
+    /// Records the focused pane at each run of Open in Browser.
+    fn record_panes_at_open(window: &AppWindow) -> Rc<RefCell<Vec<i32>>> {
+        let panes = Rc::new(RefCell::new(Vec::new()));
+        window.on_open_in_browser({
+            let panes = panes.clone();
+            let window = window.as_weak();
+            move || panes.borrow_mut().push(window.unwrap().get_focused_panel())
+        });
+        panes
+    }
+
+    #[test]
+    fn a_click_on_the_title_glyphs_makes_the_view_the_focused_pane_and_runs_open_in_browser() {
+        let (window, _) = window_with_a_title_link("A title");
+        let panes = record_panes_at_open(&window);
+        let glyph = title_line(&window, 0, 5.0);
+
+        click_at(&window, glyph);
+        assert_eq!(*panes.borrow(), [2], "from the list");
+        assert_eq!(focus_holder(&window), "panes");
+
+        click(&find_by_type(&window, "FeedList"));
+        assert_eq!(window.get_focused_panel(), 0);
+        click_at(&window, glyph);
+        assert_eq!(*panes.borrow(), [2, 2], "from the sidebar");
+
+        focus_splitter(&window, 0);
+        assert_eq!(focus_holder(&window), "sidebar splitter");
+        click_at(&window, glyph);
+        assert_eq!(*panes.borrow(), [2, 2, 2], "from a splitter");
+        assert_eq!(focus_holder(&window), "panes");
+    }
+
+    #[test]
+    fn a_click_on_the_title_of_a_wrapped_title_hits_the_glyphs_of_each_line() {
+        let (window, runs) = window_with_a_title_link(&three_line_title());
+        assert_eq!(title_link(&window).size().height.round(), 71.0);
+
+        for line in 0..3 {
+            click_at(&window, title_line(&window, line, 5.0));
+            assert_eq!(runs.get(), line + 1, "line {line}");
+        }
+    }
+
+    fn color_property(window: &AppWindow, id: &str) -> slint::Color {
+        color_of(&find_by_id(window, id), "shown-color")
+    }
+
+    #[test]
+    fn with_a_link_the_title_is_20_pixels_and_in_the_link_color() {
+        let (window, _) = window_with_a_title_link("A title");
+
+        assert_eq!(property(&title_link(&window), "font-size"), "20");
+        assert_eq!(color_property(&window, "ArticleView::title-link"), window.global::<crate::Sel>().get_link());
+    }
+
+    #[test]
+    fn the_title_link_color_is_the_body_link_color() {
+        let (window, _) = window_with_a_title_link("A title");
+        let body = color_of(&find_by_id(&window, "ArticleView::body-text"), "shown-link-color");
+
+        assert_eq!(color_property(&window, "ArticleView::title-link"), body);
+        assert_eq!(body, window.global::<crate::Sel>().get_link());
+    }
+
+    #[test]
+    fn with_no_link_the_title_is_plain_text_in_the_text_color_with_no_role_and_no_pointer() {
+        let window = new_window();
+        window.set_article_has_content(true);
+        window.set_article_title("A title".into());
+        show(&window);
+
+        assert!(by_id(&window, "ArticleView::title-link").is_empty());
+        let title = find_by_id(&window, "ArticleView::title-text");
+        assert_eq!(title.accessible_role(), Some(i_slint_backend_testing::AccessibleRole::Text));
+        let color = color_of(&title, "shown-color");
+        assert_ne!(color, window.global::<crate::Sel>().get_link());
+        assert!(contrast(color, window.global::<crate::Sel>().get_pane()) >= 4.5);
+        let at = title.absolute_position();
+        move_pointer(&window, slint::LogicalPosition::new(at.x + 5.0, at.y + 10.0));
+        assert_eq!(pointer_shape(&window), "BuiltIn(Default)");
+        assert_eq!(property(&find_by_type(&window, "ArticleView"), "title-size"), "20");
+    }
+
+    #[test]
+    fn a_click_on_a_title_with_no_link_acts_as_a_click_in_the_view_outside_the_body_text() {
+        let window = new_window();
+        let runs = count_open_in_browser(&window, false);
+        window.set_article_has_content(true);
+        window.set_article_title("A title".into());
+        show(&window);
+        assert_eq!(window.get_focused_panel(), 1);
+
+        let at = find_by_id(&window, "ArticleView::title-text").absolute_position();
+        pointer_click(&window, at.x + 5.0, at.y + 10.0);
+
+        assert_eq!(window.get_focused_panel(), 2);
+        assert_eq!(focus_holder(&window), "panes");
+        assert_eq!(runs.get(), 0);
+    }
+
+    #[test]
+    fn a_title_with_star_angle_bracket_square_brackets_or_backslash_shows_as_written() {
+        let width = |title: &str| {
+            let (window, _) = window_with_a_title_link(title);
+            property(&title_link(&window), "text-width").trim_end_matches("px").parse::<f32>().unwrap()
+        };
+        for (written, plain) in [
+            ("a*b*c", "abc"),
+            ("a**b**c", "abc"),
+            ("a[b](c)d", "abd"),
+            ("a<b>c</b>d", "acd"),
+            ("a\\*b\\*c", "abc"),
+            ("a\\b", "ab"),
+        ] {
+            assert!(width(written) > width(plain) + 3.0, "{written}: {} against {}", width(written), width(plain));
+        }
+    }
+
+    #[test]
+    fn a_title_that_wraps_over_three_lines_stays_inside_the_column() {
+        let (window, _) = window_with_a_title_link(&three_line_title());
+        let wrapper = title_link(&window);
+        let body = find_by_id(&window, "ArticleView::body-text");
+
+        assert_eq!(wrapper.size().width, body.size().width);
+        assert_eq!(wrapper.size().height.round(), 71.0);
+        assert!(
+            wrapper.absolute_position().y + wrapper.size().height < body.absolute_position().y,
+            "the title ends above the body"
+        );
+    }
+
+    #[test]
+    fn the_title_is_not_a_tab_stop_and_the_tab_order_does_not_change() {
+        let (window, _) = window_with_a_title_link("A title");
+        enable_every_action(&window);
+        assert!(!by_id(&window, "ArticleView::title-link").is_empty());
+
+        let stops = tab_through(&window, 16, false);
+
+        let mut expected: Vec<_> = TOOLBAR_ORDER.to_vec();
+        expected.extend(["panes", "Mark All Read", "Unread only", "sidebar splitter", "list splitter"]);
+        expected.extend(&TOOLBAR_ORDER[..5]);
+        assert_eq!(stops, expected);
+    }
+
+    #[test]
+    fn an_empty_title_with_a_link_shows_an_empty_title_and_o_and_return_still_open_the_link() {
+        let (window, runs) = window_with_a_title_link("");
+        assert!(!by_id(&window, "ArticleView::title-link").is_empty());
+
+        press_key(&window, "o");
+        press_key(&window, slint::platform::Key::Return);
+
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn a_click_on_a_row_of_the_article_list_still_selects_the_article() {
+        let (window, _) = window_with_a_title_link("A title");
+        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", false)]);
+        let clicked = Rc::new(RefCell::new(Vec::new()));
+        window.on_article_selected({
+            let clicked = clicked.clone();
+            move |id| clicked.borrow_mut().push(id)
+        });
+
+        click(&row_at(&window, 1));
+
+        assert_eq!(*clicked.borrow(), [2]);
+        assert_eq!(window.get_focused_panel(), 1);
     }
 }

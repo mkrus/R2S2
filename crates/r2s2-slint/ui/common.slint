@@ -13,6 +13,8 @@ export global Sel {
     out property <color> unfocused: Palette.foreground.with-alpha(1).mix(Sel.pane.with-alpha(1), 0.12);
     // The mark of a focused splitter: the accent mixed half and half with the text color.
     out property <color> focus: Palette.accent-background.mix(Palette.foreground, 0.5);
+    // The link color: 70% accent and 30% text color, so links stay readable on the background.
+    out property <color> link: Palette.accent-background.mix(Palette.foreground, 0.7);
 }
 
 // The centered text over a list that has no rows.

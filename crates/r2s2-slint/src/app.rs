@@ -3854,6 +3854,57 @@ mod tests {
     }
 
     #[test]
+    fn open_title_link_opens_nothing_for_a_link_that_fails_the_check_and_open_in_browser_stays_enabled() {
+        let mut s = test_state();
+        let feed = feed_with_linked_articles(&mut s, &[Some("https://a.example/1"), Some("file:///etc/passwd")]);
+        s.load_feed(feed);
+        let good = article_id(&s, "g0");
+        let bad = article_id(&s, "g1");
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        let (calls, opener) = recording_opener();
+        connect_open_in_browser(&window, &state, opener);
+        crate::ui_test::show(&window);
+        let title = || crate::ui_test::find_by_id(&window, "ArticleView::title-link");
+
+        select_article_in_window(&state, &window, good);
+        title().invoke_accessible_default_action();
+        assert_eq!(*calls.borrow(), ["https://a.example/1"]);
+
+        select_article_in_window(&state, &window, bad);
+        title().invoke_accessible_default_action();
+        assert_eq!(calls.borrow().len(), 1);
+        assert_eq!(reason_of(actions_of(&state.borrow()).open_in_browser), (true, ""));
+        assert!(window.get_open_in_browser_action().enabled);
+    }
+
+    #[test]
+    fn the_title_follows_the_open_article_link_state() {
+        let mut s = test_state();
+        let feed = feed_with_linked_articles(&mut s, &[Some("https://a.example/1"), None]);
+        s.load_feed(feed);
+        let linked = article_id(&s, "g0");
+        let plain = article_id(&s, "g1");
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        crate::ui_test::show(&window);
+        let shown = |id: &str| {
+            i_slint_backend_testing::ElementQuery::from_root(&window).match_id(id).find_all().len()
+        };
+        let title_modes = || (shown("ArticleView::title-link"), shown("ArticleView::title-text"));
+
+        select_article_in_window(&state, &window, linked);
+        assert_eq!(title_modes(), (1, 0), "a link");
+        select_article_in_window(&state, &window, plain);
+        assert_eq!(title_modes(), (0, 1), "no link");
+        select_article_in_window(&state, &window, linked);
+        assert_eq!(title_modes(), (1, 0), "a link again");
+        state.borrow_mut().select_folder(1, UNFILED_FOLDER_ID);
+        ui_state::refresh(&window, &state.borrow());
+        assert_eq!(title_modes(), (0, 1), "closed");
+    }
+
+    #[test]
     fn open_link_and_open_in_browser_use_the_same_check() {
         let mut s = test_state();
         let urls = ["https://a.example/1", "http://a.example/2", "mailto:a@a.example", "file:///x", "javascript:1", "HTTP://a.example/3", ""];

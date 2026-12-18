@@ -158,7 +158,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Mark All Read is a header button of the article list, as the Layout section says.
   Import OPML, Quit, Rename Folder, Remove Feed and Remove Source are in the menus only.
   The context menu keeps the removal and rename items.
-- Open in Browser is in the toolbar and in the Article menu only.
+- Open in Browser is in the toolbar, in the Article menu and in the title of the article view only.
 - The Sidebar button is a normal button that toggles the sidebar.
   Its accessible name is always "Sidebar", with a checked state.
   Its icon alone shows the state, with no fill color and no mark under it.
@@ -205,8 +205,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Star, mark as unread and search are not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
-- The Open in Browser menu item, the toolbar button, O and Return open the link only when it passes the check of the Article view section.
-  A link that fails the check opens nothing, and the action stays enabled.
+- Open in Browser uses the same check as a click on a link in the body, which the Article view section states.
+  That covers the menu item, the toolbar button, Return, O and the title click.
+  Open in Browser stays enabled for a link that fails the check, and it has no new reason text.
 - An action that cannot run shows as disabled, in the menu, in the toolbar and in the list header.
   The Behavior > Menu bar line "A menu item is disabled while its action cannot run" covers the menus only.
   No menu item and no status line shows the reason, because only a toolbar button and a header button have a tooltip.
@@ -491,12 +492,29 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   This does not apply to a list where an item has more content after a nested list or quote.
   Each bullet or number of such a list can be alone on its line.
 - The article title is 20 pixels.
+  While the article has a link, the title is also bold, in the link color of the body, and has an underline on each line.
+  The link color is 70% accent and 30% text color.
+  With no link, the title is plain text in the text color, with no underline, no button role and no pointer change.
+- The title in the article view is clickable while the article has a link, and opens the link in the browser.
+  A click on the glyphs of the title makes the view the focused pane, as a click in the view outside the body text does, and then runs Open in Browser.
+  The title is a link in a `StyledText` that is not selectable.
+  So it is never a Tab stop and takes no keyboard focus: Return and O are its keyboard path, and the Tab order does not change.
+  The pointer is the pointing hand over the glyphs of the title only.
+  The click area is the glyphs of each line, and not the title block or the blank space after a short last line.
+  A click on the title block outside its glyphs does nothing.
+  It opens no link, and it does not change the focused pane.
+  The title has no hover look and no pressed look.
+  The title text shows as written: a `*`, `<`, `[` or `\` in it is not read as markup.
+  An element around the title has the role button and the article title as its accessible label.
+  Its default accessible action does what a click on the glyphs does: it makes the view the focused pane, then runs Open in Browser.
+  With no link, a click on the title acts as a click in the view outside the body text.
+  A click on a row of the article list keeps its meaning: it selects the article.
 - The body column is 680 pixels at most, and is centered.
   The view keeps a 16 pixel padding on each side at any width.
   A view narrower than 712 pixels shows a column as wide as the view less the padding.
 - Selecting another article scrolls the view to the top.
 - The article view is the third pane that can be the focused pane.
-  A click in the view outside the body text makes it the focused pane at once.
+  A click in the view outside the body text makes it the focused pane at once, except a click on the title block while the article has a link.
   A click in the body text gives the text the keyboard focus.
   The view then becomes the focused pane at the next key press, and that key acts on the view.
   Left Arrow in the body text moves the focused pane to the article list, and the keyboard focus with it.
@@ -758,30 +776,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-- **Not built**: The title in the article view is clickable, and opens the article's link in the browser.
-  It changes the Toolbar line "Open in Browser is in the toolbar and in the Article menu only" to "Open in Browser is in the toolbar, in the Article menu and in the title of the article view only".
-  A click on the glyphs of the title makes the view the focused pane, as a click in the view outside the body text does, and then runs Open in Browser.
-  While the article has a link, the title is a link in a `StyledText` that is not selectable.
-  So it is never a Tab stop and takes no keyboard focus: Return and O are its keyboard path, and the Tab order does not change.
-  It is 20 pixels and bold, as the article title is today.
-  Its color is the link color of the body: 70% accent and 30% text color.
-  Each line of the title has an underline.
-  The pointer is the pointing hand over the glyphs of the title only.
-  The click area is the glyphs of each line, and not the title block or the blank space after a short last line.
-  While the article has a link, a click on the title block outside its glyphs does nothing.
-  It opens no link, and it does not change the focused pane.
-  It changes the Article view line "A click in the view outside the body text makes it the focused pane at once", which gains this exception for the title block.
-  The title has no hover look and no pressed look.
-  The title text shows as written: a `*`, `<` or `[` in it is not read as markup.
-  An element around the title has the role button and the article title as its accessible label.
-  Its default accessible action does what a click on the glyphs does: it makes the view the focused pane, then runs Open in Browser.
-  With no link, the title is plain text in the text color, with no underline, no button role and no pointer change.
-  A click on it then acts as a click in the view outside the body text.
-  It changes the Article view line "The article title is 20 pixels", which then also states the bold weight, the link color and the underline while the article has a link.
-  A click on a row of the article list keeps its meaning: it selects the article.
-- **Not built**: Open in Browser uses the same check as a click on a link in the body, which the Article view section states.
-  That covers the menu item, the toolbar button, Return, O and the title click.
-  Open in Browser stays enabled for a link that fails the check, and it has no new reason text.
 - **Not built**: The Article menu has two more items, Star and Mark as Unread, with the bare keys S and U.
   This rule applies after the O rule above, so the lines named here read "N, L, O, S and U" where they name keys.
   The items act on the open article, and both are disabled with no article open.

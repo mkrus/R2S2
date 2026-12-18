@@ -12,6 +12,11 @@ Each gap below is known and open.
 - A keyboard user cannot learn why an action is disabled.
   A disabled button takes no focus, and its tooltip shows on hover only.
   The menus show the disabled state, with no reason.
+- A click on the article title, or Open in Browser, with a link that fails the link check shows no change.
+  The action stays enabled and shows no reason, so the user cannot tell why nothing opened.
+- Links in the article body have no underline, so they fail WCAG 1.4.1 at rest.
+  The title link has one.
+  The owner may underline the body links later.
 - The splitter drag target is 5 pixels wide (`SplitterSize` in `crates/r2s2-slint/ui/splitter.slint`).
   WCAG 2.5.8 asks for 24 pixels.
   The keys and Reset Pane Widths are the other ways to set a width.
@@ -21,6 +26,8 @@ Each gap below is known and open.
 - The std `Spinner` in the toolbar cannot be recolored.
   In cupertino dark, its arc is 2.8:1 on the toolbar.
   The text "Syncing…" carries the state.
+- `StyledText` underlines the space at the end of each wrapped line of the article title.
+  The stub looks like a rendering fault.
 - The look of the two header buttons of the article list is not tested in the real renderer.
   That covers the capsule, the disc, the glyphs, the dim disabled glyph and the focus ring.
   The window tests read the element tree, not pixels.
