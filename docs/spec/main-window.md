@@ -1037,18 +1037,44 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: A feed row can be dragged onto a folder, to move the feed to that folder (issue #10).
   Only feed rows can be dragged.
   A source row, a folder row, the row of the "Unfiled" folder and the Starred row cannot.
-  The targets are a folder other than "Unfiled", the "Unfiled" folder of the same source, and a feed row inside a folder.
+  The targets are a folder other than "Unfiled", the "Unfiled" folder of the same source, and a feed row inside a folder, except the folder that holds the feed.
   A drop on a feed row inside a folder counts as a drop on that folder.
   That holds for a feed row inside the "Unfiled" folder too.
-  A drop on the folder that already holds the feed does nothing.
+  The folder that already holds the feed is not a target.
+  It shows no mark, the toolkit's no-drop pointer shows over it, and a drop on it does nothing.
+  The same holds for each feed row inside that folder, the dragged row included.
+  A feed in no folder has the "Unfiled" folder as its own folder, so that folder and its feed rows are not targets.
   A source header and the Starred row are not targets.
   A move across sources is refused, so a target of another source does not accept the drop.
   The "Unfiled" folder is a target only while the sidebar shows its row.
   The drag allows move only, with no copy and no link.
-  A drop from another app is refused.
+  The drag carries the full stored URL of the feed, unchanged.
+  A private feed URL can hold a token in its query string, and the drag carries it.
+  The app accepts a drop only while a drag that its own sidebar started runs.
+  The move uses the feed row that the sidebar drag started on.
+  The app never reads the dropped text to pick the feed.
+  So a drop from another app is refused, also when its text is a feed URL.
+  Another app that accepts text can receive the URL when the drag leaves the window.
   A refused drop shows no text, and no target shows a mark for it.
+  Inside the window, the toolkit shows its no-drop pointer over a refused target and everywhere outside an accepting target.
+  That covers the article pane and the toolbar.
+  The no-drop pointer is not an app mark.
+  There is no drag image.
   While a feed is over a target, the target shows a mark.
-  The design sets its look.
+  The mark covers the folder row and, while the folder is expanded, its feed rows.
+  A collapsed folder and a folder with no feeds mark one row.
+  The "Unfiled" folder is always expanded, so its mark covers its row and its feeds.
+  The mark is the same wherever the pointer is in the block.
+  It is one 2 pixel accent ring with a 9 pixel radius, and a 10% accent tint inside, under the rows.
+  At the sides, the ring is in the 6 pixel inset, with a 2 pixel gap to the rows.
+  At the top and bottom, it is in the 2 pixel gap between two rows, with no gap to the rows.
+  The ring follows the rows as the list scrolls.
+  `docs/design/move-feed/README.md` has the details and the renders.
+  The mark ends when the pointer leaves the sidebar, when it reaches a refused row, on a drop and on Escape.
+  While a drag runs, the dragged feed row shows its icon and its title at 70% opacity, and its count is unchanged.
+  A selected row, with the accent or the gray selection, is not dimmed and keeps its look.
+  The row is back at its look after the drop or the cancel.
+  No tooltip shows while a drag runs, so the cut-title tooltip of a sidebar row stays hidden.
   A drop outside a target, or Escape, changes nothing.
   A drag does not select the row, does not close the open article and does not move the pane focus.
   There is no confirmation and no undo.
@@ -1101,10 +1127,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built**: Move to Folder is a submenu on the context menu of a feed row, and in the Edit menu for the selected feed.
   It is the way to move a feed without a drag.
   The submenu lists the folders of the source of the feed in sidebar order, then "Unfiled" last.
+  The submenu has no separator before "Unfiled".
   Two folders can share a name, because an OPML import does not dedupe, and their entries keep the sidebar order.
   It always lists "Unfiled", also when the sidebar shows no row for it.
   The current folder of the feed is listed and shown disabled, so a feed in no folder shows "Unfiled" disabled.
   Choosing an entry moves the feed with the same rules as a drop on that folder.
+  The context menu of a feed row holds "Remove Feed", then "Move to Folder".
   The context menu acts on the row that the menu opened on, and does not change the selection.
   The Edit menu acts on the selected feed.
   The Edit item sits right after Remove Feed.
@@ -1114,7 +1142,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The move has no keyboard shortcut.
   It changes these lines.
   Menu bar: "Edit holds Rename Folder…, Remove Feed and Remove Source." reads "Edit holds Rename Folder…, Remove Feed, Move to Folder and Remove Source."
-  Sidebar: "The context menu of a row holds Remove Source, Rename Folder… or Remove Feed, by row kind." also lists Move to Folder on a feed row.
+  Sidebar: "The context menu of a row holds Remove Source, Rename Folder… or Remove Feed, by row kind." also lists Move to Folder, after Remove Feed, on a feed row.
   Actions: the list of actions gains Move to Folder.
   Toolbar: "Import OPML, Quit, Rename Folder, Remove Feed and Remove Source are in the menus only." reads "Import OPML, Quit, Rename Folder, Remove Feed, Move to Folder and Remove Source are in the menus only."
   Toolbar: "The context menu keeps the removal and rename items." reads "The context menu keeps the removal, rename and Move to Folder items."
