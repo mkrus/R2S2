@@ -1,0 +1,20 @@
+// The mix: B2's gutter star, A's view line, B's tile row of the star-unread look.
+import { Shell, SideStates, ViewStates, LongSide } from "common.slint";
+
+component D inherits Shell { design: 1; view-d: 0; }
+
+export component Main inherits D {}
+export component Unfocused inherits D { list-focused: false; side-focused: true; }
+// Show HN was read and is set unread while open: the dot, and the counts one higher than in Main.
+export component AfterUnread inherits D { selected: 2; bump: 1; }
+export component Starred inherits D { starred-selected: true; selected: 3; side-focused: true; list-focused: false; }
+export component StarredFocused inherits D { starred-selected: true; selected: 3; side-focused: false; list-focused: true; }
+export component Sources inherits D { sources: true; }
+export component Feed inherits D { feed-selected: true; selected: 0; }
+export component Narrow inherits D { narrow: true; selected: 3; }
+export component NarrowBar inherits D { narrow: true; selected: 3; bar-hover: true; }
+export component NarrowFeed inherits D { narrow: true; feed-selected: true; selected: 0; }
+export component Wide inherits D { wide: true; }
+export component Sides inherits SideStates { design: 1; }
+export component View inherits ViewStates { design: 0; }
+export component LongSideStates inherits LongSide {}

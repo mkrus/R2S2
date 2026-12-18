@@ -1,0 +1,713 @@
+// Shared pieces of the three star-unread designs.
+// Sample data only: no part of this file touches the app or its database.
+// The row, the selected rectangle and the link-span title are the chosen article-polish look.
+import { Palette, ListView } from "std-widgets.slint";
+
+export global Sel {
+    out property <color> accent: Palette.accent-background;
+    out property <color> text: root.accent.to-oklch().lightness > 0.58 ? #000000 : #ffffff;
+    out property <color> secondary: Palette.foreground.with-alpha(70%);
+    out property <color> unfocused: Palette.foreground.with-alpha(1).mix(Palette.background.with-alpha(1), 0.12);
+    out property <color> link: Palette.accent-background.mix(Palette.foreground, 0.7);
+}
+
+export struct ArtRow {
+    title: string,
+    feed: string,
+    letter: string,
+    tint: color,
+    // The text of the list row: the time for today, else the date, or empty with no date.
+    date: string,
+    // The date of the view: always the date, or empty with no date.
+    vdate: string,
+    summary: string,
+    read: bool,
+    starred: bool,
+}
+
+export global Sample {
+    out property <[ArtRow]> articles: [
+        { title: "Rust 1.94 released: let-chains in more places", feed: "Rust Blog", letter: "R", tint: #c2410c, date: "09:12", vdate: "Dec 18, 2026", summary: "The new release stabilizes let-chains in the 2024 edition and adds a faster linker on Linux.", read: false, starred: true },
+        { title: "Why the new Linux scheduler matters for desktop users", feed: "Ars Technica", letter: "A", tint: #b91c1c, date: "", vdate: "", summary: "A deep look at the EEVDF scheduler and what it changes for interactive workloads.", read: false, starred: true },
+        { title: "Show HN: A tiny RSS reader that runs in 2 MB of RAM", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 17, 2026", vdate: "Dec 17, 2026", summary: "I wrote a feed reader in C that fits in a floppy disk and still parses Atom.", read: true, starred: true },
+        { title: "Slint 1.20 brings tooltips and selectable styled text", feed: "Slint Blog", letter: "S", tint: #0e7490, date: "Dec 17, 2026", vdate: "Dec 17, 2026", summary: "This release adds a Tooltip element, selectable StyledText and a new menu API.", read: true, starred: true },
+        { title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere", feed: "Ars Technica", letter: "A", tint: #b91c1c, date: "Dec 15, 2026", vdate: "Dec 15, 2026", summary: "Publishers weigh in.", read: true, starred: false },
+        { title: "Ask HN: What do you use to keep up with blogs?", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 15, 2026", vdate: "Dec 15, 2026", summary: "Twelve years after Google Reader closed, people still disagree about the best answer.", read: false, starred: false },
+        { title: "Notes on a faster SQLite for small apps", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 12, 2026", vdate: "Dec 12, 2026", summary: "WAL mode, prepared statements and a few pragmas make most of the difference.", read: true, starred: false },
+    ];
+    // The same rows, after Mark as Unread on the open Show HN article.
+    out property <[ArtRow]> after: [
+        { title: "Rust 1.94 released: let-chains in more places", feed: "Rust Blog", letter: "R", tint: #c2410c, date: "09:12", vdate: "Dec 18, 2026", summary: "The new release stabilizes let-chains in the 2024 edition and adds a faster linker on Linux.", read: false, starred: true },
+        { title: "Why the new Linux scheduler matters for desktop users", feed: "Ars Technica", letter: "A", tint: #b91c1c, date: "", vdate: "", summary: "A deep look at the EEVDF scheduler and what it changes for interactive workloads.", read: false, starred: true },
+        { title: "Show HN: A tiny RSS reader that runs in 2 MB of RAM", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 17, 2026", vdate: "Dec 17, 2026", summary: "I wrote a feed reader in C that fits in a floppy disk and still parses Atom.", read: false, starred: true },
+        { title: "Slint 1.20 brings tooltips and selectable styled text", feed: "Slint Blog", letter: "S", tint: #0e7490, date: "Dec 17, 2026", vdate: "Dec 17, 2026", summary: "This release adds a Tooltip element, selectable StyledText and a new menu API.", read: true, starred: true },
+        { title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere", feed: "Ars Technica", letter: "A", tint: #b91c1c, date: "Dec 15, 2026", vdate: "Dec 15, 2026", summary: "Publishers weigh in.", read: true, starred: false },
+        { title: "Ask HN: What do you use to keep up with blogs?", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 15, 2026", vdate: "Dec 15, 2026", summary: "Twelve years after Google Reader closed, people still disagree about the best answer.", read: false, starred: false },
+        { title: "Notes on a faster SQLite for small apps", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 12, 2026", vdate: "Dec 12, 2026", summary: "WAL mode, prepared statements and a few pragmas make most of the difference.", read: true, starred: false },
+    ];
+    // The Hacker News feed: the list has no icons.
+    out property <[ArtRow]> feed: [
+        { title: "Show HN: A tiny RSS reader that runs in 2 MB of RAM", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 17, 2026", vdate: "Dec 17, 2026", summary: "I wrote a feed reader in C that fits in a floppy disk and still parses Atom.", read: true, starred: true },
+        { title: "Ask HN: What do you use to keep up with blogs?", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 15, 2026", vdate: "Dec 15, 2026", summary: "Twelve years after Google Reader closed, people still disagree about the best answer.", read: false, starred: false },
+        { title: "Notes on a faster SQLite for small apps", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 12, 2026", vdate: "Dec 12, 2026", summary: "WAL mode, prepared statements and a few pragmas make most of the difference.", read: true, starred: false },
+        { title: "Launch HN: A small tool for offline notes", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "", vdate: "", summary: "We built it for planes and trains.", read: true, starred: true },
+        { title: "The case for boring technology, ten years on", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 09, 2026", vdate: "Dec 09, 2026", summary: "A decade later, the idea of innovation tokens still holds up.", read: true, starred: false },
+    ];
+    // The Starred list: the last row was unstarred while open, and stays until the next selection.
+    out property <[ArtRow]> starred: [
+        { title: "Rust 1.94 released: let-chains in more places", feed: "Rust Blog", letter: "R", tint: #c2410c, date: "09:12", vdate: "Dec 18, 2026", summary: "The new release stabilizes let-chains in the 2024 edition and adds a faster linker on Linux.", read: false, starred: true },
+        { title: "Why the new Linux scheduler matters for desktop users", feed: "Ars Technica", letter: "A", tint: #b91c1c, date: "", vdate: "", summary: "A deep look at the EEVDF scheduler and what it changes for interactive workloads.", read: false, starred: true },
+        { title: "Show HN: A tiny RSS reader that runs in 2 MB of RAM", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 17, 2026", vdate: "Dec 17, 2026", summary: "I wrote a feed reader in C that fits in a floppy disk and still parses Atom.", read: true, starred: true },
+        { title: "Slint 1.20 brings tooltips and selectable styled text", feed: "Slint Blog", letter: "S", tint: #0e7490, date: "Dec 17, 2026", vdate: "Dec 17, 2026", summary: "This release adds a Tooltip element, selectable StyledText and a new menu API.", read: true, starred: true },
+        { title: "Notes on a faster SQLite for small apps", feed: "Hacker News", letter: "Y", tint: #ea580c, date: "Dec 12, 2026", vdate: "Dec 12, 2026", summary: "WAL mode, prepared statements and a few pragmas make most of the difference.", read: true, starred: false },
+    ];
+}
+
+component StarIcon inherits Image {
+    in property <bool> filled: true;
+    in property <color> tint;
+    source: root.filled ? @image-url("icons/star-filled.svg") : @image-url("icons/star.svg");
+    colorize: root.tint;
+    image-fit: contain;
+}
+
+component Dot inherits Rectangle {
+    in property <color> fill;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: fill;
+}
+
+// kind: 0 feed, 1 folder, 2 source. Offsets are those of feed_list.slint.
+component SideRow inherits Rectangle {
+    in property <string> text;
+    in property <int> kind: 0;
+    in property <int> indent: 0;
+    in property <bool> selected: false;
+    in property <bool> focused: false;
+    in property <bool> open: true;
+    in property <int> count: 0;
+    in property <string> letter: "";
+    in property <color> tint: #888888;
+    property <color> fg: root.selected && root.focused ? Sel.text : Palette.foreground;
+    property <color> sec: root.selected && root.focused ? Sel.text : Sel.secondary;
+    property <length> cx: 8px + (root.kind == 0 ? (root.indent - 1) * 12px + 38px : root.indent * 12px);
+    height: 32px;
+    Rectangle {
+        x: 6px;
+        y: 1px;
+        width: parent.width - 12px;
+        height: parent.height - 2px;
+        border-radius: 6px;
+        background: !root.selected ? transparent : root.focused ? Palette.accent-background : Sel.unfocused;
+    }
+
+    if root.kind != 0 : Image {
+        x: root.cx + 5px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: root.open ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+        colorize: root.sec;
+    }
+    if root.kind == 1 : Image {
+        x: root.cx + 28px;
+        y: 6px;
+        width: 20px;
+        height: 20px;
+        source: @image-url("icons/folder.svg");
+        colorize: root.sec;
+    }
+    if root.kind == 0 : Rectangle {
+        x: root.cx;
+        y: 6px;
+        width: 20px;
+        height: 20px;
+        border-radius: 5px;
+        background: root.tint;
+        Text { text: root.letter; font-size: 12px; font-weight: 700; color: #ffffff; }
+    }
+    Text {
+        x: root.cx + (root.kind == 0 ? 24px : root.kind == 1 ? 52px : 28px);
+        text: root.text;
+        font-size: root.kind == 2 ? 14px : 13px;
+        font-weight: root.kind == 2 ? 800 : 400;
+        vertical-alignment: center;
+        color: root.fg;
+    }
+    Text {
+        x: parent.width - self.width - 14px;
+        text: root.count > 0 ? "\{root.count}" : "";
+        font-size: 12px;
+        vertical-alignment: center;
+        color: root.sec;
+    }
+}
+
+// The fixed Starred row. style: 0 filled star, 1 star on a tile.
+component StarredRow inherits Rectangle {
+    in property <int> style: 0;
+    in property <bool> selected: false;
+    in property <bool> focused: false;
+    in property <int> count: 0;
+    property <color> fg: root.selected && root.focused ? Sel.text : Palette.foreground;
+    property <color> sec: root.selected && root.focused ? Sel.text : Sel.secondary;
+    height: 32px;
+    Rectangle {
+        x: 6px;
+        y: 1px;
+        width: parent.width - 12px;
+        height: parent.height - 2px;
+        border-radius: 6px;
+        background: !root.selected ? transparent : root.focused ? Palette.accent-background : Sel.unfocused;
+    }
+
+    // The tile and the text sit in the columns of a top-level folder: icon at 36, text at 60.
+    if root.style == 0 : StarIcon {
+        x: 36px;
+        y: 6px;
+        width: 20px;
+        height: 20px;
+        filled: true;
+        tint: root.fg;
+    }
+    // The tile alphas are those of SiteIcon: the text color at 12%, at 8% on a gray selection, Sel.text at 6% on the accent.
+    if root.style == 1 : Rectangle {
+        x: 36px;
+        y: 6px;
+        width: 20px;
+        height: 20px;
+        border-radius: 5px;
+        background: root.selected && root.focused ? Sel.text.with-alpha(6%) : Palette.foreground.with-alpha(root.selected ? 8% : 12%);
+        StarIcon {
+            width: 14px;
+            height: 14px;
+            filled: true;
+            tint: root.selected && root.focused ? Sel.text : Sel.secondary;
+        }
+    }
+    Text {
+        x: 60px;
+        text: "Starred";
+        font-size: 13px;
+        font-weight: 400;
+        vertical-alignment: center;
+        color: root.fg;
+    }
+    Text {
+        x: parent.width - self.width - 14px;
+        text: root.count > 0 ? "\{root.count}" : "";
+        font-size: 12px;
+        vertical-alignment: center;
+        color: root.sec;
+    }
+}
+
+component PaneHead inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    height: 52px;
+    background: Palette.alternate-background;
+    VerticalLayout {
+        alignment: center;
+        padding-left: 12px;
+        Text { text: root.title; font-size: 13px; font-weight: 700; color: Palette.foreground; }
+        Text { text: root.detail; font-size: 12px; color: Sel.secondary; }
+    }
+}
+
+// style: 0, 1 as StarredRow. sources: true shows source headers.
+// no-feeds: only the Starred row and the placeholder.
+export component Sidebar inherits Rectangle {
+    in property <bool> focused: false;
+    in property <int> style: 0;
+    in property <bool> sources: false;
+    in property <bool> no-feeds: false;
+    in property <bool> starred-selected: false;
+    in property <bool> feed-selected: false;
+    // 1 after Mark as Unread on a read article of Hacker News that is starred.
+    in property <int> bump: 0;
+    in property <int> starred-count: 2;
+    property <string> title-detail: "\{118 + root.bump} unread";
+    background: Palette.background;
+    VerticalLayout {
+        PaneHead { title: "Feeds"; detail: root.no-feeds ? "" : root.title-detail; }
+        Rectangle { height: 6px; }
+        StarredRow {
+            style: root.style;
+            selected: root.starred-selected;
+            focused: root.focused;
+            count: root.starred-count;
+        }
+
+        // The set-apart: a divider for 0, space only for 1.
+        Rectangle {
+            height: root.style == 1 ? 8px : 9px;
+            if root.style != 1 : Rectangle {
+                x: 12px;
+                y: 4px;
+                width: parent.width - 24px;
+                height: 1px;
+                background: Palette.border;
+            }
+        }
+
+        if root.no-feeds : Rectangle {
+            height: 40px;
+            Text {
+                x: 16px;
+                width: parent.width - 32px;
+                text: "No feeds yet. Use Add Feed or Import OPML.";
+                wrap: word-wrap;
+                font-size: 13px;
+                color: Sel.secondary;
+            }
+        }
+        if !root.no-feeds && !root.sources : VerticalLayout {
+            SideRow { kind: 1; indent: 0; text: "Tech"; count: 55 + root.bump; selected: !root.starred-selected && !root.feed-selected; focused: root.focused; }
+            SideRow { kind: 0; indent: 1; text: "Ars Technica"; count: 12; letter: "A"; tint: #b91c1c; }
+            SideRow { kind: 0; indent: 1; text: "Hacker News"; count: 41 + root.bump; letter: "Y"; tint: #ea580c; selected: root.feed-selected; focused: root.focused; }
+            SideRow { kind: 0; indent: 1; text: "Rust Blog"; count: 2; letter: "R"; tint: #c2410c; }
+            SideRow { kind: 1; indent: 0; text: "News"; count: 8; open: false; }
+        }
+        if !root.no-feeds && root.sources : VerticalLayout {
+            SideRow { kind: 2; indent: 0; text: "Local"; count: 0; }
+            SideRow { kind: 1; indent: 1; text: "Tech"; count: 55 + root.bump; selected: !root.starred-selected && !root.feed-selected; focused: root.focused; }
+            SideRow { kind: 0; indent: 2; text: "Ars Technica"; count: 12; letter: "A"; tint: #b91c1c; }
+            SideRow { kind: 0; indent: 2; text: "Hacker News"; count: 41 + root.bump; letter: "Y"; tint: #ea580c; selected: root.feed-selected; focused: root.focused; }
+            SideRow { kind: 2; indent: 0; text: "Feedbin"; count: 8; open: false; }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+// mark: 0 star after the date in the top line, 1 star in the dot gutter under the dot.
+export component ArtList inherits Rectangle {
+    in property <bool> focused: true;
+    in property <int> selected: 2;
+    in property <int> mark: 0;
+    // The width of the dot gutter: 20 pixels, as the spec.
+    in property <length> gutter: 20px;
+    in property <bool> icons: true;
+    // Draws the Fluent scrollbar as it is while the pointer is on it: a 14 pixel track, and a 6 pixel thumb 4 pixels from the edge.
+    in property <bool> bar-hover: false;
+    in property <[ArtRow]> rows: Sample.articles;
+    in property <string> head-title: "Tech";
+    in property <string> head-detail: "55 unread";
+    background: Palette.background;
+
+    VerticalLayout {
+        PaneHead { title: root.head-title; detail: root.head-detail; }
+        ListView {
+            for item[index] in root.rows : row := Rectangle {
+                property <bool> is-sel: index == root.selected;
+                property <bool> fsel: is-sel && root.focused;
+                property <color> fill: !is-sel ? transparent : root.focused ? Palette.accent-background : Sel.unfocused;
+                property <color> txt: fsel ? Sel.text : Palette.foreground;
+                property <color> sec: fsel ? Sel.text : Sel.secondary;
+                height: 90px;
+
+                Rectangle {
+                    x: 6px;
+                    y: 1px;
+                    width: parent.width - 12px;
+                    height: parent.height - 2px;
+                    border-radius: 6px;
+                    background: row.fill;
+                }
+
+                HorizontalLayout {
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    padding-left: 6px;
+                    padding-right: 12px;
+
+                    Rectangle {
+                        width: root.gutter;
+                        if !item.read : Dot {
+                            x: (parent.width - self.width) / 2;
+                            y: 4px;
+                            fill: row.fsel ? Sel.text : Palette.accent-background;
+                        }
+                        if root.mark == 1 && item.starred : StarIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: 19px;
+                            width: 12px;
+                            height: 12px;
+                            tint: row.sec;
+                        }
+                    }
+
+                    if root.icons : VerticalLayout {
+                        alignment: start;
+                        padding-right: 10px;
+                        Rectangle {
+                            width: 46px;
+                            height: 46px;
+                            border-radius: 8px;
+                            background: item.tint;
+                            Text { text: item.letter; font-size: 22px; font-weight: 700; color: #ffffff; }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 2px;
+                            height: 66px;
+                            HorizontalLayout {
+                                height: 16px;
+                                // The name takes what is left after the date, the star and an 8 pixel gap.
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    clip: true;
+                                    Text {
+                                        x: 0px;
+                                        width: max(0px, parent.width - 8px);
+                                        visible: parent.width >= 22px;
+                                        text: item.feed;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        color: row.sec;
+                                    }
+                                }
+
+                                Text { text: item.date; font-size: 12px; min-width: self.preferred-width; horizontal-stretch: 0; color: row.sec; }
+                                if root.mark == 0 && item.starred : Rectangle {
+                                    width: 18px;
+                                    horizontal-stretch: 0;
+                                    StarIcon {
+                                        x: 4px;
+                                        y: 1px;
+                                        width: 14px;
+                                        height: 14px;
+                                        tint: row.sec;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                clip: true;
+                                height: 48px;
+                                VerticalLayout {
+                                    alignment: start;
+                                    spacing: 2px;
+                                Text {
+                                    text: item.title;
+                                    wrap: word-wrap;
+                                    overflow: elide;
+                                    max-height: 48px;
+                                    font-size: 13px;
+                                    font-weight: item.read ? 400 : 700;
+                                    color: row.txt;
+                                }
+
+                                Text {
+                                    text: item.summary;
+                                    wrap: word-wrap;
+                                    overflow: elide;
+                                    font-size: 13px;
+                                    color: row.sec;
+                                }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.bar-hover : Rectangle {
+        x: root.width - 14px;
+        y: 52px;
+        width: 14px;
+        height: root.height - 52px;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: Palette.border;
+        background: Palette.alternate-background;
+        Rectangle {
+            x: 4px;
+            y: 12px;
+            width: 6px;
+            height: 150px;
+            border-radius: 3px;
+            background: Palette.foreground.with-alpha(55%);
+        }
+    }
+}
+
+// view: 0 text in the meta line, 1 chip at the right of the meta line, 2 star button.
+// The title is the link span, as chosen in article-polish. It has no star in its block.
+export component Reader inherits Rectangle {
+    in property <int> view: 0;
+    in property <bool> starred: true;
+    in property <bool> has-link: true;
+    in property <bool> compact: false;
+    in property <bool> force-hover: false;
+    in property <string> title: "Rust 1.94 released: let-chains in more places";
+    in property <string> vdate: "Dec 18, 2026";
+    background: Palette.background;
+
+    // The column is 680 pixels at most, centered, inside a 16 pixel padding, as article_view.slint.
+    HorizontalLayout {
+      x: 0px;
+      y: 0px;
+      width: root.width;
+      height: root.height;
+      alignment: center;
+      padding: 16px;
+      VerticalLayout {
+        width: min(680px, root.width - 32px);
+        spacing: 8px;
+        alignment: start;
+        StyledText {
+            text: root.has-link ? @markdown("**[\{root.title}](open)**") : @markdown("**\{root.title}**");
+            default-font-size: 20px;
+            default-color: Palette.foreground;
+            link-color: Sel.link;
+        }
+
+        HorizontalLayout {
+            spacing: 0px;
+            if root.vdate != "" : Text {
+                text: root.vdate;
+                font-size: 12px;
+                vertical-alignment: center;
+                color: Sel.secondary;
+            }
+
+            if root.view == 0 && root.starred : HorizontalLayout {
+                alignment: start;
+                horizontal-stretch: 0;
+                if root.vdate != "" : Text { text: " · "; font-size: 12px; vertical-alignment: center; color: Sel.secondary; }
+                Rectangle {
+                    width: 16px;
+                    StarIcon { x: 0px; width: 12px; height: 12px; tint: Sel.secondary; }
+                }
+                Text { text: "Starred"; font-size: 12px; vertical-alignment: center; color: Sel.secondary; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.view == 1 && root.starred : Rectangle {
+                width: chip.preferred-width;
+                height: 22px;
+                border-radius: 11px;
+                background: Palette.foreground.with-alpha(10%);
+                border-width: 1px;
+                border-color: Palette.foreground.with-alpha(55%);
+                chip := HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 10px;
+                    spacing: 4px;
+                    alignment: center;
+                    Rectangle {
+                        width: 12px;
+                        StarIcon { width: 12px; height: 12px; tint: Palette.foreground; }
+                    }
+                    Text { text: "Starred"; font-size: 12px; vertical-alignment: center; color: Palette.foreground; }
+                }
+            }
+            if root.view == 2 : Rectangle {
+                property <bool> hov: root.force-hover || ta.has-hover;
+                width: btn.preferred-width;
+                border-radius: 6px;
+                background: self.hov ? Palette.foreground.with-alpha(12%) : transparent;
+                btn := HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 10px;
+                    spacing: 5px;
+                    alignment: center;
+                    Rectangle {
+                        width: 14px;
+                        StarIcon { width: 14px; height: 14px; filled: root.starred; tint: Palette.foreground; }
+                    }
+                    Text { text: root.starred ? "Starred" : "Star"; font-size: 12px; vertical-alignment: center; color: Palette.foreground; }
+                }
+                ta := TouchArea { mouse-cursor: pointer; }
+            }
+        }
+
+        Rectangle { height: 1px; background: Palette.border; }
+        if !root.compact : Text {
+            wrap: word-wrap;
+            font-size: 15px;
+            color: Palette.foreground;
+            text: "The Rust team is happy to announce a new version of the language.\n\nLet-chains now work in more places, so a condition can mix `if let` and boolean tests without nesting. The linker change makes a clean build on Linux about a third faster.";
+        }
+      }
+    }
+}
+
+// The window of a design. The view shows the article of the selected row.
+// narrow: the minimum widths of the spec, 180 for the sidebar and 160 for the list.
+export component Shell inherits Window {
+    in property <int> design: 0;
+    // The list mark, the view mark and the sidebar row follow the design unless a mix sets them.
+    in property <int> list-d: root.design;
+    in property <int> view-d: root.design;
+    in property <int> side-d: root.design;
+    in property <bool> list-focused: true;
+    in property <bool> side-focused: false;
+    in property <bool> starred-selected: false;
+    in property <bool> feed-selected: false;
+    in property <int> selected: 3;
+    in property <bool> sources: false;
+    in property <bool> narrow: false;
+    in property <bool> wide: false;
+    in property <bool> bar-hover: false;
+    in property <int> bump: 0;
+    property <[ArtRow]> rows: root.starred-selected ? Sample.starred : root.feed-selected ? Sample.feed : root.bump == 1 ? Sample.after : Sample.articles;
+    preferred-width: root.narrow ? 650px : root.wide ? 1600px : 1000px;
+    preferred-height: 560px;
+    background: Palette.background;
+
+    HorizontalLayout {
+        Sidebar {
+            width: root.narrow ? 180px : 200px;
+            focused: root.side-focused;
+            style: root.side-d == 1 ? 1 : 0;
+            sources: root.sources;
+            starred-selected: root.starred-selected;
+            feed-selected: root.feed-selected;
+            bump: root.bump;
+            starred-count: 2 + (root.bump == 1 ? 1 : 0);
+        }
+
+        Rectangle { width: 1px; background: Palette.border; }
+
+        ArtList {
+            width: root.narrow ? 160px : 340px;
+            focused: root.list-focused;
+            selected: root.selected;
+            mark: root.list-d == 1 ? 1 : 0;
+            gutter: 20px;
+            icons: !root.feed-selected;
+            bar-hover: root.bar-hover;
+            rows: root.rows;
+            head-title: root.starred-selected ? "Starred" : root.feed-selected ? "Hacker News" : "Tech";
+            head-detail: root.starred-selected ? "\{2 + root.bump} unread" : root.feed-selected ? "\{41 + root.bump} unread" : "\{55 + root.bump} unread";
+        }
+
+        Rectangle { width: 1px; background: Palette.border; }
+
+        Reader {
+            view: root.view-d;
+            title: root.rows[root.selected].title;
+            vdate: root.rows[root.selected].vdate;
+            starred: root.rows[root.selected].starred;
+        }
+    }
+}
+
+// Four sidebars side by side, to show the Starred row in each case.
+component Caption inherits Text {
+    font-size: 11px;
+    color: Sel.secondary;
+}
+
+export component SideStates inherits Window {
+    in property <int> design: 0;
+    preferred-width: 880px;
+    preferred-height: 330px;
+    background: Palette.background;
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            Caption { text: "One source, selected, focused"; }
+            Caption { text: "Several sources, not selected"; }
+            Caption { text: "Selected, other pane focused"; }
+            Caption { text: "No feeds, no count"; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Sidebar { style: root.design == 1 ? 1 : 0; focused: true; starred-selected: true; }
+            Sidebar { style: root.design == 1 ? 1 : 0; focused: true; sources: true; starred-count: 0; }
+            Sidebar { style: root.design == 1 ? 1 : 0; focused: false; starred-selected: true; }
+            Sidebar { style: root.design == 1 ? 1 : 0; focused: true; no-feeds: true; starred-count: 0; }
+        }
+    }
+}
+
+// The article view in states, stacked.
+export component ViewStates inherits Window {
+    in property <int> design: 0;
+    preferred-width: 560px;
+    preferred-height: 700px;
+    background: Palette.background;
+    VerticalLayout {
+        padding: 8px;
+        spacing: 0px;
+        alignment: start;
+        Caption { text: "Starred, with link"; }
+        Reader { view: root.design; compact: true; height: 90px; }
+        Caption { text: "Not starred"; }
+        Reader { view: root.design; starred: false; compact: true; height: 90px; }
+        Caption { text: "Starred, long title, no link, no date"; }
+        Reader { view: root.design; has-link: false; vdate: ""; compact: true; height: 140px; title: "An extraordinarily long headline about the state of the open web and what it means for independent publishers everywhere"; }
+        Caption { text: "Starred, the narrowest view the spec allows (290 pixels)"; }
+        HorizontalLayout { alignment: start; Reader { view: root.design; compact: true; width: 290px; height: 130px; title: "Slint 1.20 brings tooltips and selectable styled text"; vdate: "Dec 17, 2026"; } }
+        if root.design == 2 : Caption { text: "Not starred, pointer on the button"; }
+        if root.design == 2 : Reader { view: 2; starred: false; force-hover: true; compact: true; height: 90px; }
+    }
+}
+
+component SideColumn inherits Rectangle {
+    in property <bool> pinned: false;
+    in property <length> scroll: 420px;
+    in property <bool> starred-selected: true;
+    background: Palette.background;
+    VerticalLayout {
+        PaneHead { title: "Feeds"; detail: "118 unread"; }
+        Rectangle { height: 6px; }
+        if root.pinned : StarredRow { style: 1; count: 2; selected: root.starred-selected; focused: true; }
+        if root.pinned : Rectangle { height: 8px; }
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            VerticalLayout {
+                y: -root.scroll;
+                height: 1400px;
+                alignment: start;
+                // In the list: the Starred row is the first 32 pixel row, with its gap inside it.
+                if !root.pinned : StarredRow { style: 1; count: 2; selected: root.starred-selected; focused: true; }
+                for n[i] in ["Ars Technica", "Hacker News", "Rust Blog", "Slint Blog", "LWN", "Phoronix", "Daring Fireball", "Julia Evans", "Dan Luu", "Simon Willison", "Fasterthanlime", "The Verge", "Ars Technica 2", "Hacker News 2", "Rust Blog 2", "Slint Blog 2", "LWN 2", "Phoronix 2", "Daring Fireball 2", "Julia Evans 2", "Dan Luu 2", "Simon Willison 2", "Fasterthanlime 2", "The Verge 2", "Last feed"] : SideRow {
+                    kind: 0;
+                    indent: 1;
+                    text: n;
+                    count: Math.mod(i * 3, 7);
+                    letter: "F";
+                    tint: Math.mod(i, 2) == 0 ? #b91c1c : #0e7490;
+                    selected: false;
+                    focused: true;
+                }
+            }
+        }
+    }
+}
+
+// The sidebar with the Starred row selected, in three states:
+// (a) in the list, not scrolled; (a) in the list, scrolled, so the row is gone; (b) pinned above the list, scrolled.
+export component LongSide inherits Window {
+    preferred-width: 660px;
+    preferred-height: 560px;
+    background: Palette.background;
+    HorizontalLayout {
+        spacing: 8px;
+        SideColumn { pinned: false; scroll: 0px; }
+        Rectangle { width: 1px; background: Palette.border; }
+        SideColumn { pinned: false; }
+        Rectangle { width: 1px; background: Palette.border; }
+        SideColumn { pinned: true; }
+    }
+    Text { x: 8px; y: 540px; text: "(a) in the list, not scrolled"; font-size: 11px; color: Sel.secondary; }
+    Text { x: 228px; y: 540px; text: "(a) scrolled: the row is gone"; font-size: 11px; color: Sel.secondary; }
+    Text { x: 448px; y: 540px; text: "(b) pinned, list scrolled"; font-size: 11px; color: Sel.secondary; }
+}
