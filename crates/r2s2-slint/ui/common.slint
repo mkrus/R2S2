@@ -22,6 +22,9 @@ export global DragApi {
     pure callback text-to-transfer(string) -> data-transfer;
     // Rust implements it in `app.rs`: true when the transfer comes from `text-to-transfer`.
     pure callback is-own-transfer(data-transfer) -> bool;
+    // Rust implements it in `app.rs`: the image at the pointer, from the feed icon or, with none, the glyph tile.
+    // The arguments are `has-icon`, the icon, the tile color and the glyph color.
+    pure callback feed-drag-image(bool, image, color, color) -> image;
 }
 
 // The centered text over a list that has no rows.

@@ -314,7 +314,7 @@ fn normalize(bytes: &[u8]) -> Result<Vec<u8>, IconError> {
     let icon = DynamicImage::from_decoder(decoder).map_err(|_| IconError::Decode)?;
     let mut icon = icon.to_rgba8();
     if icon.width() > ICON_SIDE || icon.height() > ICON_SIDE {
-        icon = shrink(icon);
+        icon = fit(icon, ICON_SIDE);
     }
 
     let mut png = Cursor::new(Vec::new());
@@ -324,9 +324,9 @@ fn normalize(bytes: &[u8]) -> Result<Vec<u8>, IconError> {
     Ok(png.into_inner())
 }
 
-/// Scales down to fit 128 by 128, keeping the aspect.
+/// Scales up or down to fit `side` by `side`, keeping the aspect.
 /// The filter runs on premultiplied colors, so transparent pixels leave no dark rim.
-fn shrink(mut icon: image::RgbaImage) -> image::RgbaImage {
+fn fit(mut icon: image::RgbaImage, side: u32) -> image::RgbaImage {
     for pixel in icon.pixels_mut() {
         let alpha = u16::from(pixel[3]);
         for channel in &mut pixel.0[..3] {
@@ -334,7 +334,7 @@ fn shrink(mut icon: image::RgbaImage) -> image::RgbaImage {
         }
     }
     let mut small = DynamicImage::ImageRgba8(icon)
-        .resize(ICON_SIDE, ICON_SIDE, image::imageops::FilterType::Lanczos3)
+        .resize(side, side, image::imageops::FilterType::Lanczos3)
         .to_rgba8();
     for pixel in small.pixels_mut() {
         let alpha = u16::from(pixel[3]);
@@ -344,6 +344,18 @@ fn shrink(mut icon: image::RgbaImage) -> image::RgbaImage {
         }
     }
     small
+}
+
+/// Scales straight RGBA pixels, up or down, to fit `side` by `side` with the aspect kept.
+/// Returns the new width, the new height and the new pixels.
+/// Returns `None` for an empty image, a zero side, or a buffer of the wrong length.
+pub fn fit_rgba(rgba: &[u8], width: u32, height: u32, side: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let expected = u64::from(width) * u64::from(height) * 4;
+    if side == 0 || width == 0 || height == 0 || expected != rgba.len() as u64 {
+        return None;
+    }
+    let scaled = fit(image::RgbaImage::from_raw(width, height, rgba.to_vec())?, side);
+    Some((scaled.width(), scaled.height(), scaled.into_raw()))
 }
 
 /// Builds an ICO file that holds only the largest entry of `ico`.
@@ -655,6 +667,39 @@ pub(crate) mod tests {
         for pixel in out.pixels().filter(|p| p[3] > 0) {
             seen_edge |= pixel[3] < 255;
             assert!(pixel.0[..3].iter().all(|&c| c >= 250), "{pixel:?}");
+        }
+        assert!(seen_edge);
+    }
+
+    #[test]
+    fn fit_rgba_gives_the_longest_side_up_or_down_with_the_aspect() {
+        let pixels = |w: u32, h: u32| rgba(w, h).into_raw();
+        let size = |w, h| fit_rgba(&pixels(w, h), w, h, 32).map(|(w, h, p)| (w, h, p.len()));
+        assert_eq!(size(128, 128), Some((32, 32, 32 * 32 * 4)));
+        assert_eq!(size(16, 16), Some((32, 32, 32 * 32 * 4)));
+        assert_eq!(size(128, 64), Some((32, 16, 32 * 16 * 4)));
+        assert_eq!(size(40, 80), Some((16, 32, 16 * 32 * 4)));
+    }
+
+    #[test]
+    fn fit_rgba_refuses_an_empty_image_a_zero_side_and_a_wrong_length() {
+        assert_eq!(fit_rgba(&[], 0, 0, 32), None);
+        assert_eq!(fit_rgba(&[0; 4], 1, 1, 0), None);
+        assert_eq!(fit_rgba(&[0; 7], 1, 2, 32), None);
+        assert_eq!(fit_rgba(&[0; 9], 1, 2, 32), None);
+    }
+
+    #[test]
+    fn fitting_to_32_leaves_no_dark_rim_at_a_transparent_edge() {
+        let image = image::RgbaImage::from_fn(128, 128, |x, _| {
+            if x < 64 { image::Rgba([255, 255, 255, 255]) } else { image::Rgba([0, 0, 0, 0]) }
+        });
+        let (width, height, out) = fit_rgba(image.as_raw(), 128, 128, 32).unwrap();
+        assert_eq!((width, height), (32, 32));
+        let mut seen_edge = false;
+        for pixel in out.as_chunks::<4>().0.iter().filter(|p| p[3] > 0) {
+            seen_edge |= pixel[3] < 255;
+            assert!(pixel[..3].iter().all(|&c| c >= 250), "{pixel:?}");
         }
         assert!(seen_edge);
     }

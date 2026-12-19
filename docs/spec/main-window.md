@@ -500,7 +500,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Inside the window, the toolkit shows its no-drop pointer over a refused target and everywhere outside an accepting target.
   That covers the article pane and the toolbar.
   The no-drop pointer is not an app mark.
-  There is no drag image.
+  While a drag runs, the pointer carries the icon of the dragged feed, 12 pixels below and to the right of it.
+  The longest side of the icon is 32 pixels, and the icon keeps its aspect.
+  A feed with no icon shows the feed glyph on a solid tile, in the colors of a plain sidebar row.
+  The icon goes away when the drag ends, also on Escape.
   While a feed is over a target, the target shows a mark.
   The mark covers the folder row and, while the folder is expanded, its feed rows.
   A collapsed folder and a folder with no feeds mark one row.

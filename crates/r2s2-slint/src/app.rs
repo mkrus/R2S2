@@ -1815,6 +1815,88 @@ pub fn connect_drag(window: &AppWindow) {
     api.on_is_own_transfer(|transfer| {
         transfer.user_data().is_some_and(|data| data.downcast_ref::<FeedDragMark>().is_some())
     });
+    api.on_feed_drag_image(|has_icon, icon, tile, glyph| feed_drag_image(has_icon, &icon, tile, glyph));
+}
+
+/// The longest side of the image at the pointer during a drag.
+const DRAG_IMAGE_SIDE: u32 = 32;
+/// The side of the glyph on the tile.
+const DRAG_GLYPH_SIDE: u32 = 18;
+/// The corner radius of the tile.
+const DRAG_TILE_RADIUS: f32 = 8.0;
+/// The glyph of a feed with no icon, as the sidebar row draws it.
+const FEED_GLYPH_SVG: &[u8] = include_bytes!("../ui/icons/lucide/rss.svg");
+
+/// The image at the pointer during a drag of a feed row.
+/// It is the icon scaled to fit 32 by 32, or, with no usable icon, the glyph on a tile.
+pub(crate) fn feed_drag_image(
+    has_icon: bool,
+    icon: &slint::Image,
+    tile: slint::Color,
+    glyph: slint::Color,
+) -> slint::Image {
+    has_icon.then(|| scaled_icon(icon)).flatten().unwrap_or_else(|| glyph_tile(tile, glyph))
+}
+
+/// The icon scaled to fit the drag image, or `None` when it gives no pixels.
+fn scaled_icon(icon: &slint::Image) -> Option<slint::Image> {
+    let pixels = icon.to_rgba8()?;
+    let (width, height, bytes) =
+        r2s2_core::feed::icon::fit_rgba(pixels.as_bytes(), pixels.width(), pixels.height(), DRAG_IMAGE_SIDE)?;
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
+    buffer.make_mut_bytes().copy_from_slice(&bytes);
+    Some(slint::Image::from_rgba8(buffer))
+}
+
+/// The glyph of a feed with no icon as straight RGBA pixels, black on transparent.
+fn glyph_pixels() -> Option<(u32, u32, Vec<u8>)> {
+    let pixels = slint::Image::load_from_svg_data(FEED_GLYPH_SVG).ok()?.to_rgba8()?;
+    r2s2_core::feed::icon::fit_rgba(pixels.as_bytes(), pixels.width(), pixels.height(), DRAG_GLYPH_SIDE)
+}
+
+/// How much of the pixel `(x, y)` the rounded tile covers, from 0 to 1.
+fn tile_coverage(x: u32, y: u32) -> f32 {
+    let half = DRAG_IMAGE_SIDE as f32 / 2.0;
+    let (dx, dy) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
+    let inner = half - DRAG_TILE_RADIUS;
+    let outside = ((dx - inner).max(0.0).powi(2) + (dy - inner).max(0.0).powi(2)).sqrt();
+    (0.5 - (outside - DRAG_TILE_RADIUS)).clamp(0.0, 1.0)
+}
+
+/// The glyph in the middle of a rounded tile.
+fn glyph_tile(tile: slint::Color, glyph: slint::Color) -> slint::Image {
+    let side = DRAG_IMAGE_SIDE;
+    let mask = glyph_pixels();
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(side, side);
+    let bytes = buffer.make_mut_bytes();
+    for y in 0..side {
+        for x in 0..side {
+            let cover = tile_coverage(x, y) * f32::from(tile.alpha()) / 255.0;
+            let mut pixel = [
+                f32::from(tile.red()) * cover,
+                f32::from(tile.green()) * cover,
+                f32::from(tile.blue()) * cover,
+                255.0 * cover,
+            ];
+            if let Some((width, height, mask)) = &mask {
+                let (left, top) = ((side - width) / 2, (side - height) / 2);
+                if (left..left + width).contains(&x) && (top..top + height).contains(&y) {
+                    let at = (((y - top) * width + (x - left)) * 4 + 3) as usize;
+                    let ink = f32::from(mask[at]) / 255.0 * f32::from(glyph.alpha()) / 255.0;
+                    let rgb = [glyph.red(), glyph.green(), glyph.blue()].map(f32::from);
+                    for (channel, value) in pixel.iter_mut().enumerate() {
+                        let over = if channel < 3 { rgb[channel] * ink } else { 255.0 * ink };
+                        *value = over + *value * (1.0 - ink);
+                    }
+                }
+            }
+            let at = ((y * side + x) * 4) as usize;
+            for (channel, value) in pixel.iter().enumerate() {
+                bytes[at + channel] = value.round() as u8;
+            }
+        }
+    }
+    slint::Image::from_rgba8_premultiplied(buffer)
 }
 
 /// Connect the pane width model to the window, and the Reset Pane Widths item.
@@ -11417,7 +11499,7 @@ mod tests {
     }
 
     #[test]
-    fn the_drag_allows_move_only_and_sets_no_image() {
+    fn the_drag_allows_move_only() {
         let (f, _) = drag_fixture();
         let feed_rows: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_id(&f.window, "FeedList::row")
             .collect();
@@ -11427,17 +11509,212 @@ mod tests {
         }
     }
 
+    /// Makes each image that the dragged rows ask for show up in the list that it returns.
+    fn record_drag_images(window: &AppWindow) -> Rc<RefCell<Vec<slint::Image>>> {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        window.global::<crate::DragApi>().on_feed_drag_image({
+            let seen = seen.clone();
+            move |has_icon, icon, tile, glyph| {
+                let image = feed_drag_image(has_icon, &icon, tile, glyph);
+                seen.borrow_mut().push(image.clone());
+                image
+            }
+        });
+        seen
+    }
+
+    fn drag_row_property(window: &AppWindow, row: usize, name: &str) -> String {
+        i_slint_backend_testing::ElementHandle::find_by_element_id(window, "FeedList::row")
+            .nth(row)
+            .unwrap()
+            .testable_property_value(name)
+            .unwrap()
+            .to_string()
+    }
+
+    fn solid_icon(width: u32, height: u32, rgba: [u8; 4]) -> slint::Image {
+        let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
+        for pixel in buffer.make_mut_bytes().as_chunks_mut::<4>().0 {
+            *pixel = rgba;
+        }
+        slint::Image::from_rgba8(buffer)
+    }
+
+    /// The straight RGBA pixel of an image.
+    fn pixel_of(image: &slint::Image, x: u32, y: u32) -> [u8; 4] {
+        let pixels = image.to_rgba8().expect("the image has pixels");
+        let at = ((y * pixels.width() + x) * 4) as usize;
+        pixels.as_bytes()[at..at + 4].try_into().unwrap()
+    }
+
+    fn near(a: [u8; 4], b: [u8; 4]) -> bool {
+        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2)
+    }
+
     #[test]
-    fn the_drag_image_stays_unset() {
+    fn a_dragged_feed_with_an_icon_carries_it_with_its_longest_side_at_32_pixels() {
+        let cases = [((128, 128), (32, 32)), ((16, 16), (32, 32)), ((128, 64), (32, 16)), ((40, 80), (16, 32))];
+        for ((width, height), (want_width, want_height)) in cases {
+            let (f, w) = drag_fixture();
+            let seen = record_drag_images(&f.window);
+            let color = [200, 30, 30, 255];
+            f.state.borrow_mut().set_icon(w.a, Some(solid_icon(width, height, color)));
+            let from = row_of_feed(&f.state.borrow(), w.a);
+
+            let (x, y) = row_point(&f.window, from);
+            crate::ui_test::start_drag(&f.window, x, y);
+
+            let size = |name| drag_row_property(&f.window, from, name).parse::<u32>().unwrap();
+            assert_eq!((size("drag-image-width"), size("drag-image-height")), (want_width, want_height), "{width}x{height}");
+            let image = seen.borrow().last().cloned().expect("the row asked for the image");
+            assert!(near(pixel_of(&image, want_width / 2, want_height / 2), color), "{width}x{height}: the icon, not a tile");
+        }
+    }
+
+    #[test]
+    fn a_dragged_feed_with_no_icon_carries_the_glyph_on_an_opaque_tile_in_light_and_in_dark() {
+        use slint::language::ColorScheme::{Dark, Light};
+        let mut tiles = Vec::new();
+        for scheme in [Light, Dark] {
+            let (f, w) = drag_fixture();
+            f.window.global::<crate::Palette>().set_color_scheme(scheme);
+            let seen = record_drag_images(&f.window);
+            let from = row_of_feed(&f.state.borrow(), w.u);
+
+            let (x, y) = row_point(&f.window, from);
+            crate::ui_test::start_drag(&f.window, x, y);
+
+            assert_eq!(drag_row_property(&f.window, from, "drag-image-width"), "32");
+            assert_eq!(drag_row_property(&f.window, from, "drag-image-height"), "32");
+            let image = seen.borrow().last().cloned().expect("the row asked for the image");
+            let palette = f.window.global::<crate::Palette>();
+            let channels = |c: slint::Color| [c.red(), c.green(), c.blue()].map(f32::from);
+            let (fg, bg) = (channels(palette.get_foreground().color()), channels(palette.get_background().color()));
+            let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|i| (a[i] * t + b[i] * (1.0 - t)).round() as u8);
+            let tile = mix(fg, bg, 0.12);
+            let tile = [tile[0], tile[1], tile[2], 255];
+            assert!(near(pixel_of(&image, 3, 16), tile), "{scheme:?}: the tile is the plain row color and opaque");
+            assert!(near(pixel_of(&image, 16, 0), tile), "{scheme:?}: the tile reaches its edge");
+            assert_eq!(pixel_of(&image, 0, 0)[3], 0, "{scheme:?}: the corner is round");
+            let ink = mix(fg, [tile[0], tile[1], tile[2]].map(f32::from), 0.7);
+            let ink = [ink[0], ink[1], ink[2], 255];
+            let mut glyph_pixels = 0;
+            for y in 0..32 {
+                for x in 0..32 {
+                    glyph_pixels += u32::from(near(pixel_of(&image, x, y), ink));
+                }
+            }
+            assert!(glyph_pixels >= 4, "{scheme:?}: the glyph shows in the secondary color, {glyph_pixels}");
+            assert_eq!(pixel_of(&image, 16, 16)[3], 255, "{scheme:?}: the center is opaque");
+            tiles.push(tile);
+        }
+        assert_ne!(tiles[0], tiles[1], "the tile follows the theme");
+    }
+
+    #[test]
+    fn an_icon_that_gives_no_pixels_falls_back_to_the_glyph_tile() {
+        let (f, w) = drag_fixture();
+        let seen = record_drag_images(&f.window);
+        f.state.borrow_mut().set_icon(w.a, Some(slint::Image::default()));
+        assert!(f.state.borrow().feed_model.row_data(row_of_feed(&f.state.borrow(), w.a)).unwrap().has_icon);
+        let from = row_of_feed(&f.state.borrow(), w.a);
+
+        let (x, y) = row_point(&f.window, from);
+        crate::ui_test::start_drag(&f.window, x, y);
+
+        assert_eq!(drag_row_property(&f.window, from, "drag-image-width"), "32");
+        let image = seen.borrow().last().cloned().unwrap();
+        assert_eq!(pixel_of(&image, 3, 16)[3], 255, "a tile");
+        assert_eq!(pixel_of(&image, 0, 0)[3], 0, "a round tile");
+    }
+
+    #[test]
+    fn the_icon_sits_12_pixels_below_and_to_the_right_of_the_pointer() {
         let (f, w) = drag_fixture();
         let from = row_of_feed(&f.state.borrow(), w.a);
         let (x, y) = row_point(&f.window, from);
         crate::ui_test::start_drag(&f.window, x, y);
-        let rows = i_slint_backend_testing::ElementHandle::find_by_element_id(&f.window, "FeedList::row")
-            .collect::<Vec<_>>();
-        for row in rows {
-            assert_eq!(row.testable_property_value("drag-has-image").unwrap(), "false");
+
+        assert_eq!(drag_row_property(&f.window, from, "drag-image-offset-x"), "-12");
+        assert_eq!(drag_row_property(&f.window, from, "drag-image-offset-y"), "-12");
+    }
+
+    #[test]
+    fn escape_and_a_sidebar_reload_remove_the_icon_of_a_drag_inside_the_window() {
+        let rows_dragging_with_an_image = |f: &MenuFixture| {
+            let rows = i_slint_backend_testing::ElementHandle::find_by_element_id(&f.window, "FeedList::row").count();
+            (0..rows)
+                .filter(|&row| {
+                    drag_row_property(&f.window, row, "is-dragging") == "true"
+                        && drag_row_property(&f.window, row, "drag-has-image") == "true"
+                })
+                .count()
+        };
+        for ending in ["escape", "reload"] {
+            let (f, w) = drag_fixture();
+            let (a, tech) = {
+                let s = f.state.borrow();
+                (row_of_feed(&s, w.a), row_of_folder(&s, w.tech))
+            };
+            drag_over(&f.window, a, tech);
+            assert_eq!(drag_row_property(&f.window, a, "drag-has-image"), "true", "{ending}: the icon shows in the drag");
+            assert_eq!(rows_dragging_with_an_image(&f), 1, "{ending}");
+
+            match ending {
+                "escape" => crate::ui_test::press_key(&f.window, slint::platform::Key::Escape),
+                _ => f.window.invoke_folder_toggled(w.tech as i32),
+            }
+
+            assert_eq!(dragged_feed(&f.window), -1, "{ending}");
+            assert_eq!(rows_dragging_with_an_image(&f), 0, "{ending}: no dragging row keeps its image");
         }
+    }
+
+    #[test]
+    fn a_new_icon_of_the_feed_shows_at_the_next_drag() {
+        let (f, w) = drag_fixture();
+        let seen = record_drag_images(&f.window);
+        let (from, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.a), row_of_folder(&s, w.tech))
+        };
+        drag_over(&f.window, from, tech);
+        assert_eq!(drag_row_property(&f.window, from, "drag-image-height"), "32");
+        let glyph = seen.borrow().last().cloned().unwrap();
+        assert_eq!(pixel_of(&glyph, 0, 0)[3], 0, "the glyph tile");
+        crate::ui_test::pointer_release(&f.window, 0.0, 0.0);
+        assert_eq!(dragged_feed(&f.window), -1);
+
+        f.state.borrow_mut().set_icon(w.a, Some(solid_icon(128, 64, [10, 200, 10, 255])));
+        let (x, y) = row_point(&f.window, from);
+        crate::ui_test::start_drag(&f.window, x, y);
+
+        assert_eq!(drag_row_property(&f.window, from, "drag-image-height"), "16", "the new icon, not the old image");
+        let image = seen.borrow().last().cloned().unwrap();
+        assert!(near(pixel_of(&image, 16, 8), [10, 200, 10, 255]));
+    }
+
+    #[test]
+    fn the_drag_image_is_built_only_for_the_dragged_row_and_only_when_a_drag_reads_it() {
+        let (f, w) = drag_fixture();
+        let seen = record_drag_images(&f.window);
+        crate::ui_test::show(&f.window);
+        let rows = i_slint_backend_testing::ElementHandle::find_by_element_id(&f.window, "FeedList::row").count();
+        for row in 0..rows {
+            let (x, y) = row_point(&f.window, row);
+            crate::ui_test::pointer_move(&f.window, x, y);
+        }
+        assert_eq!(seen.borrow().len(), 0, "no image while nobody drags");
+
+        let a = row_of_feed(&f.state.borrow(), w.a);
+        assert_eq!(drag_row_property(&f.window, a, "drag-has-image"), "true", "a native drag reads it before it starts");
+        seen.borrow_mut().clear();
+        let tech = row_of_folder(&f.state.borrow(), w.tech);
+        drag_over(&f.window, a, tech);
+        let _ = drag_row_property(&f.window, a, "drag-has-image");
+
+        let built = seen.borrow().len();
+        assert!((1..=2).contains(&built), "one image for the dragged row: {built}");
     }
 
     #[test]

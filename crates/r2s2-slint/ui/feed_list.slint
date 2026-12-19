@@ -156,12 +156,25 @@ export component FeedList {
                         @testable out property <int> title-weight: item.kind == SidebarKind.source ? 800 : 400;
                         @testable out property <bool> drag-moves-only: drag-area.allow-move && !drag-area.allow-copy && !drag-area.allow-link;
                         @testable out property <bool> drag-has-image: drag-area.drag-image.width > 0;
+                        @testable out property <int> drag-image-width: drag-area.drag-image.width;
+                        @testable out property <int> drag-image-height: drag-area.drag-image.height;
+                        @testable out property <float> drag-image-offset-x: drag-area.drag-image-offset-x;
+                        @testable out property <float> drag-image-offset-y: drag-area.drag-image-offset-y;
+                        @testable out property <bool> is-dragging: drag-area.dragging;
                         @testable out property <length> title-size: item.kind == SidebarKind.source ? 14px : 13px;
 
                         // The dragged feed row shows its icon and its title dimmer, unless it is selected.
                         // The row's own drag state keeps the dim from lasting when a scroll destroyed the row before the drag ended.
                         // The id ends the dim on Escape, before the button is released.
                         property <float> body-opacity: item.id == root.dragged-feed-id && drag-area.dragging && !is-selected ? 0.7 : 1.0;
+
+                        // The icon at the pointer, or no image when this row is not the dragged one.
+                        // A native drag reads the image before `dragging` is true, so the image shows then too.
+                        // The id ends the image on Escape, before the button is released.
+                        property <image> no-image;
+                        property <image> drag-picture: drag-area.dragging && item.id != root.dragged-feed-id
+                            ? row.no-image
+                            : DragApi.feed-drag-image(item.has-icon, item.icon, Sel.unfocused, Sel.secondary);
 
                         // A source or a folder row has a chevron.
                         property <bool> has-chevron: item.kind == SidebarKind.source || item.kind == SidebarKind.folder;
@@ -234,6 +247,10 @@ export component FeedList {
                                 enabled: item.kind == SidebarKind.feed;
                                 allow-move: true;
                                 data: DragApi.text-to-transfer(item.url);
+                                drag-image: row.drag-picture;
+                                // The image sits 12 pixels below and to the right of the pointer.
+                                drag-image-offset-x: -12;
+                                drag-image-offset-y: -12;
                                 changed dragging => {
                                     if (self.dragging) {
                                         root.dragged-feed-id = item.id;
