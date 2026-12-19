@@ -33,9 +33,11 @@ Each gap below is known and open.
   No check ran on Linux.
   - The rounded selected row of the article list.
   - The title of the article view with a link.
-- The screenshots in `docs/screenshots/` show the window as it was before the unread filter and the article polish.
+  - The star in a row, the Starred row and the Star button.
+- The screenshots in `docs/screenshots/` show the window as it was before the unread filter, the article polish and the stars.
   The old toolbar has a Mark All Read button, and the old headers have one line.
   The old article list has a square selected row, and the old article title has no link look.
+  The old sidebar has no Starred row, the old rows have no star, and the old article view has no Star button.
 - Tooltip colors come from the style.
   The contrast of the rendered tooltip is not checked.
   `docs/design/main-window-cleanup/README.md` measured a drawing of it.
@@ -98,9 +100,9 @@ Each gap below is known and open.
 
 ## Menus
 
-- On macOS, the menu bar shows only the r2s2 app menu while the Add Feed or Rename Folder dialog has focus.
+- On macOS, the menu bar shows only the r2s2 app menu while the Add Feed, Rename Folder or Remove dialog has focus.
   Slint gives each window its own menu bar, and each dialog is a window with no `MenuBar`.
   A native macOS app keeps its menus while a dialog is open, and disables the items that do not apply.
-- The owner check that N, L, O and Return do not act on the article from a dialog text field ran on macOS only.
+- The owner check that N, L, O, S, U and Return do not act on the article from a dialog text field ran on macOS only.
   It passes because the Article menu is gone while a dialog has focus.
   If Slint keeps the main menu while a dialog has focus, the check must run again.
