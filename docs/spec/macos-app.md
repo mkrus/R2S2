@@ -18,6 +18,9 @@ Code: `crates/r2s2-slint/Cargo.toml`, `crates/r2s2-slint/icon/` and `README.md`.
 - The bundle version is the workspace version in `Cargo.toml`.
   `CFBundleShortVersionString` equals it, and the table holds no version of its own.
 - The app has no `.dmg` file and no Linux icon.
+- The Dock, Finder and the title of the app menu show the name "R2S2".
+  The About panel shows the icon, the name and the version.
+  The build time follows the version in brackets, because it is `CFBundleVersion`.
 
 ### Signing
 
@@ -32,6 +35,7 @@ Code: `crates/r2s2-slint/Cargo.toml`, `crates/r2s2-slint/icon/` and `README.md`.
 - The icon is an `.icns` file, `crates/r2s2-slint/icon/R2S2.icns`.
   It has one look for the light and the dark appearance.
   `Info.plist` has `CFBundleIconFile` set to `R2S2.icns`, and `Contents/Resources` holds the file.
+- The bundle shows the icon in the Dock and in Finder.
 - The icon art belongs to the project.
   It shows a white R with a small orange feed symbol at its foot, on a dark slate tile.
   The drawing is in [the app icon design page](../design/app-icon/README.md), as draft D.
@@ -59,24 +63,15 @@ Code: `crates/r2s2-slint/Cargo.toml`, `crates/r2s2-slint/icon/` and `README.md`.
 
 - The data path comes from the home folder, not from the place of the binary.
   On macOS the database is in the `R2S2` folder of `~/Library/Application Support`.
+- The bundle opens the same database as the plain binary, so it shows the same feeds.
+  The data folder does not change.
 
 ### App menu
 
 - Slint's winit backend adds the macOS app menu, with a default About item.
+  The item opens the standard About panel, which takes its name, version and icon from the bundle.
   The app sets no text for it.
 
 ## Planned
 
-### Bundle
-
-- **Not built:** The Dock, Finder and the title of the app menu show the name "R2S2".
-  The About panel shows the name and the version.
-
-### Data
-
-- **Not built:** The bundle opens the same database as the plain binary, so it shows the feeds that exist now.
-  The data folder does not change.
-
-### Icon
-
-- **Not built:** The bundle shows the icon in the Dock and in Finder.
+No rule is planned.
