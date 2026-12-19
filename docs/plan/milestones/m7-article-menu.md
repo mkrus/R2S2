@@ -375,7 +375,7 @@ Files: `ui/types.slint`, `ui/article_list.slint`, `ui/main.slint`, `src/app.rs`,
   Two plain functions do the work: `changed_feeds(old, new) -> HashSet<i64>`, the symmetric difference, and `rows_of_feeds(rows, feeds) -> Vec<usize>`.
   It writes first and notifies after, as Part 2 says for `set_read_many`.
   A test cannot see a notification, so the tests assert the results of these functions and the row data that `row_data` gives after `refresh`.
-  A count that goes from 5 to 4 gives equal sets, so `changed_feeds` is empty and no row is notified.
+  A count that goes from 5 to 4 gives equal sets, so `changed_feeds` is empty, and no row is read or notified.
   No other function writes the set.
   So the batch setter of step 2, `set_feed_unread`, `reload_sidebar` and the sync path need no code for it.
   A feed can fall to zero through Mark Below, through Mark All Read on a folder, or through the sync.
@@ -384,8 +384,8 @@ Files: `ui/types.slint`, `ui/article_list.slint`, `ui/main.slint`, `src/app.rs`,
   `on_folder_toggled` and `on_source_toggled` call `reload_sidebar` and then no `refresh`.
   Step 4 gives each of them a `refresh`, with the window it already holds, so that a count that `reload_sidebar` re-reads reaches the rows.
   `ArticleRows::load` keeps its signature, so its callers and the two tests that call `rows.load(…)` do not change.
-  `AppState::action_inputs` computes `open_feed_unread` from the same `feeds_with_unread()`.
-  So one function gives the flag of the row and the state of the action.
+  `AppState::action_inputs` reads the count of one feed in `feed_unread` for `open_feed_unread`, with the same test: above zero.
+  So one map gives the flag of the row and the state of the action.
   If the set is empty at the first list load, the first `refresh` fills it, and a test covers the start.
 - Window.
   `callback mark-feed-read(int)` takes an article id.
