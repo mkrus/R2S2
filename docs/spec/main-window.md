@@ -40,10 +40,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   If the keyboard focus is in the sidebar or in the first splitter, it moves to the article list.
   Showing the sidebar leaves the focused pane and the keyboard focus as they are.
   That holds for the View item, Control+Alt+S and the Sidebar button.
-  "Select “<feed>” in Sidebar" makes the sidebar the focused pane.
+  "Select “<feed>” in Sidebar" and Add Feed make the sidebar the focused pane.
 - The sidebar can hide.
   The View item, Control+Alt+S and the Sidebar button of the toolbar hide and show it.
-  "Select “<feed>” in Sidebar" also shows the sidebar.
+  "Select “<feed>” in Sidebar" and Add Feed also show the sidebar.
 - Hiding and showing the sidebar animate.
   The sidebar width goes to 0, or back to its shown width, in about 180 milliseconds with an ease-out curve.
   The article list and the article view slide along with the edge of the sidebar.
@@ -354,7 +354,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A click on a chevron opens no article.
   A click makes the sidebar the focused pane, and the article that opens does not move the pane focus.
 - A selection of a sidebar row, by a click or a key step, closes the open article first.
-  "Select “<feed>” in Sidebar" is such a selection too.
+  "Select “<feed>” in Sidebar" and Add Feed make such a selection too.
 - A key step that moves selects the row and shows its list, and a step that cannot move does nothing.
   A step that cannot move is not a selection.
   It does not select the row again, does not load the list again, and does not close the open article.
@@ -981,9 +981,18 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   That is the selected folder, or the folder of the selected feed.
   With nothing selected, or with the Starred row, a source or the "Unfiled" folder selected, the feed goes to "Unfiled".
   It also goes to "Unfiled" when the selected feed is in no folder.
-  Add Feed selects no row.
+- After Add Feed saves a feed address, the window selects the feed that the address names, as a click on its feed row does.
+  This holds for a new feed and for a feed that the app already has.
+  The folder of the feed opens and stays open, and so does its source while the sidebar shows source headers.
+  The sidebar scrolls to the row, and the open article closes first.
+  A feed that the app already has stays in its folder, and no message shows.
+  It opens its first unread article, which becomes read.
+  A new feed opens no article, because its articles arrive after the selection.
+  A feed that no source lists has no row in the sidebar, and Add Feed does not select it.
 - Add Feed refuses an address that does not start with `http://` or `https://`, after it trims the white space.
   Nothing changes on screen, and the app logs a warning.
+  A save that fails selects nothing and changes nothing on screen either, and the app logs a warning.
+  An OPML import selects nothing.
 - A feed that the app already has is a feed whose stored URL is the same text as the address, without the white space around it.
   The feed table has a `UNIQUE` constraint on the URL.
   Such a feed keeps its folder, and Add Feed fetches it again.
@@ -1193,13 +1202,4 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-- **Not built:** After Add Feed saves a feed address, the window selects the feed that the address names, as a click on its feed row does.
-  This holds for a new feed and for a feed that the app already has.
-  A feed that the app already has stays in its folder, and no message shows.
-  The Sidebar section states a click on a feed row, and the Article list section states "Select “<feed>” in Sidebar".
-  The selection runs the rules of "Select “<feed>” in Sidebar", and the open article closes first.
-  A new feed opens no article, because its articles arrive after the selection.
-  An address that Add Feed refuses selects nothing and changes nothing on screen.
-  A save that fails selects nothing and changes nothing on screen, and the app logs a warning.
-  An OPML import selects nothing.
-  The line "Add Feed selects no row" in Behavior > Refresh changes when this rule lands.
+No rule is planned.

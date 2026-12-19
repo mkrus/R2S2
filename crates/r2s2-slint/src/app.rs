@@ -305,13 +305,13 @@ impl AppState {
         if folder_shut {
             match self.store.set_folder_expanded(folder_id, true) {
                 Ok(()) => changed = true,
-                Err(e) => log::warn!("select_in_sidebar: expand folder {folder_id}: {e}"),
+                Err(e) => log::warn!("expand_to_feed: folder {folder_id}: {e}"),
             }
         }
         if source_shut {
             match self.store.set_source_expanded(source_id, true) {
                 Ok(()) => changed = true,
-                Err(e) => log::warn!("select_in_sidebar: expand source {source_id}: {e}"),
+                Err(e) => log::warn!("expand_to_feed: source {source_id}: {e}"),
             }
         }
         if changed {
@@ -1289,21 +1289,35 @@ fn connect_move_feed(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 /// Add a feed by its URL in the folder of the selection, and ask the sync loop to fetch it.
+/// Then select the feed, as a click on its row does.
 /// An empty URL does nothing.
 fn add_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, url: &str) {
     if url.is_empty() {
         return;
     }
-    let mut s = state.borrow_mut();
-    let folder_id = current_folder_id(&s);
-    match core_add_feed(url, folder_id, &s.store) {
-        Ok(_) => {
-            s.reload_sidebar();
-            window.invoke_cancel_drag();
-            s.send_command(SyncCommand::AddFeed(url.to_string()));
-            ui_state::refresh(window, &s);
+    let listed_id = {
+        let mut s = state.borrow_mut();
+        let folder_id = current_folder_id(&s);
+        match core_add_feed(url, folder_id, &s.store) {
+            Ok(id) => {
+                s.reload_sidebar();
+                let listed = s.listed_feed(id).is_some();
+                if listed {
+                    s.expand_to_feed(id);
+                }
+                window.invoke_cancel_drag();
+                s.send_command(SyncCommand::AddFeed(url.to_string()));
+                ui_state::refresh(window, &s);
+                listed.then_some(id)
+            }
+            Err(e) => {
+                log::warn!("add_feed: {e}");
+                None
+            }
         }
-        Err(e) => log::warn!("add_feed: {e}"),
+    };
+    if let Some(id) = listed_id {
+        window.invoke_select_feed_from_menu(id as i32);
     }
 }
 
@@ -15892,5 +15906,239 @@ mod tests {
             assert_eq!(*calls.borrow(), opened, "{guid}: Open in Browser acts on the stored link");
             assert_eq!(pasted_text(), if link_ok { new_link } else { clipboard.as_str() }, "{guid}: Copy Article URL acts on the stored link");
         }
+    }
+
+    // ── Select the feed after Add Feed ──
+
+    const NEW_URL: &str = "https://new.example/feed";
+
+    /// The `drag_fixture` world with its folders closed, so that a row hides in a folder.
+    fn add_fixture() -> (MenuFixture, MoveWorld) {
+        let (f, w) = drag_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            for folder in [w.news, w.tech] {
+                s.store.set_folder_expanded(folder, false).unwrap();
+            }
+            s.reload_sidebar();
+        }
+        ui_state::refresh(&f.window, &f.state.borrow());
+        (f, w)
+    }
+
+    fn feed_of_url(s: &AppState, url: &str) -> Option<i64> {
+        s.store.get_feeds().unwrap().into_iter().find(|f| f.url == url).map(|f| f.id)
+    }
+
+    fn folder_open(s: &AppState, folder: i64) -> bool {
+        s.store.get_folder_expanded(folder).unwrap()
+    }
+
+    /// The selection, the open article and the feed count, as the state, the window and the store hold them.
+    fn add_snapshot(f: &MenuFixture) -> (Selection, Option<i64>, i32, i32, Vec<Option<String>>, usize) {
+        let s = f.state.borrow();
+        let saved = ["selected_feed_id", "selected_folder_id", "selected_source_id", "selected_article_id", "selected_starred"]
+            .into_iter()
+            .map(|key| s.store.session_load(key).unwrap())
+            .collect();
+        let (feed, article) = (f.window.get_selected_feed_id(), f.window.get_selected_article_id());
+        (s.selected.clone(), s.selected_article, feed, article, saved, s.store.get_feeds().unwrap().len())
+    }
+
+    #[test]
+    fn add_feed_opens_the_folder_and_selects_the_new_feed_with_no_article_open() {
+        let (f, w) = add_fixture();
+        f.window.invoke_folder_selected(1, w.tech as i32);
+        f.window.set_focused_panel(1);
+        assert!(!folder_open(&f.state.borrow(), w.tech));
+
+        add_feed_in_window(&f.state, &f.window, NEW_URL);
+        i_slint_backend_testing::mock_elapsed_time(10);
+
+        let s = f.state.borrow();
+        let new = feed_of_url(&s, NEW_URL).unwrap();
+        assert_eq!(folder_of(&s, new), Some(w.tech));
+        assert!(folder_open(&s, w.tech), "the folder is open and saved as open");
+        assert_eq!(s.selected, Selection::Feed(new));
+        assert_eq!(s.store.session_load("selected_feed_id").unwrap(), Some(new.to_string()));
+        assert!(s.sidebar_row(SidebarKind::Feed, 1, new as i32).is_some(), "the row is in the sidebar");
+        assert_eq!(f.window.get_selected_feed_id(), new as i32);
+        assert_eq!(s.selected_article, None);
+        assert_eq!(f.window.get_focused_panel(), 0, "the sidebar is the focused pane");
+        assert!(pane_scope_focused(&f.window), "the pane scope has the keyboard focus");
+    }
+
+    #[test]
+    fn add_feed_of_a_known_address_opens_its_folder_and_opens_its_first_unread_article() {
+        let (f, w) = add_fixture();
+        f.window.invoke_feed_selected(w.u as i32);
+
+        add_feed_in_window(&f.state, &f.window, "https://a.example/feed");
+
+        let s = f.state.borrow();
+        assert!(folder_open(&s, w.news), "the folder is open and saved as open");
+        assert_eq!(folder_of(&s, w.a), Some(w.news), "the feed stays in its folder");
+        assert_eq!(s.store.get_feeds().unwrap().len(), 4, "no second feed");
+        assert_eq!(s.selected, Selection::Feed(w.a));
+        let a1 = article_of(&s, w.a, "a1");
+        assert_eq!(s.selected_article, Some(a1));
+        assert!(s.store.get_articles_for_feed(w.a).unwrap().iter().find(|a| a.id == a1).unwrap().is_read);
+    }
+
+    #[test]
+    fn add_feed_of_a_known_address_with_white_space_selects_that_feed() {
+        let (f, w) = add_fixture();
+        f.window.invoke_feed_selected(w.u as i32);
+
+        add_feed_in_window(&f.state, &f.window, "  https://c.example/feed \n");
+
+        let s = f.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(w.c));
+        assert_eq!(s.store.get_feeds().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn add_feed_closes_the_open_article_of_another_feed() {
+        let (f, w) = add_fixture();
+        f.window.invoke_feed_selected(w.u as i32);
+        click_row(&f.window, "u1");
+        assert_eq!(f.state.borrow().selected_article, Some(article_of(&f.state.borrow(), w.u, "u1")));
+
+        add_feed_in_window(&f.state, &f.window, NEW_URL);
+
+        assert_eq!(f.state.borrow().selected_article, None);
+        assert_eq!(f.window.get_selected_article_id(), -1);
+    }
+
+    #[test]
+    fn add_feed_shows_a_hidden_sidebar() {
+        let (f, w) = add_fixture();
+        f.window.invoke_feed_selected(w.u as i32);
+        crate::ui_test::click_menu_item(&f.window, "View", "Hide Sidebar");
+        i_slint_backend_testing::mock_elapsed_time(300);
+        assert!(!f.window.get_sidebar_visible());
+
+        add_feed_in_window(&f.state, &f.window, NEW_URL);
+
+        assert!(f.window.get_sidebar_visible());
+    }
+
+    #[test]
+    fn add_feed_scrolls_a_tall_sidebar_to_the_new_row() {
+        for in_folder in [false, true] {
+            let (f, bottom, _) = tall_starred_fixture();
+            if in_folder {
+                f.window.invoke_folder_selected(1, bottom as i32);
+            }
+
+            add_feed_in_window(&f.state, &f.window, NEW_URL);
+
+            let new = feed_of_url(&f.state.borrow(), NEW_URL).unwrap();
+            assert_eq!(f.state.borrow().selected, Selection::Feed(new));
+            assert_eq!(folder_of(&f.state.borrow(), new), in_folder.then_some(bottom));
+            assert!(feed_row_in_view(&f, new), "the row is fully visible, in a folder: {in_folder}");
+        }
+    }
+
+    #[test]
+    fn add_feed_of_a_known_feed_in_a_closed_source_opens_the_source_and_saves_it() {
+        let (f, m) = multi_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            s.store.set_source_expanded(m.second, false).unwrap();
+            s.store.set_folder_expanded(m.other, false).unwrap();
+            s.reload_sidebar();
+        }
+        f.window.invoke_starred_selected();
+
+        add_feed_in_window(&f.state, &f.window, "https://d.example/feed");
+
+        let s = f.state.borrow();
+        assert!(folder_open(&s, m.other));
+        let source = s.source_states.iter().find(|ss| ss.source.id == m.second).unwrap();
+        assert!(source.source.expanded, "the source is open");
+        assert!(s.store.get_sources().unwrap().iter().find(|x| x.id == m.second).unwrap().expanded, "and saved as open");
+        assert_eq!(s.selected, Selection::Feed(m.d));
+    }
+
+    #[test]
+    fn the_articles_of_an_added_feed_show_when_they_arrive_and_open_no_article() {
+        let (f, w) = add_fixture();
+        f.window.invoke_feed_selected(w.u as i32);
+        add_feed_in_window(&f.state, &f.window, NEW_URL);
+        let new = feed_of_url(&f.state.borrow(), NEW_URL).unwrap();
+        f.state.borrow().store.upsert_articles(&[article(new, "n1")]).unwrap();
+
+        let update = UiUpdate::ArticlesAdded { feed_id: new, articles: Vec::new() };
+        apply_update_to_window(&mut f.state.borrow_mut(), update, &f.window);
+
+        let s = f.state.borrow();
+        assert_eq!(guids(&s), ["n1"]);
+        assert_eq!(s.selected_article, None);
+    }
+
+    #[test]
+    fn add_feed_with_a_refused_or_empty_address_changes_nothing() {
+        for url in ["ftp://a.example/feed", "   ", ""] {
+            let (f, w) = add_fixture();
+            f.window.invoke_feed_selected(w.u as i32);
+            click_row(&f.window, "u1");
+            let before = add_snapshot(&f);
+            assert!(before.1.is_some());
+
+            add_feed_in_window(&f.state, &f.window, url);
+
+            assert_eq!(add_snapshot(&f), before, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn add_feed_that_fails_to_save_changes_nothing() {
+        let (f, w) = add_fixture();
+        f.window.invoke_feed_selected(w.u as i32);
+        click_row(&f.window, "u1");
+        f.state.borrow_mut().selected = Selection::Folder { source_id: 1, folder_id: 9999 };
+        let before = add_snapshot(&f);
+
+        add_feed_in_window(&f.state, &f.window, NEW_URL);
+
+        assert_eq!(add_snapshot(&f), before);
+        assert_eq!(feed_of_url(&f.state.borrow(), NEW_URL), None);
+    }
+
+    #[test]
+    fn add_feed_selects_no_feed_that_no_source_lists() {
+        let (f, m) = multi_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            s.store.upsert_articles(&[article(m.d, "d1")]).unwrap();
+            s.reload_sidebar();
+        }
+        f.window.invoke_folder_selected(m.second as i32, m.other as i32);
+        click_row(&f.window, "d1");
+        let before = add_snapshot(&f);
+        assert!(before.1.is_some());
+
+        add_feed_in_window(&f.state, &f.window, NEW_URL);
+
+        let s = f.state.borrow();
+        let new = feed_of_url(&s, NEW_URL).unwrap();
+        assert!(s.listed_feed(new).is_none(), "no source lists the feed");
+        let after = add_snapshot(&f);
+        assert_eq!((after.0, after.1, after.2, after.3, after.4), (before.0, before.1, before.2, before.3, before.4));
+    }
+
+    #[test]
+    fn an_opml_import_keeps_the_selection() {
+        let (f, w) = add_fixture();
+        f.window.invoke_feed_selected(w.u as i32);
+        click_row(&f.window, "u1");
+        let before = add_snapshot(&f);
+
+        import_opml_in_window(&f.state, &f.window, "<outline xmlUrl=\"https://opml.example/feed\"/>\n");
+
+        let after = add_snapshot(&f);
+        assert_eq!((after.0, after.1, after.2, after.3, after.4), (before.0, before.1, before.2, before.3, before.4));
+        assert_eq!(after.5, before.5 + 1);
     }
 }
