@@ -50,6 +50,7 @@ pub struct Actions {
     pub star: ActionState,
     pub mark_unread: ActionState,
     pub mark_below: ActionState,
+    pub select_in_sidebar: ActionState,
     pub remove_feed: ActionState,
     pub move_feed: ActionState,
     pub rename_folder: ActionState,
@@ -86,6 +87,7 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
         star: ActionState::when(inputs.selected_article.is_some()),
         mark_unread: ActionState::when(inputs.selected_article.is_some()),
         mark_below: ActionState::when(inputs.open_unread_below),
+        select_in_sidebar: ActionState::when(inputs.selected_article.is_some()),
         remove_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
         move_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
         rename_folder: ActionState::when(
@@ -199,6 +201,17 @@ mod tests {
         assert_eq!(off.reason, "");
 
         let on = actions(&ActionInputs { selected_article: Some(4), open_unread_below: true, ..inputs() }).mark_below;
+        assert!(on.enabled);
+        assert_eq!(on.reason, "");
+    }
+
+    #[test]
+    fn select_in_sidebar_is_on_only_while_an_article_is_open_and_gives_no_reason() {
+        let off = actions(&inputs()).select_in_sidebar;
+        assert!(!off.enabled);
+        assert_eq!(off.reason, "");
+
+        let on = actions(&ActionInputs { selected_article: Some(4), ..inputs() }).select_in_sidebar;
         assert!(on.enabled);
         assert_eq!(on.reason, "");
     }

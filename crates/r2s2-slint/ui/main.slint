@@ -133,6 +133,40 @@ export component AppWindow inherits Window {
         feed-list.show-row(row);
     }
 
+    // What a click on a feed row does.
+    function select-feed-row(id: int) {
+        root.click-pane(0);
+        root.feed-selected(id);
+        root.open-first-article();
+    }
+
+    // Shows a hidden sidebar with no slide.
+    // Only `toggle-sidebar` turns the animation on.
+    public function show-sidebar-now() {
+        if (!root.sidebar-visible) {
+            root.sidebar-animates = false;
+            root.sidebar-visible = true;
+        }
+    }
+
+    // Selects a feed row as a click does, after it shows the sidebar.
+    // A closing popup menu gives the focus back to the item that had it, after the menu item ran.
+    // So the pane scope takes the keyboard focus again in the next turn of the event loop.
+    public function select-feed-from-menu(id: int) {
+        root.show-sidebar-now();
+        root.select-feed-row(id);
+        refocus-panes.running = true;
+    }
+
+    refocus-panes := Timer {
+        interval: 0ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            pane-scope.focus();
+        }
+    }
+
     // Ends a drag of a feed row, so that a drop moves nothing.
     public function cancel-drag() {
         feed-list.cancel-drag();
@@ -171,6 +205,7 @@ export component AppWindow inherits Window {
     callback toggle-star-of(int);
     callback toggle-read-of(int);
     callback mark-below-read(int);
+    callback select-feed-in-sidebar(int);
     callback import-opml();
     callback quit();
     callback refresh-all();
@@ -188,6 +223,9 @@ export component AppWindow inherits Window {
     in property <ActionState> star-action;
     in property <ActionState> mark-unread-action;
     in property <ActionState> mark-below-action;
+    in property <ActionState> select-in-sidebar-action;
+    // The name of the feed of the open article, or empty with none open.
+    in property <string> article-feed-name;
     // The index of the last unread row of the article list, or -1 with none.
     in property <int> last-unread-row: -1;
     // True while the open article is read.
@@ -413,6 +451,14 @@ export component AppWindow inherits Window {
                 enabled: root.mark-below-action.enabled;
                 activated => {
                     root.mark-below-read(root.selected-article-id);
+                }
+            }
+
+            MenuItem {
+                title: root.article-feed-name == "" ? "Select Feed in Sidebar" : "Select “\{root.article-feed-name}” in Sidebar";
+                enabled: root.select-in-sidebar-action.enabled;
+                activated => {
+                    root.select-feed-in-sidebar(root.selected-article-id);
                 }
             }
         }
@@ -650,9 +696,7 @@ export component AppWindow inherits Window {
                         header-detail: root.sidebar-header-detail;
                         placeholder: root.sidebar-placeholder;
                         feed-selected(id) => {
-                            root.click-pane(0);
-                            root.feed-selected(id);
-                            root.open-first-article();
+                            root.select-feed-row(id);
                         }
                         folder-selected(source, id) => {
                             root.click-pane(0);
@@ -728,6 +772,9 @@ export component AppWindow inherits Window {
                     }
                     mark-below-read(id) => {
                         root.mark-below-read(id);
+                    }
+                    select-feed-in-sidebar(id) => {
+                        root.select-feed-in-sidebar(id);
                     }
                     mark-all-read => {
                         root.mark-all-read();

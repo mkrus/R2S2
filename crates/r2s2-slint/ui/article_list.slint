@@ -31,6 +31,7 @@ export component ArticleList {
     callback toggle-read-of(int);
     callback toggle-star-of(int);
     callback mark-below-read(int);
+    callback select-feed-in-sidebar(int);
     callback mark-all-read();
     callback toggle-filter();
     // A focused header button became disabled.
@@ -170,6 +171,15 @@ export component ArticleList {
                                 enabled: index < root.last-unread-row;
                                 activated => {
                                     root.mark-below-read(item.id);
+                                }
+                            }
+
+                            MenuSeparator {}
+
+                            MenuItem {
+                                title: "Select “\{item.feed-name}” in Sidebar";
+                                activated => {
+                                    root.select-feed-in-sidebar(item.id);
                                 }
                             }
                         }

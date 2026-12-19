@@ -246,6 +246,56 @@ impl AppState {
         open.is_some_and(|row| (row as i32) < self.last_unread_row())
     }
 
+    /// The name of the feed of the open article, or an empty text with none open.
+    pub(crate) fn open_feed_name(&self) -> String {
+        let open = self.selected_article.and_then(|id| self.current_articles.iter().find(|a| a.id == id));
+        open.and_then(|a| self.listed_feed(a.feed_id)).map(feed_name).unwrap_or_default()
+    }
+
+    /// The feed that a source lists.
+    fn listed_feed(&self, feed_id: i64) -> Option<&Feed> {
+        self.source_states.iter().flat_map(|ss| &ss.folder_states).flat_map(|fs| &fs.feeds).find(|f| f.id == feed_id)
+    }
+
+    /// The feed of an article of the list, when a source lists that feed.
+    fn listed_feed_of_article(&self, article_id: i64) -> Option<i64> {
+        let feed_id = self.current_articles.iter().find(|a| a.id == article_id)?.feed_id;
+        self.listed_feed(feed_id).map(|f| f.id)
+    }
+
+    /// Expand the folder of a feed and its source, so that the sidebar shows the feed row.
+    /// The source expands only while the sidebar shows source headers.
+    /// Each change is saved.
+    /// Returns true when the sidebar was rebuilt, and false when nothing was collapsed.
+    fn expand_to_feed(&mut self, feed_id: i64) -> bool {
+        let multi_source = self.source_states.len() > 1;
+        let Some((source, folder)) = self.source_states.iter().find_map(|ss| {
+            let fs = ss.folder_states.iter().find(|fs| fs.feeds.iter().any(|f| f.id == feed_id))?;
+            Some((&ss.source, fs))
+        }) else {
+            return false;
+        };
+        let (source_id, source_shut) = (source.id, multi_source && !source.expanded);
+        let (folder_id, folder_shut) = (folder.folder.id, folder.folder.id != UNFILED_FOLDER_ID && !folder.expanded);
+        let mut changed = false;
+        if folder_shut {
+            match self.store.set_folder_expanded(folder_id, true) {
+                Ok(()) => changed = true,
+                Err(e) => log::warn!("select_in_sidebar: expand folder {folder_id}: {e}"),
+            }
+        }
+        if source_shut {
+            match self.store.set_source_expanded(source_id, true) {
+                Ok(()) => changed = true,
+                Err(e) => log::warn!("select_in_sidebar: expand source {source_id}: {e}"),
+            }
+        }
+        if changed {
+            self.reload_sidebar();
+        }
+        changed
+    }
+
     fn load_feed(&mut self, feed_id: i64) {
         self.selected = Selection::Feed(feed_id);
         self.close_article();
@@ -1667,6 +1717,27 @@ fn connect_mark_below_read(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+/// Connect Select Feed in Sidebar, for the context menu item of a row and the Article menu item.
+/// The feed row shows first, then the window runs the lines of a click on it.
+fn connect_select_feed_in_sidebar(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_select_feed_in_sidebar({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |id| {
+            let Some(win) = window_weak.upgrade() else { return };
+            let feed_id = {
+                let mut s = state.borrow_mut();
+                let Some(feed_id) = s.listed_feed_of_article(i64::from(id)) else { return };
+                if s.expand_to_feed(feed_id) {
+                    win.invoke_cancel_drag();
+                }
+                feed_id
+            };
+            win.invoke_select_feed_from_menu(feed_id as i32);
+        }
+    });
+}
+
 /// Connect Mark as Unread and the context menu item of a row: mark an article unread, or read.
 fn connect_toggle_read(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.on_toggle_read({
@@ -2853,6 +2924,7 @@ pub fn run() -> anyhow::Result<()> {
     connect_toggle_star(&window, &state);
     connect_toggle_read(&window, &state);
     connect_mark_below_read(&window, &state);
+    connect_select_feed_in_sidebar(&window, &state);
 
     // ── Sync loop ─────────────────────────────────────────────────────────────
 
@@ -5861,13 +5933,22 @@ mod tests {
         assert!(view_keys[4].ends_with('0'), "{view_keys:?}");
         assert_eq!(items("Article")[..5], ["Next Unread", "Mark All Read", "Open in Browser", "Star", "Mark as Unread"]);
         assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[..5], ["N", "L", "O", "S", "U"]);
-        assert_eq!(items("Article")[5..], ["Mark Below as Read"]);
-        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[5..], [""], "the new item has no key");
+        assert_eq!(items("Article")[5..], ["Mark Below as Read", "Select Feed in Sidebar"]);
+        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[5..], ["", ""], "the new items have no key");
         let separator = "-".to_string();
         let titles: Vec<_> = article_menu_entries(&fixture.window).into_iter().map(|(title, _)| title).collect();
         assert_eq!(
             titles,
-            ["Next Unread", "Mark All Read", "Open in Browser", "Star", "Mark as Unread", separator.as_str(), "Mark Below as Read"]
+            [
+                "Next Unread",
+                "Mark All Read",
+                "Open in Browser",
+                "Star",
+                "Mark as Unread",
+                separator.as_str(),
+                "Mark Below as Read",
+                "Select Feed in Sidebar"
+            ]
         );
     }
 
@@ -9117,6 +9198,7 @@ mod tests {
         connect_toggle_star(&window, &state);
         connect_toggle_read(&window, &state);
         connect_mark_below_read(&window, &state);
+        connect_select_feed_in_sidebar(&window, &state);
         ui_state::refresh(&window, &state.borrow());
         crate::ui_test::show(&window);
         StarredFixture { state, window, w }
@@ -13216,8 +13298,11 @@ mod tests {
             let read = if first.is_read { "Mark as Unread" } else { "Mark as Read" };
             let star = if first.is_starred { "Unstar" } else { "Star" };
             assert_eq!(entries[..2], [(read, true), (star, true)], "{name}");
-            assert_eq!(entries.len(), 3, "{name}");
+            assert_eq!(entries.len(), 4, "{name}");
             assert_eq!(entries[2].0, "Mark Below as Read", "{name}");
+            let host = if first.feed_id == f.w.a { "a" } else { "b" };
+            let select = format!("Select “https://{host}.example/feed” in Sidebar");
+            assert_eq!((entries[3].0, entries[3].1), (select.as_str(), true), "{name}");
             crate::ui_test::close_menu(&f.window);
 
             choose_for_row(&f.window, &title, read);
@@ -13481,9 +13566,15 @@ mod tests {
         let entries = context_entries(&f.window, "a1");
         assert_eq!(
             entries,
-            [("Mark as Read".to_string(), true), ("Unstar".to_string(), true), ("Mark Below as Read".to_string(), true)]
+            [
+                ("Mark as Read".to_string(), true),
+                ("Unstar".to_string(), true),
+                ("Mark Below as Read".to_string(), true),
+                (SEPARATOR.to_string(), false),
+                (SELECT_A.to_string(), true),
+            ]
         );
-        assert!(entries.iter().all(|(title, _)| title != SEPARATOR));
+        assert!(entries[..3].iter().all(|(title, _)| title != SEPARATOR));
     }
 
     #[test]
@@ -13672,15 +13763,18 @@ mod tests {
     fn the_disabled_item_shows_no_reason_in_the_context_menu_and_in_the_article_menu() {
         let f = feed_a_fixture();
         let titles: Vec<String> = context_entries(&f.window, "a3").into_iter().map(|(t, _)| t).collect();
-        assert_eq!(titles, ["Mark as Unread", "Unstar", "Mark Below as Read"], "no reason text");
+        assert_eq!(titles, ["Mark as Unread", "Unstar", "Mark Below as Read", SEPARATOR, SELECT_A], "no reason text");
 
         click_row(&f.window, "a3");
         crate::ui_test::open_menu(&f.window, "Article");
         let entries = article_menu_entries(&f.window);
-        let (last, enabled) = entries.last().unwrap();
-        assert_eq!((last.as_str(), *enabled), ("Mark Below as Read", false));
+        let (below, enabled) = &entries[entries.len() - 2];
+        assert_eq!((below.as_str(), *enabled), ("Mark Below as Read", false));
         let titles: Vec<&str> = entries.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(titles, ["Next Unread", "Mark All Read", "Open in Browser", "Unstar", "Mark as Unread", SEPARATOR, "Mark Below as Read"]);
+        assert_eq!(
+            titles,
+            ["Next Unread", "Mark All Read", "Open in Browser", "Unstar", "Mark as Unread", SEPARATOR, "Mark Below as Read", SELECT_A]
+        );
         crate::ui_test::close_menu(&f.window);
         let action = f.window.get_mark_below_action();
         assert_eq!((action.enabled, action.reason.as_str()), (false, ""));
@@ -13828,7 +13922,7 @@ mod tests {
     fn a_reload_on_the_sync_path_while_the_menu_is_open_leaves_no_menu_entry_and_changes_nothing() {
         let f = below_fixture(4, &[]);
         open_article_menu(&f.window, "r0");
-        assert_eq!(article_menu_entries(&f.window).len(), 3, "the menu is open");
+        assert_eq!(article_menu_entries(&f.window).len(), 5, "the menu is open");
 
         f.sync_in("new", 600);
 
@@ -13932,5 +14026,682 @@ mod tests {
 
         assert_eq!(f.stored_read(), [false, true, true, true], "r2 is read again");
         assert!(f.window.get_article_is_read());
+    }
+
+    // ── Select Feed in Sidebar ──
+
+    /// The title of the item for the feed `a` of the world, which has no title.
+    const SELECT_A: &str = "Select “https://a.example/feed” in Sidebar";
+
+    fn pane_scope_focused(window: &AppWindow) -> bool {
+        i_slint_backend_testing::ElementRoot::root_element(window)
+            .testable_property_value("pane-scope-focused")
+            .is_some_and(|v| v == "true")
+    }
+
+    fn toolbar_button_focused(window: &AppWindow) -> bool {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_type_name("ToolButton")
+            .find_all()
+            .iter()
+            .any(|b| b.testable_property_value("focused").is_some_and(|v| v == "true"))
+    }
+
+    #[test]
+    fn after_the_menu_closes_the_sidebar_pane_has_the_pane_scope_focus_also_when_a_toolbar_button_had_it() {
+        let f = feed_a_fixture();
+        crate::ui_test::press_key(&f.window, slint::platform::Key::Tab);
+        assert!(toolbar_button_focused(&f.window), "a toolbar button holds the focus");
+        assert!(!pane_scope_focused(&f.window));
+        f.window.set_focused_panel(1);
+
+        open_article_menu(&f.window, "a1");
+        crate::ui_test::click(&menu_item(&f.window, SELECT_A));
+        crate::ui_test::close_menu(&f.window);
+        i_slint_backend_testing::mock_elapsed_time(10);
+
+        assert_eq!(f.window.get_focused_panel(), 0, "the sidebar is the focused pane");
+        assert!(pane_scope_focused(&f.window), "the pane scope has the keyboard focus");
+        assert!(!toolbar_button_focused(&f.window), "the button gave it up");
+    }
+
+    #[test]
+    fn show_sidebar_now_after_a_toggle_shows_the_sidebar_at_once_with_no_slide() {
+        let window = crate::ui_test::new_window();
+        crate::ui_test::show(&window);
+        crate::ui_test::click_menu_item(&window, "View", "Hide Sidebar");
+        i_slint_backend_testing::mock_elapsed_time(300);
+        crate::ui_test::click_menu_item(&window, "View", "Show Sidebar");
+        i_slint_backend_testing::mock_elapsed_time(300);
+        crate::ui_test::click_menu_item(&window, "View", "Hide Sidebar");
+        i_slint_backend_testing::mock_elapsed_time(300);
+        assert_eq!(window.get_sidebar_drawn_width(), 0.0);
+
+        window.invoke_show_sidebar_now();
+
+        assert!(window.get_sidebar_visible());
+        assert_eq!(window.get_sidebar_drawn_width(), 220.0, "no time has passed");
+    }
+
+    #[test]
+    fn toggle_sidebar_still_slides_after_show_sidebar_now() {
+        let window = crate::ui_test::new_window();
+        crate::ui_test::show(&window);
+        crate::ui_test::click_menu_item(&window, "View", "Hide Sidebar");
+        i_slint_backend_testing::mock_elapsed_time(300);
+        window.invoke_show_sidebar_now();
+        assert_eq!(window.get_sidebar_drawn_width(), 220.0);
+
+        crate::ui_test::click_menu_item(&window, "View", "Hide Sidebar");
+        let at_once = window.get_sidebar_drawn_width();
+        assert!(at_once > 0.0, "the hide slides: {at_once}");
+        i_slint_backend_testing::mock_elapsed_time(300);
+        assert_eq!(window.get_sidebar_drawn_width(), 0.0);
+
+        crate::ui_test::click_menu_item(&window, "View", "Show Sidebar");
+        let at_once = window.get_sidebar_drawn_width();
+        assert!(at_once < 220.0, "the show slides: {at_once}");
+        i_slint_backend_testing::mock_elapsed_time(300);
+        assert_eq!(window.get_sidebar_drawn_width(), 220.0);
+    }
+
+    const SELECT_B: &str = "Select “https://b.example/feed” in Sidebar";
+
+    /// Chooses an item of the menu of a row, and lets the next turn of the event loop run.
+    fn choose_select(f: &StarredFixture, row: &str, item: &str) {
+        choose_for_row(&f.window, row, item);
+        i_slint_backend_testing::mock_elapsed_time(10);
+    }
+
+    /// Clicks the sidebar row of a feed.
+    fn click_feed_row(f: &StarredFixture, feed: i64) {
+        let row = row_of_feed(&f.state.borrow(), feed);
+        crate::ui_test::click(&feed_row_area(&f.window, row));
+        i_slint_backend_testing::mock_elapsed_time(10);
+    }
+
+    /// The saved selection keys.
+    fn saved_selection(f: &StarredFixture) -> Vec<Option<String>> {
+        let s = f.state.borrow();
+        ["selected_feed_id", "selected_folder_id", "selected_folder_source_id", "selected_source_id", "selected_article_id", "selected_starred"]
+            .into_iter()
+            .map(|key| s.store.session_load(key).unwrap())
+            .collect()
+    }
+
+    /// What the window and the state show after a selection.
+    #[derive(Debug, PartialEq)]
+    struct Landing {
+        selected: Selection,
+        article: Option<i64>,
+        window_article: i32,
+        pane: i32,
+        pane_scope: bool,
+        guids: Vec<String>,
+        header: (String, String),
+        unread_only: bool,
+        read: Vec<bool>,
+        counts: (i32, i32),
+        saved: Vec<Option<String>>,
+    }
+
+    fn landing(f: &StarredFixture) -> Landing {
+        let s = f.state.borrow();
+        Landing {
+            selected: s.selected.clone(),
+            article: s.selected_article,
+            window_article: f.window.get_selected_article_id(),
+            pane: f.window.get_focused_panel(),
+            pane_scope: pane_scope_focused(&f.window),
+            guids: guids(&s),
+            header: (f.window.get_list_header_title().to_string(), f.window.get_list_header_detail().to_string()),
+            unread_only: s.unread_only,
+            read: s.current_articles.iter().map(|a| a.is_read).collect(),
+            counts: (shown_unread(&s, SidebarKind::Feed, f.w.a), shown_unread(&s, SidebarKind::Starred, 0)),
+            saved: {
+                drop(s);
+                saved_selection(f)
+            },
+        }
+    }
+
+    /// The sidebar row title of a feed, as the model holds it.
+    fn row_title(f: &StarredFixture, feed: i64) -> String {
+        let s = f.state.borrow();
+        s.feed_model.iter().find(|i| i.kind == SidebarKind::Feed && i.id == feed as i32).unwrap().title.to_string()
+    }
+
+    #[test]
+    fn the_menu_has_a_separator_then_select_in_sidebar_with_the_quoted_feed_name() {
+        let f = feed_a_fixture();
+        f.window.invoke_starred_selected();
+
+        let entries = context_entries(&f.window, "b1");
+
+        assert_eq!(entries[3..], [(SEPARATOR.to_string(), false), (SELECT_B.to_string(), true)]);
+        assert_eq!(entries.len(), 5, "nothing follows the item");
+        assert!(SELECT_B.contains('\u{201c}') && SELECT_B.contains('\u{201d}'), "the quotes are curly");
+    }
+
+    #[test]
+    fn the_title_holds_the_feed_url_while_the_feed_has_no_title_and_follows_a_title_that_arrives() {
+        let f = feed_a_fixture();
+        assert_eq!(context_entries(&f.window, "a1")[4].0, SELECT_A);
+
+        let title = UiUpdate::FeedMetaUpdated { feed_id: f.w.a, title: "Alpha".into(), site_url: None };
+        apply_update_to_window(&mut f.state.borrow_mut(), title, &f.window);
+
+        assert_eq!(context_entries(&f.window, "a1")[4].0, "Select “Alpha” in Sidebar");
+        assert_eq!(context_entries(&f.window, "a2")[4].0, "Select “Alpha” in Sidebar");
+    }
+
+    #[test]
+    fn a_long_feed_url_as_the_name_is_not_cut_in_the_context_menu_title_and_in_the_article_menu_title() {
+        let f = feed_a_fixture();
+        let url = format!("https://{}.example/feed", "a-very-long-host-name".repeat(8));
+        let feed = {
+            let mut s = f.state.borrow_mut();
+            let feed = s.store.insert_feed(&url, None).unwrap();
+            s.store.upsert_articles(&[article(feed, "l1")]).unwrap();
+            s.reload_sidebar();
+            feed
+        };
+        f.window.invoke_feed_selected(feed as i32);
+        let title = format!("Select “{url}” in Sidebar");
+
+        assert_eq!(context_entries(&f.window, "l1").last().unwrap().0, title);
+
+        click_row(&f.window, "l1");
+        crate::ui_test::open_menu(&f.window, "Article");
+        assert_eq!(article_menu_entries(&f.window).last().unwrap().0, title);
+    }
+
+    #[test]
+    fn choosing_select_in_sidebar_with_a_real_menu_click_resets_the_article_model_and_does_not_panic_and_the_list_is_loaded_again() {
+        let f = feed_a_fixture();
+        let date = Some(utc(2026, 6, 6, 9, 0));
+        f.state.borrow().store.upsert_articles(&[Article { published_at: date, ..article(f.w.a, "a4") }]).unwrap();
+        assert_eq!(f.guids(), ["a1", "a2", "a3"], "the list has not seen a4");
+
+        choose_select(&f, "a2", SELECT_A);
+
+        assert_eq!(f.guids(), ["a4", "a1", "a2", "a3"], "the list loaded again");
+        assert_eq!(f.state.borrow().selected, Selection::Feed(f.w.a));
+    }
+
+    #[test]
+    fn the_item_selects_the_feed_makes_the_sidebar_the_focused_pane_and_opens_its_first_unread_article() {
+        let f = starred_fixture();
+        f.window.invoke_starred_selected();
+        f.window.set_focused_panel(1);
+        assert_eq!(f.guids(), ["b1", "a1", "a3"]);
+
+        choose_select(&f, "a3", SELECT_A);
+
+        assert_eq!(f.state.borrow().selected, Selection::Feed(f.w.a));
+        assert_eq!(f.window.get_selected_feed_id(), f.w.a as i32, "the sidebar shows the row selected");
+        assert_eq!(f.guids(), ["a1", "a2", "a3"]);
+        assert_eq!(f.window.get_focused_panel(), 0);
+        assert!(pane_scope_focused(&f.window));
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a1), "the first unread article");
+        assert_eq!(f.window.get_selected_article_id(), f.w.a1 as i32);
+        assert!(f.window.get_article_has_content());
+        assert!(stored_article(&f, f.w.a1).is_read, "it became read");
+    }
+
+    #[test]
+    fn the_article_falls_back_to_the_top_article_when_none_is_unread_and_it_becomes_read() {
+        let f = starred_fixture();
+        f.state.borrow().store.mark_all_read_feed(f.w.a).unwrap();
+        f.window.invoke_starred_selected();
+
+        choose_select(&f, "a3", SELECT_A);
+
+        assert_eq!(f.state.borrow().selected, Selection::Feed(f.w.a));
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a1), "the top article");
+        assert!(f.state.borrow().current_articles[0].is_read);
+        assert!(f.window.get_article_is_read());
+    }
+
+    #[test]
+    fn the_item_runs_the_lines_of_a_click_on_the_feed_row() {
+        let by_click = starred_fixture();
+        by_click.window.invoke_starred_selected();
+        click_feed_row(&by_click, by_click.w.a);
+        let clicked = landing(&by_click);
+
+        let by_item = starred_fixture();
+        by_item.window.invoke_starred_selected();
+        choose_select(&by_item, "a3", SELECT_A);
+
+        assert_eq!(landing(&by_item), clicked);
+        assert_eq!(clicked.selected, Selection::Feed(by_item.w.a), "the click selected the feed");
+        assert_eq!(clicked.article, Some(by_item.w.a1));
+    }
+
+    #[test]
+    fn the_item_saves_the_selection_keys_as_a_click_does() {
+        let f = starred_fixture();
+        f.window.invoke_starred_selected();
+        assert_eq!(saved_selection(&f)[5].as_deref(), Some("true"));
+
+        choose_select(&f, "a3", SELECT_A);
+
+        let a = f.w.a.to_string();
+        let keys: Vec<_> = saved_selection(&f).into_iter().map(Option::unwrap).collect();
+        assert_eq!(keys[0], a);
+        assert_eq!(keys[1..4], ["-2", "-1", "-1"]);
+        assert_eq!(keys[5], "false");
+    }
+
+    #[test]
+    fn the_item_expands_a_collapsed_folder_and_saves_the_state() {
+        let f = starred_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            s.store.set_folder_expanded(f.w.folder, false).unwrap();
+            s.reload_sidebar();
+            let rows: Vec<_> = s.feed_model.iter().filter(|i| i.kind == SidebarKind::Feed).map(|i| i.id).collect();
+            assert_eq!(rows, [f.w.b as i32], "the feed a is hidden");
+        }
+        f.window.invoke_starred_selected();
+
+        choose_select(&f, "a1", SELECT_A);
+
+        assert!(f.state.borrow().store.get_folder_expanded(f.w.folder).unwrap(), "saved");
+        let s = f.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(f.w.a));
+        assert!(s.selected_row().is_some(), "the row shows and is selected");
+        assert_eq!(f.window.get_selected_feed_id(), f.w.a as i32);
+    }
+
+    /// Two sources: the local one with the feeds a and b, and "Second" with the feed `s` that holds the starred article "s1".
+    fn two_source_fixture() -> (StarredFixture, i64, i64) {
+        let f = starred_fixture();
+        let (second, feed) = {
+            let mut s = f.state.borrow_mut();
+            let second = second_source(&s);
+            let feed = s.store.insert_feed_in_source("https://s.example/feed", None, second).unwrap();
+            s.store.upsert_articles(&[article(feed, "s1")]).unwrap();
+            let id = stored_id(&s, feed, "s1");
+            s.store.set_starred(id, true).unwrap();
+            s.reload_sidebar();
+            (second, feed)
+        };
+        (f, second, feed)
+    }
+
+    #[test]
+    fn the_item_expands_a_collapsed_source_and_saves_the_state_with_two_sources() {
+        let (f, second, feed) = two_source_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            s.store.set_source_expanded(second, false).unwrap();
+            s.reload_sidebar();
+            assert!(s.feed_model.iter().all(|i| i.kind != SidebarKind::Feed || i.id != feed as i32), "the feed is hidden");
+        }
+        f.window.invoke_starred_selected();
+
+        choose_select(&f, "s1", "Select “https://s.example/feed” in Sidebar");
+
+        let s = f.state.borrow();
+        assert!(s.store.get_sources().unwrap().iter().find(|x| x.id == second).unwrap().expanded, "saved");
+        assert_eq!(s.selected, Selection::Feed(feed));
+        assert!(s.selected_row().is_some());
+    }
+
+    #[test]
+    fn the_item_writes_no_source_state_with_one_source_and_logs_no_warning() {
+        let f = starred_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            s.store.set_source_expanded(LOCAL_SOURCE_ID, false).unwrap();
+            s.reload_sidebar();
+        }
+        f.window.invoke_starred_selected();
+        record_warnings();
+
+        choose_select(&f, "a1", SELECT_A);
+
+        let s = f.state.borrow();
+        assert!(!s.store.get_sources().unwrap()[0].expanded, "the saved source state is as it was");
+        assert_eq!(s.selected, Selection::Feed(f.w.a));
+        assert_eq!(recorded_warnings(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_item_for_a_feed_in_unfiled_writes_no_folder_state_and_logs_no_warning() {
+        let f = starred_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            let unfiled = s.source_states[0].folder_states.iter_mut().find(|fs| fs.folder.id == UNFILED_FOLDER_ID).unwrap();
+            unfiled.expanded = false;
+        }
+        f.window.invoke_starred_selected();
+        record_warnings();
+
+        choose_select(&f, "b1", SELECT_B);
+
+        assert_eq!(f.state.borrow().selected, Selection::Feed(f.w.b));
+        assert_eq!(recorded_warnings(), Vec::<String>::new(), "no write of folder -1");
+    }
+
+    #[test]
+    fn the_item_does_not_reload_the_sidebar_when_nothing_is_collapsed() {
+        let f = starred_fixture();
+        f.window.invoke_starred_selected();
+        {
+            let s = f.state.borrow();
+            let row = s.sidebar_row(SidebarKind::Feed, 1, f.w.a as i32).unwrap();
+            let mut item = s.feed_model.row_data(row).unwrap();
+            item.title = "STALE".into();
+            s.feed_model.set_row_data(row, item);
+        }
+
+        choose_select(&f, "a1", SELECT_A);
+
+        assert_eq!(row_title(&f, f.w.a), "STALE", "no reload ran");
+        assert_eq!(f.state.borrow().selected, Selection::Feed(f.w.a));
+        assert!(!f.state.borrow_mut().expand_to_feed(f.w.a), "nothing to expand");
+    }
+
+    #[test]
+    fn expand_to_feed_expands_the_folder_and_the_source_and_says_whether_it_rebuilt_the_sidebar() {
+        let (f, second, feed) = two_source_fixture();
+        let mut s = f.state.borrow_mut();
+        s.store.set_source_expanded(LOCAL_SOURCE_ID, false).unwrap();
+        s.store.set_folder_expanded(f.w.folder, false).unwrap();
+        s.store.set_source_expanded(second, false).unwrap();
+        s.reload_sidebar();
+        assert!(s.sidebar_row(SidebarKind::Feed, 1, f.w.a as i32).is_none());
+
+        assert!(s.expand_to_feed(f.w.a), "the folder and the source were shut");
+        assert!(s.store.get_folder_expanded(f.w.folder).unwrap());
+        assert!(s.store.get_sources().unwrap().iter().find(|x| x.id == LOCAL_SOURCE_ID).unwrap().expanded);
+        assert!(s.sidebar_row(SidebarKind::Feed, 1, f.w.a as i32).is_some());
+        assert!(!s.expand_to_feed(f.w.a), "nothing is shut now");
+        assert!(!s.store.get_sources().unwrap().iter().find(|x| x.id == second).unwrap().expanded, "other sources stay");
+        assert!(!s.expand_to_feed(feed + 100), "an unknown feed");
+    }
+
+    #[test]
+    fn the_item_shows_a_hidden_sidebar_with_no_animation_and_keeps_the_saved_width() {
+        let f = feed_a_fixture();
+        let width = f.window.get_sidebar_width();
+        crate::ui_test::click_menu_item(&f.window, "View", "Hide Sidebar");
+        i_slint_backend_testing::mock_elapsed_time(300);
+        assert_eq!(f.window.get_sidebar_drawn_width(), 0.0);
+
+        choose_for_row(&f.window, "a1", SELECT_A);
+
+        assert!(f.window.get_sidebar_visible());
+        assert_eq!(f.window.get_sidebar_drawn_width(), width, "drawn in full before any time passes");
+        assert_eq!(f.window.get_sidebar_width(), width);
+    }
+
+    #[test]
+    fn the_item_shows_the_sidebar_and_a_saved_hidden_state_follows_at_quit() {
+        let f = feed_a_fixture();
+        crate::ui_test::click_menu_item(&f.window, "View", "Hide Sidebar");
+        save_session(&f.window, &f.state.borrow().store);
+        assert_eq!(f.state.borrow().store.session_load("sidebar_visible").unwrap().as_deref(), Some("false"));
+
+        choose_select(&f, "a1", SELECT_A);
+
+        save_session(&f.window, &f.state.borrow().store);
+        assert_eq!(f.state.borrow().store.session_load("sidebar_visible").unwrap().as_deref(), Some("true"));
+    }
+
+    /// A sidebar of many rows: "Top" with 30 feeds, and "Bottom" with 30 feeds and the starred article "z1" in the last one.
+    fn tall_starred_fixture() -> (StarredFixture, i64, i64) {
+        let f = starred_fixture();
+        let (bottom, last) = {
+            let mut s = f.state.borrow_mut();
+            let top = s.store.insert_folder("Top").unwrap();
+            let bottom = s.store.insert_folder("Bottom").unwrap();
+            for i in 0..30 {
+                s.store.insert_feed(&format!("https://t{i}.example/feed"), Some(top)).unwrap();
+            }
+            let feeds: Vec<i64> = (0..30)
+                .map(|i| s.store.insert_feed(&format!("https://u{i}.example/feed"), Some(bottom)).unwrap())
+                .collect();
+            let last = *feeds.last().unwrap();
+            s.store.upsert_articles(&[article(last, "z1")]).unwrap();
+            let id = stored_id(&s, last, "z1");
+            s.store.set_starred(id, true).unwrap();
+            s.store.set_folder_expanded(bottom, false).unwrap();
+            s.reload_sidebar();
+            (bottom, last)
+        };
+        f.window.invoke_starred_selected();
+        (f, bottom, last)
+    }
+
+    fn feed_row_in_view(f: &StarredFixture, feed: i64) -> bool {
+        let row = f.state.borrow().selected_row().unwrap_or_else(|| panic!("feed {feed} has no row"));
+        sidebar_row_y(&f.window, row).is_some_and(|y| y >= sidebar_header_bottom(&f.window) && y + 32.0 <= 700.0)
+    }
+
+    #[test]
+    fn the_sidebar_scrolls_to_the_row_of_a_tall_sidebar_also_after_an_expand() {
+        let (f, bottom, last) = tall_starred_fixture();
+        assert!(!f.state.borrow().store.get_folder_expanded(bottom).unwrap());
+
+        choose_select(&f, "z1", "Select “https://u29.example/feed” in Sidebar");
+
+        assert_eq!(f.state.borrow().selected, Selection::Feed(last));
+        assert!(feed_row_in_view(&f, last), "the row is fully visible");
+    }
+
+    #[test]
+    fn the_sidebar_scrolls_to_the_row_after_it_was_hidden_and_shown_by_the_item() {
+        let (f, _, last) = tall_starred_fixture();
+        crate::ui_test::click_menu_item(&f.window, "View", "Hide Sidebar");
+        i_slint_backend_testing::mock_elapsed_time(300);
+
+        choose_select(&f, "z1", "Select “https://u29.example/feed” in Sidebar");
+
+        assert!(f.window.get_sidebar_visible());
+        assert!(feed_row_in_view(&f, last), "the row is fully visible");
+    }
+
+    #[test]
+    fn the_feed_that_is_already_selected_loads_its_list_again() {
+        let f = feed_a_fixture();
+        f.state.borrow().store.upsert_articles(&[Article { published_at: Some(utc(2026, 6, 6, 9, 0)), ..article(f.w.a, "a4") }]).unwrap();
+        click_row(&f.window, "a2");
+
+        choose_select(&f, "a2", SELECT_A);
+
+        assert_eq!(f.guids(), ["a4", "a1", "a2", "a3"]);
+        let a4 = stored_id(&f.state.borrow(), f.w.a, "a4");
+        assert_eq!(f.state.borrow().selected_article, Some(a4), "the first unread article opens, as a click on the row does");
+    }
+
+    #[test]
+    fn select_in_sidebar_works_from_the_starred_list_a_folder_a_source_and_a_feed_list() {
+        for (index, name) in ["a feed", "a folder", "a source", "the Starred list"].into_iter().enumerate() {
+            let f = starred_fixture();
+            let (row, item, feed) = if index == 0 { ("b1", SELECT_B, f.w.b) } else { ("a1", SELECT_A, f.w.a) };
+            match index {
+                0 => f.window.invoke_feed_selected(f.w.b as i32),
+                1 => f.window.invoke_folder_selected(1, f.w.folder as i32),
+                2 => f.window.invoke_source_selected(1),
+                _ => f.window.invoke_starred_selected(),
+            }
+
+            choose_select(&f, row, item);
+
+            assert_eq!(f.state.borrow().selected, Selection::Feed(feed), "{name}");
+            assert_eq!(f.window.get_selected_feed_id(), feed as i32, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_item_works_with_one_source_and_with_two() {
+        for sources in [1, 2] {
+            let (f, second, _) = two_source_fixture();
+            {
+                let mut s = f.state.borrow_mut();
+                if sources == 1 {
+                    s.store.delete_source(second).unwrap();
+                } else {
+                    s.store.set_source_expanded(LOCAL_SOURCE_ID, false).unwrap();
+                }
+                s.store.set_folder_expanded(f.w.folder, false).unwrap();
+                s.reload_sidebar();
+                assert_eq!(s.source_states.len(), sources);
+            }
+            f.window.invoke_starred_selected();
+
+            choose_select(&f, "a1", SELECT_A);
+
+            let s = f.state.borrow();
+            let row = s.selected_row().unwrap_or_else(|| panic!("{sources} sources: no row"));
+            let indent = s.feed_model.row_data(row).unwrap().indent;
+            assert_eq!(indent, if sources == 1 { 1 } else { 2 }, "{sources} sources");
+            assert_eq!(s.selected, Selection::Feed(f.w.a), "{sources} sources");
+        }
+    }
+
+    #[test]
+    fn the_item_for_a_feed_that_is_gone_or_an_article_that_is_gone_does_nothing() {
+        let f = starred_fixture();
+        f.window.invoke_starred_selected();
+        let before = landing(&f);
+
+        f.window.invoke_select_feed_in_sidebar(999_999);
+        assert_eq!(landing(&f), before, "an unknown article");
+
+        f.state.borrow_mut().source_states.clear();
+        f.window.invoke_select_feed_in_sidebar(f.w.a1 as i32);
+        assert_eq!(landing(&f), before, "a feed that no source lists");
+    }
+
+    #[test]
+    fn the_item_closes_the_open_article_first_and_then_opens_the_first_unread_one() {
+        let f = starred_fixture();
+        f.window.invoke_starred_selected();
+        click_row(&f.window, "b1");
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.b1));
+
+        choose_select(&f, "a3", SELECT_A);
+
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a1), "b1 closed, a1 opened");
+        assert_eq!(f.window.get_article_title().as_str(), "a1");
+    }
+
+    #[test]
+    fn the_item_sets_the_default_filter_again_for_the_feed_also_when_the_list_was_filtered_before() {
+        let f = feed_a_fixture();
+        f.window.invoke_toggle_unread_filter();
+        assert!(f.state.borrow().unread_only);
+        assert_eq!(f.guids(), ["a1", "a2"]);
+
+        choose_select(&f, "a1", SELECT_A);
+
+        assert!(!f.state.borrow().unread_only, "a feed shows all articles by default");
+        assert!(!f.window.get_unread_only());
+        assert_eq!(f.guids(), ["a1", "a2", "a3"]);
+
+        f.window.invoke_folder_selected(1, f.w.folder as i32);
+        assert!(f.state.borrow().unread_only);
+        choose_select(&f, "a2", SELECT_A);
+        assert!(!f.state.borrow().unread_only);
+    }
+
+    #[test]
+    fn a_drag_state_of_the_sidebar_is_cleared_when_the_item_reloads_the_sidebar() {
+        let f = starred_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            s.store.set_folder_expanded(f.w.folder, false).unwrap();
+            s.reload_sidebar();
+        }
+        f.window.invoke_starred_selected();
+        let from = row_of_feed(&f.state.borrow(), f.w.b);
+        let (x, y) = row_point(&f.window, from);
+        crate::ui_test::start_drag(&f.window, x, y);
+        assert_eq!(dragged_feed(&f.window), f.w.b as i32, "a drag is on");
+
+        f.window.invoke_select_feed_in_sidebar(f.w.a1 as i32);
+
+        assert_eq!(dragged_feed(&f.window), -1, "the reload ended the drag");
+    }
+
+    /// The text and the state of the last item of the open Article menu.
+    fn article_menu_select() -> impl Fn(&StarredFixture) -> (String, bool) {
+        |f| {
+            crate::ui_test::open_menu(&f.window, "Article");
+            let entries = article_menu_entries(&f.window);
+            crate::ui_test::close_menu(&f.window);
+            entries.last().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn the_article_menu_item_is_disabled_with_no_article_open_and_names_the_feed_of_the_open_article() {
+        let f = feed_a_fixture();
+        let item = article_menu_select();
+        assert_eq!(item(&f), ("Select Feed in Sidebar".to_string(), false), "no article is open");
+        assert!(!f.window.get_select_in_sidebar_action().enabled);
+
+        click_row(&f.window, "a2");
+
+        assert_eq!(item(&f), (SELECT_A.to_string(), true));
+        assert_eq!(f.window.get_article_feed_name().as_str(), "https://a.example/feed");
+        assert!(f.window.get_select_in_sidebar_action().enabled);
+    }
+
+    #[test]
+    fn the_article_menu_title_follows_the_open_article_and_a_new_feed_title() {
+        let f = starred_fixture();
+        f.window.invoke_starred_selected();
+        let item = article_menu_select();
+        click_row(&f.window, "a1");
+        assert_eq!(item(&f).0, SELECT_A);
+
+        click_row(&f.window, "b1");
+        assert_eq!(item(&f).0, SELECT_B, "another article");
+
+        let title = UiUpdate::FeedMetaUpdated { feed_id: f.w.b, title: "Beta".into(), site_url: None };
+        apply_update_to_window(&mut f.state.borrow_mut(), title, &f.window);
+        assert_eq!(item(&f).0, "Select “Beta” in Sidebar", "a new title");
+    }
+
+    #[test]
+    fn select_in_sidebar_runs_one_code_path_for_the_article_menu_item_and_the_context_menu_item() {
+        let through_the_article_menu = starred_fixture();
+        through_the_article_menu.window.invoke_starred_selected();
+        click_row(&through_the_article_menu.window, "a3");
+        crate::ui_test::click_menu_item(&through_the_article_menu.window, "Article", SELECT_A);
+        i_slint_backend_testing::mock_elapsed_time(10);
+
+        let through_the_context_menu = starred_fixture();
+        through_the_context_menu.window.invoke_starred_selected();
+        click_row(&through_the_context_menu.window, "a3");
+        choose_select(&through_the_context_menu, "a3", SELECT_A);
+
+        let (article, context) = (landing(&through_the_article_menu), landing(&through_the_context_menu));
+        assert_eq!(article, context);
+        assert_eq!(article.selected, Selection::Feed(through_the_article_menu.w.a), "the change happened");
+    }
+
+    #[test]
+    fn the_right_click_still_changes_no_selection_and_no_focus_until_the_item_runs() {
+        let f = starred_fixture();
+        f.window.invoke_starred_selected();
+        f.window.set_focused_panel(1);
+        let before = landing(&f);
+
+        open_article_menu(&f.window, "a3");
+        assert!(article_menu_entries(&f.window).iter().any(|(t, _)| t == SELECT_A), "the menu is open");
+        crate::ui_test::close_menu(&f.window);
+        assert_eq!(landing(&f), before);
+
+        choose_select(&f, "a3", SELECT_A);
+
+        assert_ne!(landing(&f), before);
+        assert_eq!(f.window.get_focused_panel(), 0);
     }
 }

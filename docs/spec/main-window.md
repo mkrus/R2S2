@@ -39,8 +39,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   That covers the menu item, Control+Alt+S and the toolbar button.
   If the keyboard focus is in the sidebar or in the first splitter, it moves to the article list.
   Showing the sidebar leaves the focused pane and the keyboard focus as they are.
+  That holds for the View item, Control+Alt+S and the Sidebar button.
+  "Select “<feed>” in Sidebar" makes the sidebar the focused pane.
 - The sidebar can hide.
   The View item, Control+Alt+S and the Sidebar button of the toolbar hide and show it.
+  "Select “<feed>” in Sidebar" also shows the sidebar.
 - Hiding and showing the sidebar animate.
   The sidebar width goes to 0, or back to its shown width, in about 180 milliseconds with an ease-out curve.
   The article list and the article view slide along with the edge of the sidebar.
@@ -148,13 +151,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It lists the folders of the source of its own row.
   Choosing an entry moves the feed of that row, with the rules of a move in the Sidebar section.
 - View holds the sidebar item (Control+Alt+S), the filter item (Control+Shift+H), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
-- Article holds Next Unread (N), Mark All Read (L), Open in Browser (O), Star (S) and Mark as Unread (U), then a separator and Mark Below as Read.
+- Article holds Next Unread (N), Mark All Read (L), Open in Browser (O), Star (S) and Mark as Unread (U), then a separator, Mark Below as Read and Select “<feed>” in Sidebar.
   N, L, O, S and U are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
   N, L, O, S and U do not fire while a text field of a dialog has focus.
-  Mark Below as Read has no key.
+  Mark Below as Read and Select “<feed>” in Sidebar have no key.
 - Each action appears in one menu.
   Star and Mark as Unread also appear in the context menu of an article row.
-  Mark Below as Read appears in the Article menu and in the context menu of an article row, as Move to Folder does.
+  Mark Below as Read and Select “<feed>” in Sidebar appear in the Article menu and in the context menu of an article row, as Move to Folder does.
 - The sidebar item is one item with no check mark.
   Its title is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
 - The Star item has no check mark.
@@ -227,7 +230,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Actions
 
 - The menus, the toolbar, the list header and the context menu of an article row offer only these actions.
-  Add Feed, Import OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
+  Add Feed, Import OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
   Search is not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
@@ -338,6 +341,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A click on a chevron opens no article.
   A click makes the sidebar the focused pane, and the article that opens does not move the pane focus.
 - A selection of a sidebar row, by a click or a key step, closes the open article first.
+  "Select “<feed>” in Sidebar" is such a selection too.
 - A key step that moves selects the row and shows its list, and a step that cannot move does nothing.
   A step that cannot move is not a selection.
   It does not select the row again, does not load the list again, and does not close the open article.
@@ -548,6 +552,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The "Unfiled" folder and a source count as folders.
   Each selection of a sidebar row sets this default again.
   That covers a click, a click on the selected row, a key step that moves, the jump of Mark All Read or Next Unread, and the restore at start.
+  "Select “<feed>” in Sidebar" sets the default filter again too.
 - The header of the article list has a filter button, and the View menu has a filter item with the key Control+Shift+H.
   The button, the item and the key run the same code.
   They switch the list between unread articles only and all articles.
@@ -631,6 +636,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Mark Below as Read does the same for an article below the clicked row.
 - A right-click on an article row opens a context menu at the pointer.
   It holds "Mark as Unread" or "Mark as Read", then "Star" or "Unstar", then "Mark Below as Read".
+  A separator follows, and then "Select “<feed>” in Sidebar".
+  "<feed>" is the feed name of the row: the feed title, or the feed URL while the feed has no title.
   "Mark as Unread" shows on a read row, and "Mark as Read" on an unread row.
   "Star" shows on a row that is not starred, and "Unstar" on a starred row.
   The menu has no shortcut keys.
@@ -662,6 +669,24 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The Article menu has the same item, and it acts on the open article.
   It is disabled while no article is open, and when the open article has no row in the list.
   It is also disabled when the item would be disabled on the row of the open article.
+- "Select “<feed>” in Sidebar" does what a click on the feed row of that feed does.
+  It selects the feed and makes the sidebar the focused pane.
+  It opens the first unread article of the feed, with the fallback to the top article.
+  That article becomes read.
+  The Sidebar section states a click on a feed row.
+  The item makes the row visible first.
+  It expands the folder of the feed when that folder is collapsed.
+  It expands the source of the feed when that source is collapsed, only while the sidebar shows source headers.
+  The app saves each expanded state, as a click on the chevron does.
+  It shows the sidebar when the sidebar is hidden.
+  The show does not animate, because only the View item, Control+Alt+S and the Sidebar button animate.
+  The sidebar scrolls to the row.
+  It takes the keyboard focus, as a click on a feed row does.
+  The item is always enabled.
+  When the feed is already selected, it loads the list again, as a click on the selected row does.
+  The Article menu has the same item, and it acts on the open article.
+  Its title is "Select Feed in Sidebar" while no article is open, and it is disabled then.
+  With an article open, it holds the quoted feed name of that article, and it is enabled.
 - The Starred row acts as a feed row.
   The list shows all starred articles by default, and the filter button and the filter item work on its list.
   Each selection of the row sets the default again.
@@ -1124,21 +1149,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   An item that acts on an article acts on the article of that row, and not on the open article.
   When the row is the open row, the same rules hold, and the article stays open.
   So "Mark as Unread" on the open row leaves it open and unread, as the Article list section says.
-- **Not built**: "Select “<feed>” in Sidebar" does what a click on the feed row of that feed does (issue #11).
-  It selects the feed and makes the sidebar the focused pane.
-  It opens the first unread article of the feed, with the fallback to the top article.
-  That article becomes read.
-  The Sidebar section states a click on a feed row.
-  The item makes the row visible first.
-  It expands the folder of the feed when that folder is collapsed.
-  It expands the source of the feed when that source is collapsed, only while the sidebar shows source headers.
-  The app saves each expanded state, as a click on the chevron does.
-  It shows the sidebar when the sidebar is hidden.
-  The show does not animate, because only the View item, Control+Alt+S and the Sidebar button animate.
-  The sidebar scrolls to the row.
-  It takes the keyboard focus, as a click on a feed row does.
-  The item is always enabled.
-  When the feed is already selected, it loads the list again, as a click on the selected row does.
 - **Not built**: "Mark All Read in “<feed>”" marks every article of that feed as read, also those that the list does not show (issue #11).
   It never jumps.
   It changes no selection, no open article, no filter state and no focused pane, also when that feed is the selected row.
