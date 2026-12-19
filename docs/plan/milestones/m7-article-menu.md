@@ -208,9 +208,8 @@ Files: `ui/article_list.slint`, `ui/main.slint`, `src/app.rs`, `src/ui_test.rs`,
   - `MenuItem` titled `item.is-starred ? "Unstar" : "Star"`, running `root.toggle-star-of(item.id)`.
   The items have no `shortcut` and are always enabled.
   The row `Tooltip` stays the last child of the row.
-  In Fluent the first label sits at most 18 pixels right of the pointer.
-  That is the frame margin 5, the border 1, the item padding 1 and the horizontal padding 11 (`widgets/fluent/menu.slint`).
-  The test of the position allows 24 pixels in x and in y.
+  The test of the position clicks at the pointer plus the offset of an item in its menu, and that item must run.
+  The test tree gives the place of a menu item relative to the menu, and not to the window.
   The row has no new fill, hover or pressed look.
   `ArticleList` gets `callback toggle-read-of(int)` and `callback toggle-star-of(int)`.
 - `main.slint` forwards both to window callbacks of the same names.
@@ -543,7 +542,10 @@ Each later step adds its own fixture in the same way.
 The coding agent runs each new test against the old code, or against that change, and sees it fail.
 Tests that use sources name two sources, so they cover a sidebar with source headers and one without.
 A right-click test uses `mock_single_click(PointerEventButton::Right)` on the row element, as `open_feed_menu` does.
-A new helper `open_article_menu(fixture, article_id)` right-clicks the row of an article, and `article_menu_entries` lists its entries with their enabled state, in order, with the separators.
+The helper `open_article_menu` of step 1 right-clicks the row of an article.
+Step 2 adds `article_menu_entries`, which lists the entries with their enabled state, in order, with the separators.
+The test tree gives each menu label several times, so a helper takes each entry once.
+While the menu is open, its popup has the keyboard focus, so a focus test reads the focus after the menu closes.
 Proof S of step 2 finds how the separator shows in the element tree, and step 2 writes the helper.
 Step 1 has one group, so it needs no separator check.
 
@@ -557,7 +559,7 @@ Proof 1, first.
 | `the_menu_of_an_unread_row_that_is_not_starred_holds_mark_as_read_then_star` | the order or a title differs |
 | `the_menu_of_a_read_starred_row_holds_mark_as_unread_then_unstar` | a title does not follow the row |
 | `the_items_are_enabled_for_every_row_and_have_no_shortcut` | an item is disabled or has a key |
-| `the_menu_opens_at_the_pointer` (a click near the top left; each of x and y of the first label is within 24 pixels of the pointer, see Part 1) | the position is not the pointer |
+| `the_menu_opens_at_the_pointer` (a click at the pointer plus the offset of an item in its menu runs that item, see Part 1) | the position is not the pointer |
 | `a_right_click_selects_no_row_opens_no_article_marks_nothing_read_and_changes_no_saved_key` | a click path runs |
 | `a_right_click_keeps_the_focused_pane_for_each_of_the_three_panes_and_the_keyboard_focus` (pane scope, a toolbar button, a header button) | `click-pane(1)` runs |
 | `a_left_click_on_a_row_still_selects_and_opens_it` | the area takes the left click |
