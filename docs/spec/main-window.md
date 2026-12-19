@@ -474,23 +474,57 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The icon of a feed row keeps its own colors.
 - While another pane is the focused pane, the selected row shows on gray.
   Its title is in the text color, and its unread count, chevron and folder icon are in the secondary text color.
-- A feed row can be dragged onto a folder to move the feed there.
-  Only a feed row starts a drag.
-  A source row, a folder row, the row of the "Unfiled" folder and the Starred row do not.
-  The drag allows move only, and has no image.
+- A feed row can be dragged onto a folder, to move the feed to that folder.
+  Only feed rows can be dragged.
+  A source row, a folder row, the row of the "Unfiled" folder and the Starred row cannot.
+  The targets are a folder other than "Unfiled", the "Unfiled" folder of the same source, and a feed row inside a folder, except the folder that holds the feed.
+  A drop on a feed row inside a folder counts as a drop on that folder.
+  That holds for a feed row inside the "Unfiled" folder too.
+  The folder that already holds the feed is not a target.
+  It shows no mark, the toolkit's no-drop pointer shows over it, and a drop on it does nothing.
+  The same holds for each feed row inside that folder, the dragged row included.
+  A feed in no folder has the "Unfiled" folder as its own folder, so that folder and its feed rows are not targets.
+  A source header and the Starred row are not targets.
+  A move across sources is refused, so a target of another source does not accept the drop.
+  The "Unfiled" folder is a target only while the sidebar shows its row.
+  The 6 pixels above the first row are no row, so they are no target.
+  The drag allows move only, with no copy and no link.
   The drag carries the full stored URL of the feed as text, unchanged, query string included.
-  The targets are a folder row of the source of the feed, the "Unfiled" row of that source while it shows, and a feed row inside such a folder.
-  A drop on a feed row counts as a drop on its folder.
-  The folder that holds the feed, its feed rows and the dragged row are not targets.
-  A source row, the Starred row and any row of another source are not targets.
-  A drop on a refused row, outside a target, or after Escape, changes nothing.
-  The toolkit shows its no-drop pointer over a refused row and outside an accepting row.
+  A private feed URL can hold a token in its query string, and the drag carries it.
   The app accepts a drop only while a drag of its own sidebar runs, and only when the dropped data carries the mark of the app.
+  The move uses the feed row that the sidebar drag started on.
+  The app never reads the dropped text to pick the feed.
   So a drop from another app is refused, also when its text is a feed URL.
-  The move uses the row where the drag started, and never the dropped text.
-  A drop on a collapsed folder expands it.
+  Another app that accepts text can receive the URL when the drag leaves the window.
+  A refused drop shows no text, and no target shows a mark for it.
+  Inside the window, the toolkit shows its no-drop pointer over a refused target and everywhere outside an accepting target.
+  That covers the article pane and the toolbar.
+  The no-drop pointer is not an app mark.
+  There is no drag image.
+  While a feed is over a target, the target shows a mark.
+  The mark covers the folder row and, while the folder is expanded, its feed rows.
+  A collapsed folder and a folder with no feeds mark one row.
+  The "Unfiled" folder is always expanded, so its mark covers its row and its feeds.
+  The mark is the same wherever the pointer is in the block.
+  It is one 2 pixel accent ring with a 9 pixel radius, and a 10% accent tint inside, under the rows.
+  At the sides, the ring is in the 6 pixel inset, with a 2 pixel gap to the rows.
+  At the top and bottom, it is in the 2 pixel gap between two rows, with no gap to the rows.
+  The ring follows the rows as the list scrolls.
+  A scroll from the keyboard or from the app moves the mark to the folder under a still pointer, or ends it over a refused row.
+  In a drag inside the window, a wheel scroll ends the mark until the next pointer move.
+  A release after it still drops on the folder under the pointer.
+  The ring and the tint are cut at the list, which starts below the 6 pixels above the first row.
+  So they never draw over the "Feeds" header, over those 6 pixels, or past the bottom of the pane.
+  `docs/design/move-feed/README.md` has the details and the renders.
+  The mark ends when the pointer leaves the sidebar, when it reaches a refused row, on a drop and on Escape.
+  While a drag runs, the dragged feed row shows its icon and its title at 70% opacity, and its count is unchanged.
+  A selected row, with the accent or the gray selection, is not dimmed and keeps its look.
+  The row is back at its look after the drop or the cancel.
+  No tooltip shows while a drag runs, so the cut-title tooltip of a sidebar row stays hidden.
+  A drop outside a target, or Escape, changes nothing.
   A drag does not select the row, does not close the open article and does not move the pane focus.
-  No tooltip shows while a drag runs.
+  There is no confirmation and no undo.
+  Folders cannot be dragged or reordered, and a feed cannot be reordered.
   The sidebar does not scroll by itself while a drag runs.
   A scroll that the user makes does not end the drag, also when it scrolls the dragged row out of view.
   Escape ends the drag, also with the body text of the article view having had the focus.
@@ -1021,50 +1055,4 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-- **Not built**: A feed row can be dragged onto a folder, to move the feed to that folder (issue #10).
-  Only feed rows can be dragged.
-  A source row, a folder row, the row of the "Unfiled" folder and the Starred row cannot.
-  The targets are a folder other than "Unfiled", the "Unfiled" folder of the same source, and a feed row inside a folder, except the folder that holds the feed.
-  A drop on a feed row inside a folder counts as a drop on that folder.
-  That holds for a feed row inside the "Unfiled" folder too.
-  The folder that already holds the feed is not a target.
-  It shows no mark, the toolkit's no-drop pointer shows over it, and a drop on it does nothing.
-  The same holds for each feed row inside that folder, the dragged row included.
-  A feed in no folder has the "Unfiled" folder as its own folder, so that folder and its feed rows are not targets.
-  A source header and the Starred row are not targets.
-  A move across sources is refused, so a target of another source does not accept the drop.
-  The "Unfiled" folder is a target only while the sidebar shows its row.
-  The drag allows move only, with no copy and no link.
-  The drag carries the full stored URL of the feed, unchanged.
-  A private feed URL can hold a token in its query string, and the drag carries it.
-  The app accepts a drop only while a drag that its own sidebar started runs.
-  The move uses the feed row that the sidebar drag started on.
-  The app never reads the dropped text to pick the feed.
-  So a drop from another app is refused, also when its text is a feed URL.
-  Another app that accepts text can receive the URL when the drag leaves the window.
-  A refused drop shows no text, and no target shows a mark for it.
-  Inside the window, the toolkit shows its no-drop pointer over a refused target and everywhere outside an accepting target.
-  That covers the article pane and the toolbar.
-  The no-drop pointer is not an app mark.
-  There is no drag image.
-  While a feed is over a target, the target shows a mark.
-  The mark covers the folder row and, while the folder is expanded, its feed rows.
-  A collapsed folder and a folder with no feeds mark one row.
-  The "Unfiled" folder is always expanded, so its mark covers its row and its feeds.
-  The mark is the same wherever the pointer is in the block.
-  It is one 2 pixel accent ring with a 9 pixel radius, and a 10% accent tint inside, under the rows.
-  At the sides, the ring is in the 6 pixel inset, with a 2 pixel gap to the rows.
-  At the top and bottom, it is in the 2 pixel gap between two rows, with no gap to the rows.
-  The ring follows the rows as the list scrolls.
-  `docs/design/move-feed/README.md` has the details and the renders.
-  The mark ends when the pointer leaves the sidebar, when it reaches a refused row, on a drop and on Escape.
-  While a drag runs, the dragged feed row shows its icon and its title at 70% opacity, and its count is unchanged.
-  A selected row, with the accent or the gray selection, is not dimmed and keeps its look.
-  The row is back at its look after the drop or the cancel.
-  No tooltip shows while a drag runs, so the cut-title tooltip of a sidebar row stays hidden.
-  A drop outside a target, or Escape, changes nothing.
-  A drag does not select the row, does not close the open article and does not move the pane focus.
-  There is no confirmation and no undo.
-  Folders cannot be dragged or reordered, and a feed cannot be reordered.
-  The sidebar does not scroll by itself while a drag runs.
-  It adds to the Sidebar section.
+No rule is planned.

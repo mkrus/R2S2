@@ -35,6 +35,11 @@ export component FeedList {
     @testable out property <int> dragged-feed-id: -1;
     @testable out property <int> dragged-source-id: -1;
     @testable out property <int> dragged-folder-id: -2;
+    // The y of the pointer in the area of the last drag move.
+    property <length> pointer-y: -1px;
+    // The row that a release would use, or -1: the row under the pointer, while that row accepts the drop.
+    // A scroll under a still pointer moves it, as it moves the row that a drop reaches.
+    @testable out property <int> target-row: drop-area.has-drag && root.accepts(root.row-at(root.pointer-y)) ? root.row-at(root.pointer-y) : -1;
 
     // Forgets the drag, so that no row accepts a drop until the next drag starts.
     public function cancel-drag() {
@@ -49,7 +54,7 @@ export component FeedList {
 
     // The row under a y of the list area, or -1.
     // The 6 pixels above the first row and the scroll offset of the list are part of the mapping.
-    function row-at(y: length) -> int {
+    pure function row-at(y: length) -> int {
         if (y < 6px) {
             return -1;
         }
@@ -58,7 +63,7 @@ export component FeedList {
     }
 
     // A folder row, or a feed row, of the source of the dragged feed, other than the folder that holds it.
-    function accepts(row: int) -> bool {
+    pure function accepts(row: int) -> bool {
         if (row < 0 || root.dragged-feed-id < 0) {
             return false;
         }
@@ -67,6 +72,12 @@ export component FeedList {
                target.source-id == root.dragged-source-id &&
                target.folder-id != root.dragged-folder-id;
     }
+
+    // The mark shows while the drag is over an accepting row.
+    property <bool> mark-shown: root.target-row >= 0 && root.target-row < root.items.length;
+    // The top of the target block, in the coordinates of the list.
+    property <length> block-top: root.items[root.target-row].block-start * 32px + list.content-y;
+    property <length> block-height: root.items[root.target-row].block-len * 32px;
 
     function toggle(item: FeedListItem) {
         if (item.kind == SidebarKind.source) { root.source-toggled(item.id); }
@@ -80,6 +91,39 @@ export component FeedList {
         }
 
         Rectangle {
+            // The ring and the tint of the target block, under the rows and cut at the list.
+            // The list starts below the 6 pixels that do not scroll.
+            mark-area := Rectangle {
+                y: 6px;
+                height: parent.height - 6px;
+                @testable out property <bool> clips: self.clip;
+                clip: true;
+
+                if root.mark-shown : drop-tint := Rectangle {
+                    @testable out property <color> fill: self.background;
+                    @testable out property <length> radius: self.border-radius;
+                    x: 6px;
+                    y: root.block-top + 1px;
+                    width: parent.width - 12px;
+                    height: root.block-height - 2px;
+                    border-radius: 6px;
+                    background: Palette.accent-background.with-alpha(10%);
+                }
+
+                if root.mark-shown : drop-ring := Rectangle {
+                    @testable out property <length> radius: self.border-radius;
+                    @testable out property <length> ring-width: self.border-width;
+                    @testable out property <color> ring-color: self.border-color;
+                    x: 2px;
+                    y: root.block-top - 1px;
+                    width: parent.width - 4px;
+                    height: root.block-height + 2px;
+                    border-radius: 9px;
+                    border-width: 2px;
+                    border-color: Palette.accent-background;
+                }
+            }
+
             if root.placeholder != "" : placeholder-text := Placeholder {
                 text: root.placeholder;
                 x: 16px;
@@ -113,6 +157,11 @@ export component FeedList {
                         @testable out property <bool> drag-moves-only: drag-area.allow-move && !drag-area.allow-copy && !drag-area.allow-link;
                         @testable out property <bool> drag-has-image: drag-area.drag-image.width > 0;
                         @testable out property <length> title-size: item.kind == SidebarKind.source ? 14px : 13px;
+
+                        // The dragged feed row shows its icon and its title dimmer, unless it is selected.
+                        // The row's own drag state keeps the dim from lasting when a scroll destroyed the row before the drag ended.
+                        // The id ends the dim on Escape, before the button is released.
+                        property <float> body-opacity: item.id == root.dragged-feed-id && drag-area.dragging && !is-selected ? 0.7 : 1.0;
 
                         // A source or a folder row has a chevron.
                         property <bool> has-chevron: item.kind == SidebarKind.source || item.kind == SidebarKind.folder;
@@ -263,6 +312,7 @@ export component FeedList {
                                                 width: 20px;
                                                 height: 20px;
                                                 radius: 5px;
+                                                opacity: row.body-opacity;
                                                 has-icon: item.has-icon;
                                                 source: item.icon;
                                                 on-accent: row.is-selected && root.has-focus;
@@ -271,6 +321,8 @@ export component FeedList {
                                         }
                                         title := Text {
                                             accessible-role: none;
+                                            @testable out property <float> shown-opacity: self.opacity;
+                                            opacity: row.body-opacity;
                                             text: item.title;
                                             font-weight: row.title-weight;
                                             font-size: row.title-size;
@@ -285,6 +337,7 @@ export component FeedList {
                                             count := Text {
                                                 accessible-role: none;
                                                 x: 8px;
+                                                @testable out property <float> shown-opacity: self.opacity;
                                                 visible: item.unread-count > 0;
                                                 text: "\{item.unread-count}";
                                                 font-size: 12px;
@@ -327,8 +380,9 @@ export component FeedList {
 
             // Over the list, so that one area serves every row, and a rebuild of the rows cannot destroy it during a drop.
             // It takes no click: only a drag reaches it.
-            DropArea {
+            drop-area := DropArea {
                 can-drop(event) => {
+                    root.pointer-y = event.position.y;
                     DragApi.is-own-transfer(event.data) && root.accepts(root.row-at(event.position.y)) ? DragAction.move : DragAction.none
                 }
                 dropped(event) => {

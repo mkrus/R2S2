@@ -1884,6 +1884,8 @@ fn build_feed_items(
         folder_id: -2,
         move_targets: ModelRc::default(),
         url: SharedString::default(),
+        block_start: -1,
+        block_len: 0,
     }];
 
     for ss in source_states {
@@ -1906,12 +1908,16 @@ fn build_feed_items(
                 folder_id: -2,
                 move_targets: ModelRc::default(),
                 url: SharedString::default(),
+                block_start: -1,
+                block_len: 0,
             });
         }
 
         let targets = ModelRc::new(VecModel::from(move_targets(ss)));
         if !multi_source || ss.source.expanded {
             for state in &ss.folder_states {
+                let block_start = items.len() as i32;
+                let block_len = 1 + if state.expanded { state.feeds.len() as i32 } else { 0 };
                 items.push(FeedListItem {
                     kind: SidebarKind::Folder,
                     id: state.folder.id as i32,
@@ -1925,6 +1931,8 @@ fn build_feed_items(
                     folder_id: state.folder.id as i32,
                     move_targets: ModelRc::default(),
                     url: SharedString::default(),
+                    block_start,
+                    block_len,
                 });
                 if state.expanded {
                     items.extend(state.feeds.iter().map(|feed| FeedListItem {
@@ -1940,6 +1948,8 @@ fn build_feed_items(
                         folder_id: feed.folder_id.unwrap_or(UNFILED_FOLDER_ID) as i32,
                         move_targets: targets.clone(),
                         url: feed.url.as_str().into(),
+                        block_start,
+                        block_len,
                     }));
                 }
             }
@@ -11830,5 +11840,690 @@ mod tests {
         crate::ui_test::pointer_release(&f.window, 100.0, top + 2.0);
 
         assert_eq!(folder_of(&f.state.borrow(), lone), Some(tech), "a release in the band moves nothing");
+    }
+
+    // ── The mark and the dim ──
+
+    fn find_element(window: &AppWindow, id: &str) -> Option<i_slint_backend_testing::ElementHandle> {
+        i_slint_backend_testing::ElementHandle::find_by_element_id(window, id).next()
+    }
+
+    fn ring_of(window: &AppWindow) -> Option<i_slint_backend_testing::ElementHandle> {
+        find_element(window, "FeedList::drop-ring")
+    }
+
+    fn tint_of(window: &AppWindow) -> Option<i_slint_backend_testing::ElementHandle> {
+        find_element(window, "FeedList::drop-tint")
+    }
+
+    fn mark_area(window: &AppWindow) -> i_slint_backend_testing::ElementHandle {
+        find_element(window, "FeedList::mark-area").expect("the mark area is shown")
+    }
+
+    fn shown_rows(window: &AppWindow) -> Vec<i_slint_backend_testing::ElementHandle> {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_accessible_role(i_slint_backend_testing::AccessibleRole::ListItem)
+            .find_all()
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    /// A testable length of an element, in pixels.
+    fn length_of(element: &i_slint_backend_testing::ElementHandle, name: &str) -> f32 {
+        let text = element.testable_property_value(name).unwrap_or_else(|| panic!("no property {name}"));
+        text.trim_end_matches("px").parse().unwrap_or_else(|_| panic!("{name} is {text}"))
+    }
+
+    fn target_row(window: &AppWindow) -> i32 {
+        find_element(window, "FeedList::root").unwrap().testable_property_value("target-row").unwrap().parse().unwrap()
+    }
+
+    /// Tells where the ring is, as its offsets from the corner of the list and its size.
+    fn ring_rect(window: &AppWindow) -> (f32, f32, f32, f32) {
+        let area = mark_area(window).absolute_position();
+        let ring = ring_of(window).expect("the ring shows");
+        let (at, size) = (ring.absolute_position(), ring.size());
+        (at.x - area.x, at.y - area.y, size.width, size.height)
+    }
+
+    /// Checks the ring against the shown rows: it starts 1 pixel above the shown row `first`, and it spans `rows` rows.
+    fn assert_ring_over(window: &AppWindow, first: usize, rows: usize) {
+        let area = mark_area(window);
+        let top = shown_rows(window)[first].absolute_position().y - area.absolute_position().y;
+        let (x, y, width, height) = ring_rect(window);
+        assert!(close(x, 2.0), "x {x}");
+        assert!(close(width, area.size().width - 4.0), "width {width} of {}", area.size().width);
+        assert!(close(y, top - 1.0), "y {y}, the row top {top}");
+        assert!(close(height, rows as f32 * 32.0 + 2.0), "height {height}");
+    }
+
+    #[test]
+    fn the_ring_is_x_2_width_pane_minus_4_y_first_row_minus_1_height_rows_times_32_plus_2_radius_9_border_2() {
+        let (f, w) = drag_fixture();
+        let (u, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.tech))
+        };
+        assert!(ring_of(&f.window).is_none(), "no ring before a drag");
+
+        drag_over(&f.window, u, tech);
+
+        assert_ring_over(&f.window, tech, 2);
+        let ring = ring_of(&f.window).unwrap();
+        assert_eq!(length_of(&ring, "radius"), 9.0);
+        assert_eq!(length_of(&ring, "ring-width"), 2.0);
+        let pane = find_element(&f.window, "FeedList::root").unwrap().size().width;
+        assert!(close(ring.size().width, pane - 4.0), "the pane is {pane} wide");
+
+        f.window.set_sidebar_width(180.0);
+        i_slint_backend_testing::mock_elapsed_time(20);
+        assert_ring_over(&f.window, tech, 2);
+        let pane = find_element(&f.window, "FeedList::root").unwrap().size().width;
+        assert!(close(pane, 180.0) && close(ring_of(&f.window).unwrap().size().width, 176.0), "the pane is {pane} wide");
+    }
+
+    #[test]
+    fn the_tint_fills_the_block_inside_the_ring_under_the_6_pixel_inset() {
+        let (f, w) = drag_fixture();
+        let (u, news) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.news))
+        };
+
+        drag_over(&f.window, u, news);
+
+        let area = mark_area(&f.window).absolute_position();
+        let tint = tint_of(&f.window).expect("the tint shows");
+        let (at, size) = (tint.absolute_position(), tint.size());
+        let top = shown_rows(&f.window)[news].absolute_position().y;
+        assert!(close(at.x - area.x, 6.0), "x {}", at.x - area.x);
+        assert!(close(at.y, top + 1.0), "y {}, the row top {top}", at.y);
+        assert!(close(size.width, mark_area(&f.window).size().width - 12.0), "width {}", size.width);
+        assert!(close(size.height, 3.0 * 32.0 - 2.0), "height {}", size.height);
+        assert_eq!(length_of(&tint, "radius"), 6.0);
+    }
+
+    #[test]
+    fn the_ring_covers_the_folder_row_and_its_feed_rows_while_the_folder_is_expanded() {
+        let (f, w) = drag_fixture();
+        let (u, news, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.news), row_of_folder(&s, w.tech))
+        };
+
+        drag_over(&f.window, u, news);
+        assert_ring_over(&f.window, news, 3);
+
+        let (x, y) = row_point(&f.window, tech);
+        crate::ui_test::pointer_move(&f.window, x, y);
+        assert_ring_over(&f.window, tech, 2);
+    }
+
+    #[test]
+    fn a_collapsed_folder_and_a_folder_with_no_feeds_mark_one_row() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let zed = s.store.insert_folder("Zed").unwrap();
+        s.store.set_folder_expanded(w.tech, false).unwrap();
+        s.reload_sidebar();
+        let f = context_fixture(s);
+        connect_selection(&f.window, &f.state);
+        let (a, tech, zed) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.a), row_of_folder(&s, w.tech), row_of_folder(&s, zed))
+        };
+        assert_eq!(f.state.borrow().feed_model.row_data(tech).unwrap().block_len, 1);
+
+        drag_over(&f.window, a, tech);
+        assert_ring_over(&f.window, tech, 1);
+
+        let (x, y) = row_point(&f.window, zed);
+        crate::ui_test::pointer_move(&f.window, x, y);
+        assert_ring_over(&f.window, zed, 1);
+    }
+
+    #[test]
+    fn the_unfiled_folder_marks_its_row_and_its_feeds() {
+        let (f, w) = drag_fixture();
+        let (a, unfiled) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.a), row_of_folder(&s, -1))
+        };
+
+        drag_over(&f.window, a, unfiled);
+
+        assert_ring_over(&f.window, unfiled, 2);
+    }
+
+    #[test]
+    fn the_ring_is_the_same_over_the_folder_row_and_over_each_of_its_feed_rows() {
+        let (f, w) = drag_fixture();
+        let (u, news, a, b) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.news), row_of_feed(&s, w.a), row_of_feed(&s, w.b))
+        };
+        drag_over(&f.window, u, news);
+        let folder_row = ring_rect(&f.window);
+
+        for row in [a, b] {
+            let (x, y) = row_point(&f.window, row);
+            crate::ui_test::pointer_move(&f.window, x, y);
+            assert_eq!(ring_rect(&f.window), folder_row, "the pointer is on row {row}");
+        }
+        assert_ring_over(&f.window, news, 3);
+    }
+
+    #[test]
+    fn the_ring_counts_the_starred_row_in_its_row_index() {
+        let (f, w) = drag_fixture();
+        let (u, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.tech))
+        };
+        assert_eq!(f.state.borrow().feed_model.row_data(0).unwrap().kind, SidebarKind::Starred);
+        assert_eq!(f.state.borrow().feed_model.row_data(tech).unwrap().block_start, tech as i32, "the index counts Starred");
+
+        drag_over(&f.window, u, tech);
+
+        assert_ring_over(&f.window, tech, 2);
+        assert_eq!(tech, 4, "Starred, News, a, b, then Tech");
+    }
+
+    #[test]
+    fn the_ring_is_right_with_one_source_and_with_two() {
+        let (f, w) = drag_fixture();
+        assert!(f.state.borrow().feed_model.iter().all(|i| i.kind != SidebarKind::Source), "one source shows no source row");
+        let (u, news) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.news))
+        };
+        drag_over(&f.window, u, news);
+        assert_ring_over(&f.window, news, 3);
+
+        let (f, m) = multi_fixture();
+        let (a, d, tech, unfiled) = {
+            let s = f.state.borrow();
+            (
+                row_of_feed(&s, m.a),
+                row_of_feed(&s, m.d),
+                kind_row(&s, SidebarKind::Folder, 1, m.tech),
+                kind_row(&s, SidebarKind::Folder, m.second, -1),
+            )
+        };
+        assert!(f.state.borrow().feed_model.iter().any(|i| i.kind == SidebarKind::Source), "two sources show source rows");
+        drag_over(&f.window, a, tech);
+        assert_ring_over(&f.window, tech, 1);
+        crate::ui_test::pointer_move(&f.window, 900.0, 300.0);
+        crate::ui_test::pointer_release(&f.window, 900.0, 300.0);
+
+        drag_over(&f.window, d, unfiled);
+        assert_ring_over(&f.window, unfiled, 2);
+    }
+
+    /// A folder "Small" with the feed that the tests drag, and a folder "Big" with 40 feeds.
+    fn big_block_fixture() -> (MenuFixture, usize, usize) {
+        let mut s = test_state();
+        let small = s.store.insert_folder("Small").unwrap();
+        let big = s.store.insert_folder("Big").unwrap();
+        let lone = s.store.insert_feed("https://lone.example/feed", Some(small)).unwrap();
+        for n in 0..40 {
+            s.store.insert_feed(&format!("https://big{n}.example/feed"), Some(big)).unwrap();
+        }
+        s.reload_sidebar();
+        let (big_row, lone_row) = (row_of_folder(&s, big), row_of_feed(&s, lone));
+        let f = context_fixture(s);
+        connect_selection(&f.window, &f.state);
+        (f, big_row, lone_row)
+    }
+
+    #[test]
+    fn the_ring_follows_the_scroll_of_the_list() {
+        let (f, big, lone) = big_block_fixture();
+        drag_over(&f.window, lone, big);
+        assert_ring_over(&f.window, big, 41);
+        let before = ring_rect(&f.window).1;
+
+        f.window.invoke_show_sidebar_row(20);
+        i_slint_backend_testing::mock_elapsed_time(20);
+
+        assert_ring_over(&f.window, shown_sidebar_row(&f.window, "Big"), 41);
+        assert!(ring_rect(&f.window).1 < before - 8.0, "the ring moved up with the rows");
+    }
+
+    #[test]
+    fn with_the_folder_row_above_the_top_the_visible_part_of_the_ring_and_the_tint_stays_inside_the_list() {
+        let (f, big, lone) = big_block_fixture();
+        drag_over(&f.window, lone, big);
+
+        f.window.invoke_show_sidebar_row(30);
+        i_slint_backend_testing::mock_elapsed_time(20);
+
+        assert!(ring_of(&f.window).is_some() && tint_of(&f.window).is_some(), "the scroll left the target");
+
+        let area = mark_area(&f.window);
+        let (at, size) = (area.absolute_position(), area.size());
+        let header = headers(&f.window).remove(0);
+        let list = find_element(&f.window, "FeedList::list").unwrap();
+        assert_eq!(area.testable_property_value("clips").unwrap(), "true");
+        assert!(close(at.y, list.absolute_position().y) && close(size.height, list.size().height), "the area is the list, without the 6 pixel band");
+        assert!(at.y >= header.absolute_position().y + header.size().height - 0.01, "below the header");
+        let root = find_element(&f.window, "FeedList::root").unwrap();
+        assert!(at.y + size.height <= root.absolute_position().y + root.size().height + 0.01, "above the pane bottom");
+        for mark in [ring_of(&f.window).unwrap(), tint_of(&f.window).unwrap()] {
+            let (top, bottom) = (mark.absolute_position().y, mark.absolute_position().y + mark.size().height);
+            assert!(top < at.y, "the folder row is above the top, so the mark starts above the list");
+            assert!(bottom > at.y + size.height, "the block runs past the pane bottom");
+        }
+    }
+
+    #[test]
+    fn the_mark_ends_when_the_pointer_leaves_the_area_with_no_can_drop_call() {
+        let (f, w) = drag_fixture();
+        let calls = Rc::new(std::cell::Cell::new(0));
+        f.window.global::<crate::DragApi>().on_is_own_transfer({
+            let calls = calls.clone();
+            move |transfer| {
+                calls.set(calls.get() + 1);
+                transfer.user_data().is_some()
+            }
+        });
+        let (u, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.tech))
+        };
+        drag_over(&f.window, u, tech);
+        assert!(ring_of(&f.window).is_some() && tint_of(&f.window).is_some());
+        let seen = calls.get();
+        assert!(seen > 0, "the target asked the transfer");
+
+        crate::ui_test::pointer_move(&f.window, 900.0, 300.0);
+
+        assert_eq!(calls.get(), seen, "no can-drop call ran for the exit");
+        assert!(ring_of(&f.window).is_none() && tint_of(&f.window).is_none());
+        assert_eq!(target_row(&f.window), -1);
+    }
+
+    #[test]
+    fn the_ring_and_the_tint_are_under_the_rows() {
+        let (f, w) = drag_fixture();
+        let (u, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.tech))
+        };
+        drag_over(&f.window, u, tech);
+
+        let order: Vec<_> = i_slint_backend_testing::ElementQuery::from_root(&f.window)
+            .match_descendants()
+            .find_all()
+            .iter()
+            .filter_map(|e| e.id())
+            .filter(|id| ["FeedList::drop-tint", "FeedList::drop-ring", "FeedList::row"].contains(&id.as_str()))
+            .collect();
+
+        assert_eq!(&order[..3], ["FeedList::drop-tint", "FeedList::drop-ring", "FeedList::row"], "{order:?}");
+    }
+
+    #[test]
+    fn a_refused_target_shows_no_ring_and_no_tint() {
+        let (f, m) = multi_fixture();
+        let (a, tech, refused) = {
+            let s = f.state.borrow();
+            (
+                row_of_feed(&s, m.a),
+                kind_row(&s, SidebarKind::Folder, 1, m.tech),
+                [
+                    ("Starred", 0),
+                    ("a source row", kind_row(&s, SidebarKind::Source, m.second, m.second)),
+                    ("the folder of the feed", kind_row(&s, SidebarKind::Folder, 1, m.news)),
+                    ("the dragged row", row_of_feed(&s, m.a)),
+                    ("a folder of another source", kind_row(&s, SidebarKind::Folder, m.second, m.other)),
+                    ("a feed of another source", row_of_feed(&s, m.d)),
+                ],
+            )
+        };
+        drag_over(&f.window, a, tech);
+        assert!(ring_of(&f.window).is_some(), "the control: a folder of its source shows the ring");
+
+        for (name, row) in refused {
+            let (x, y) = row_point(&f.window, row);
+            crate::ui_test::pointer_move(&f.window, x, y);
+            assert!(ring_of(&f.window).is_none() && tint_of(&f.window).is_none(), "{name}");
+            assert_eq!(target_row(&f.window), -1, "{name}");
+            let (x, y) = row_point(&f.window, tech);
+            crate::ui_test::pointer_move(&f.window, x, y);
+            assert!(ring_of(&f.window).is_some(), "{name}: the ring is back over the folder");
+        }
+    }
+
+    #[test]
+    fn the_mark_ends_when_the_pointer_leaves_the_sidebar_reaches_a_refused_row_on_a_drop_and_on_a_release_outside() {
+        let (f, w) = drag_fixture();
+        let (u, news, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.news), row_of_folder(&s, w.tech))
+        };
+        let marked = |f: &MenuFixture| ring_of(&f.window).is_some() || tint_of(&f.window).is_some();
+        let over = |f: &MenuFixture, row: usize| {
+            let (x, y) = row_point(&f.window, row);
+            crate::ui_test::pointer_move(&f.window, x, y);
+        };
+        drag_over(&f.window, u, tech);
+        assert!(marked(&f), "over a target");
+
+        crate::ui_test::pointer_move(&f.window, 900.0, 300.0);
+        assert!(!marked(&f), "the pointer left the sidebar");
+        over(&f, tech);
+        assert!(marked(&f), "back over the target");
+        over(&f, u);
+        assert!(!marked(&f), "the pointer reached the dragged row");
+        over(&f, tech);
+        crate::ui_test::pointer_move(&f.window, 100.0, 690.0);
+        assert!(!marked(&f), "the pointer left through the bottom");
+
+        over(&f, tech);
+        assert!(marked(&f));
+        crate::ui_test::pointer_release(&f.window, 900.0, 300.0);
+        assert!(!marked(&f), "a release outside");
+        assert_eq!(target_row(&f.window), -1);
+        assert_eq!(folder_of(&f.state.borrow(), w.u), None, "nothing moved");
+
+        drag_over(&f.window, u, news);
+        assert!(marked(&f));
+        release_on(&f.window, news);
+        assert!(!marked(&f), "a drop");
+        assert_eq!(target_row(&f.window), -1);
+        assert_eq!(folder_of(&f.state.borrow(), w.u), Some(w.news));
+    }
+
+    /// Small with the feed that the tests drag, Big with 40 feeds, and Other with 40 feeds.
+    /// The sidebar rows are Starred, Small, the feed, Big and its feeds, then Other and its feeds.
+    fn two_big_fixture() -> (MenuFixture, usize, i64, i64) {
+        let mut s = test_state();
+        let small = s.store.insert_folder("Small").unwrap();
+        let big = s.store.insert_folder("Big").unwrap();
+        let other = s.store.insert_folder("Other").unwrap();
+        let lone = s.store.insert_feed("https://lone.example/feed", Some(small)).unwrap();
+        for n in 0..40 {
+            s.store.insert_feed(&format!("https://big{n}.example/feed"), Some(big)).unwrap();
+            s.store.insert_feed(&format!("https://other{n}.example/feed"), Some(other)).unwrap();
+        }
+        s.reload_sidebar();
+        let lone_row = row_of_feed(&s, lone);
+        let f = context_fixture(s);
+        connect_selection(&f.window, &f.state);
+        (f, lone_row, big, other)
+    }
+
+    fn feeds_in(f: &MenuFixture, folder: i64) -> usize {
+        f.state.borrow().store.get_feeds().unwrap().iter().filter(|x| x.folder_id == Some(folder)).count()
+    }
+
+    #[test]
+    fn a_scroll_under_a_still_pointer_moves_the_ring_to_the_folder_under_it_and_a_release_moves_the_feed_there() {
+        let (f, lone, big, other) = two_big_fixture();
+        let pointer = row_point(&f.window, 10);
+        drag_over(&f.window, lone, 10);
+        let ring_before = ring_rect(&f.window);
+        assert_eq!(ring_before.3, 41.0 * 32.0 + 2.0);
+        let folder_at = |f: &MenuFixture| {
+            let row = target_row(&f.window);
+            assert!(row >= 0, "the ring shows");
+            i64::from(f.state.borrow().feed_model.row_data(row as usize).unwrap().folder_id)
+        };
+        assert_eq!(folder_at(&f), big);
+
+        f.window.invoke_show_sidebar_row(84);
+        i_slint_backend_testing::mock_elapsed_time(20);
+
+        assert!(ring_of(&f.window).is_some(), "the ring stays");
+        assert_eq!(folder_at(&f), other, "the ring is on the folder under the pointer");
+        crate::ui_test::pointer_release(&f.window, pointer.0, pointer.1);
+        assert_eq!(feeds_in(&f, other), 41, "the release moves the feed to the same folder");
+        assert_eq!(feeds_in(&f, big), 40);
+    }
+
+    #[test]
+    fn a_scroll_under_a_still_pointer_to_a_refused_row_ends_the_ring_and_a_release_moves_nothing() {
+        let (f, first, tech, news, _) = tall_drag_fixture();
+        let (from, tech_row) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, first), row_of_folder(&s, tech))
+        };
+        let pointer = row_point(&f.window, tech_row);
+        drag_over(&f.window, from, tech_row);
+        assert!(ring_of(&f.window).is_some(), "the control: Tech accepts");
+
+        f.window.invoke_show_sidebar_row(30);
+        i_slint_backend_testing::mock_elapsed_time(20);
+
+        assert!(ring_of(&f.window).is_none() && tint_of(&f.window).is_none(), "a News row is the folder of the feed");
+        assert_eq!(target_row(&f.window), -1);
+        crate::ui_test::pointer_release(&f.window, pointer.0, pointer.1);
+        assert_eq!(folder_of(&f.state.borrow(), first), Some(news));
+    }
+
+    #[test]
+    fn a_wheel_with_no_pointer_move_after_it_and_a_release_move_the_feed_to_the_folder_under_the_pointer() {
+        let (f, lone, big, other) = two_big_fixture();
+        let pointer = row_point(&f.window, 10);
+        drag_over(&f.window, lone, 10);
+        assert!(ring_of(&f.window).is_some());
+
+        f.window.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(pointer.0, pointer.1),
+            delta_x: 0.0,
+            delta_y: -100000.0,
+        });
+        i_slint_backend_testing::mock_elapsed_time(20);
+        assert!(ring_of(&f.window).is_none() && tint_of(&f.window).is_none(), "the wheel ends the mark");
+        assert_eq!(target_row(&f.window), -1);
+        crate::ui_test::pointer_move(&f.window, pointer.0, pointer.1);
+        assert!(ring_of(&f.window).is_some(), "a pointer move at the same place brings it back");
+        assert_eq!(ring_rect(&f.window).3, 41.0 * 32.0 + 2.0);
+        assert_eq!(
+            f.state.borrow().feed_model.row_data(target_row(&f.window) as usize).unwrap().folder_id,
+            other as i32,
+            "over the folder under the pointer"
+        );
+        crate::ui_test::pointer_release(&f.window, pointer.0, pointer.1);
+
+        assert_eq!(feeds_in(&f, other), 41, "the feed went to the folder under the pointer");
+        assert_eq!(feeds_in(&f, big), 40, "and not to the folder from before the wheel");
+    }
+
+    #[test]
+    fn the_mark_ends_on_escape() {
+        let (f, w) = drag_fixture();
+        let (u, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.tech))
+        };
+        drag_over(&f.window, u, tech);
+        assert!(ring_of(&f.window).is_some());
+
+        crate::ui_test::press_key(&f.window, slint::platform::Key::Escape);
+
+        assert!(ring_of(&f.window).is_none() && tint_of(&f.window).is_none());
+        assert_eq!(target_row(&f.window), -1);
+    }
+
+    /// The colors of every row that the sidebar draws: its fill, title, count, chevron and folder icon.
+    fn row_colors(window: &AppWindow) -> Vec<Vec<String>> {
+        let names = ["fill-color", "title-color", "count-color", "chevron-color", "folder-icon-color"];
+        i_slint_backend_testing::ElementHandle::find_by_element_id(window, "FeedList::row")
+            .map(|row| names.iter().map(|n| row.testable_property_value(n).unwrap().to_string()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn the_mark_changes_no_selection_fill_and_no_row_color() {
+        for focus in [Focus::List, Focus::OtherPane] {
+            let (f, w) = drag_fixture();
+            put_focus(&f, &w, focus);
+            f.window.invoke_feed_selected(w.c as i32);
+            let (u, tech) = {
+                let s = f.state.borrow();
+                (row_of_feed(&s, w.u), row_of_folder(&s, w.tech))
+            };
+            let before = row_colors(&f.window);
+
+            drag_over(&f.window, u, tech);
+
+            assert!(ring_of(&f.window).is_some(), "the target holds the selected row");
+            assert_eq!(row_colors(&f.window), before, "{focus:?}");
+        }
+    }
+
+    /// The opacity of the icon, the title and the count of a sidebar row.
+    /// A row with no icon has none, and a row with no count hides it, so that it reads 1.
+    fn opacities(window: &AppWindow, row: usize) -> (Option<f32>, f32, f32) {
+        let row = i_slint_backend_testing::ElementHandle::find_by_element_id(window, "FeedList::row").nth(row).unwrap();
+        let of = |id: &str| {
+            row.query_descendants()
+                .match_id(id)
+                .find_first()
+                .map(|e| e.testable_property_value("shown-opacity").unwrap().parse::<f32>().unwrap())
+        };
+        (of("FeedList::feed-icon"), of("FeedList::title").unwrap(), of("FeedList::count").unwrap_or(1.0))
+    }
+
+    #[test]
+    fn the_dragged_feed_row_shows_its_icon_and_title_at_70_percent_and_its_count_unchanged() {
+        let (f, w) = drag_fixture();
+        let (u, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.tech))
+        };
+        assert_eq!(opacities(&f.window, u), (Some(1.0), 1.0, 1.0), "no drag, no dim");
+        assert!(f.state.borrow().feed_model.row_data(u).unwrap().unread_count > 0, "the count shows");
+
+        drag_over(&f.window, u, tech);
+
+        let (icon, title, count) = opacities(&f.window, u);
+        assert!(close(icon.unwrap(), 0.7) && close(title, 0.7), "{icon:?} {title}");
+        assert_eq!(count, 1.0);
+    }
+
+    #[test]
+    fn a_folder_row_and_a_feed_row_with_the_same_id_dim_only_the_feed_row() {
+        let (f, w) = drag_fixture();
+        assert_eq!(w.news, w.a, "the folder News and the feed a have the same id");
+        let (a, news) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.a), row_of_folder(&s, w.news))
+        };
+
+        drag_over(&f.window, a, row_of_folder(&f.state.borrow(), w.tech));
+
+        assert!(close(opacities(&f.window, a).1, 0.7), "the feed row dims");
+        assert_eq!(opacities(&f.window, news).1, 1.0, "the folder row does not");
+    }
+
+    #[test]
+    fn a_selected_dragged_row_is_not_dimmed_with_the_accent_or_the_gray_selection() {
+        for focus in [Focus::List, Focus::OtherPane] {
+            let (f, w) = drag_fixture();
+            put_focus(&f, &w, focus);
+            f.window.invoke_feed_selected(w.u as i32);
+            let (u, tech) = {
+                let s = f.state.borrow();
+                (row_of_feed(&s, w.u), row_of_folder(&s, w.tech))
+            };
+            let fills = row_colors(&f.window);
+            assert_ne!(fills[u][0], "#00000000", "{focus:?}: the row is selected");
+
+            drag_over(&f.window, u, tech);
+
+            assert_eq!(opacities(&f.window, u), (Some(1.0), 1.0, 1.0), "{focus:?}");
+            assert_eq!(row_colors(&f.window), fills, "{focus:?}: the row keeps its look");
+        }
+    }
+
+    #[test]
+    fn no_other_row_is_dimmed_and_the_dragged_row_is_back_after_a_drop_a_release_outside_and_a_pointer_exit() {
+        let (f, w) = drag_fixture();
+        let (u, a, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_feed(&s, w.a), row_of_folder(&s, w.tech))
+        };
+        let titles = |f: &MenuFixture| -> Vec<f32> {
+            (0..f.state.borrow().feed_model.row_count()).map(|row| opacities(&f.window, row).1).collect()
+        };
+        let dimmed = |f: &MenuFixture| -> Vec<usize> {
+            titles(f).iter().enumerate().filter(|(_, o)| **o < 1.0).map(|(row, _)| row).collect()
+        };
+
+        drag_over(&f.window, u, tech);
+        assert_eq!(dimmed(&f), [u], "only the dragged row dims");
+
+        crate::ui_test::pointer_move(&f.window, 900.0, 300.0);
+        assert_eq!(dimmed(&f), [u], "the drag runs while the pointer is outside");
+        crate::ui_test::pointer_release(&f.window, 900.0, 300.0);
+        assert_eq!(dimmed(&f), Vec::<usize>::new(), "a release outside");
+
+        drag_over(&f.window, a, tech);
+        assert_eq!(dimmed(&f), [a]);
+        release_on(&f.window, tech);
+        assert_eq!(dimmed(&f), Vec::<usize>::new(), "a drop, after the sidebar was rebuilt");
+
+        let (u, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.tech))
+        };
+        drag_over(&f.window, u, tech);
+        assert_eq!(dimmed(&f), [u]);
+        crate::ui_test::press_key(&f.window, slint::platform::Key::Escape);
+        assert_eq!(dimmed(&f), Vec::<usize>::new(), "Escape ends the dim before the release");
+        crate::ui_test::pointer_release(&f.window, 900.0, 300.0);
+        assert_eq!(dimmed(&f), Vec::<usize>::new(), "Escape and a release");
+    }
+
+    #[test]
+    fn a_stale_drag_state_does_not_dim_the_row_that_comes_back_into_view() {
+        let (f, first, _, _) = drag_and_scroll(true);
+        crate::ui_test::pointer_move(&f.window, 900.0, 300.0);
+        crate::ui_test::pointer_release(&f.window, 900.0, 300.0);
+        assert_eq!(dragged_feed(&f.window), first as i32, "the state is stale, since the row was gone at the release");
+
+        scroll_list(&f.window, 100000.0);
+
+        let row = shown_sidebar_row(&f.window, "https://f0.example/feed");
+        assert_eq!(opacities(&f.window, row), (Some(1.0), 1.0, 1.0));
+    }
+
+    #[test]
+    fn the_dim_changes_no_accessible_label_description_or_state() {
+        let (f, w) = drag_fixture();
+        f.window.invoke_feed_selected(w.b as i32);
+        let (u, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.u), row_of_folder(&s, w.tech))
+        };
+        let state = |f: &MenuFixture| -> Vec<_> {
+            shown_rows(&f.window)
+                .iter()
+                .map(|r| {
+                    (
+                        r.accessible_label(),
+                        r.accessible_description(),
+                        r.accessible_role(),
+                        r.accessible_item_selected(),
+                        r.accessible_item_index(),
+                        r.accessible_expanded(),
+                        r.accessible_expandable(),
+                        r.accessible_enabled(),
+                    )
+                })
+                .collect()
+        };
+        let before = state(&f);
+
+        drag_over(&f.window, u, tech);
+
+        assert!(close(opacities(&f.window, u).1, 0.7), "the row is dimmed");
+        assert_eq!(state(&f), before);
+        assert_eq!(before[u].1.as_deref(), Some("1 unread"), "the description holds the count");
     }
 }

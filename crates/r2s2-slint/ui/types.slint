@@ -33,6 +33,10 @@ export struct FeedListItem {
     // The stored URL of a feed row, which the drag carries as text.
     // It is empty for the other rows.
     url: string,
+    // For a folder row and its feed rows: the index of the folder row, and the rows of the folder block.
+    // The other rows have -1 and 0.
+    block-start: int,
+    block-len: int,
 }
 
 // Article row in the article list.

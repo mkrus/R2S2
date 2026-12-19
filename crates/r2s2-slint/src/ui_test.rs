@@ -6280,4 +6280,94 @@ mod tests {
         hover(&window, &row);
         assert!(tooltip_texts(&window).is_some(), "the tooltip is back after the drag");
     }
+
+    // ── The drop mark ──
+
+    /// A sidebar of two folders with two feeds each, News (feeds 6 and 7) and Tech (feeds 9 and 10).
+    /// The drag of feed 6 is over the Tech folder row, and its mark is up.
+    fn marked_window(scheme: slint::language::ColorScheme) -> AppWindow {
+        let window = new_window();
+        window.global::<crate::Palette>().set_color_scheme(scheme);
+        let feed = |id: i32, folder: i32, block_start: i32| FeedListItem {
+            url: format!("https://f{id}.example/feed").into(),
+            unread_count: 3,
+            block_start,
+            block_len: 3,
+            ..feed_row(id, folder, &[(5, "News"), (8, "Tech")])
+        };
+        let folder = |id: i32, title: &str, block_start: i32| FeedListItem {
+            block_start,
+            block_len: 3,
+            unread_count: 3,
+            ..row_of(SidebarKind::Folder, id, title, 3)
+        };
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![
+            folder(5, "News", 0),
+            feed(6, 5, 0),
+            feed(7, 5, 0),
+            folder(8, "Tech", 3),
+            feed(9, 8, 3),
+            feed(10, 8, 3),
+        ])));
+        window.set_selected_feed_id(9);
+        window.set_focused_panel(0);
+        show(&window);
+        let rows = list_items(&window);
+        let at = |row: usize| (rows[row].absolute_position().x + 100.0, rows[row].absolute_position().y + 16.0);
+        let (x, y) = at(1);
+        start_drag(&window, x, y);
+        let (x, y) = at(3);
+        pointer_move(&window, x, y);
+        window
+    }
+
+    /// The color of an element over a backdrop, as one opaque color.
+    fn flatten(top: slint::Color, under: slint::Color) -> slint::Color {
+        let a = f32::from(top.alpha()) / 255.0;
+        let mix = |t: u8, u: u8| (f32::from(t) * a + f32::from(u) * (1.0 - a)).round() as u8;
+        slint::Color::from_rgb_u8(
+            mix(top.red(), under.red()),
+            mix(top.green(), under.green()),
+            mix(top.blue(), under.blue()),
+        )
+    }
+
+    const SCHEMES: [(&str, slint::language::ColorScheme); 2] =
+        [("light", slint::language::ColorScheme::Light), ("dark", slint::language::ColorScheme::Dark)];
+
+    #[test]
+    fn the_ring_is_the_accent_and_the_tint_is_10_percent_accent_in_light_and_in_dark() {
+        let mut accents = Vec::new();
+        for (name, scheme) in SCHEMES {
+            let window = marked_window(scheme);
+            let accent = color_of(&by_id(&window, "FeedList::row")[4], "fill-color");
+            assert_eq!(accent.alpha(), 255, "{name}: the selected row has the accent");
+            let ring = color_of(&find_by_id(&window, "FeedList::drop-ring"), "ring-color");
+            let tint = color_of(&find_by_id(&window, "FeedList::drop-tint"), "fill");
+
+            assert_eq!(hex(ring), hex(accent), "{name}");
+            assert_eq!(hex(tint), hex(accent.with_alpha(0.1)), "{name}");
+            assert_eq!(tint.alpha(), 25, "{name}: 10% of 255, cut");
+            accents.push(hex(accent));
+        }
+        assert_ne!(accents[0], accents[1], "the dark scheme took effect");
+    }
+
+    #[test]
+    fn the_text_of_a_row_on_the_tint_is_4_5_to_1_in_light_and_in_dark() {
+        for (name, scheme) in SCHEMES {
+            let window = marked_window(scheme);
+            let pane = window.global::<crate::Sel>().get_pane();
+            let tint = flatten(color_of(&find_by_id(&window, "FeedList::drop-tint"), "fill"), pane);
+            let rows = by_id(&window, "FeedList::row");
+            // The unselected rows of the block: the folder row and the feed row 10.
+            for index in [3, 5] {
+                for property in ["title-color", "count-color", "chevron-color", "folder-icon-color"] {
+                    let text = flatten(color_of(&rows[index], property), tint);
+                    let ratio = contrast(text, tint);
+                    assert!(ratio >= 4.5, "{name}: row {index} {property} is {ratio}:1");
+                }
+            }
+        }
+    }
 }

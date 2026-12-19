@@ -24,6 +24,7 @@ export component SiteIcon inherits Rectangle {
     @testable out property <color> glyph-color: root.on-accent ? Sel.text : Sel.secondary;
     @testable out property <length> corner: root.border-radius;
     @testable out property <length> edge: root.border-width;
+    @testable out property <float> shown-opacity: root.opacity;
     // The whole image sits inside the square, with its aspect kept.
     @testable out property <ImageFit> fit: ImageFit.contain;
 
