@@ -262,7 +262,7 @@ Then the build:
   Rust cannot write an `out` property, so a function clears them.
   The `DragArea` sets them in `changed dragging`, and clears them in `drag-finished`.
   `FeedList` has `public function cancel-drag()`, as `show-row` is a public function.
-  It clears the three properties and `target-row`.
+  It clears the three properties, and `target-row` is then -1.
   `AppWindow` has a public function `cancel-drag()` that forwards to it, so Rust can call it.
   After it runs the accept test fails, so a release on a folder moves nothing, and the mark ends.
   Escape.
@@ -317,7 +317,9 @@ Then the build:
 
 ### Part 4: the ring, the tint and the dim (step 4)
 
-Files: `ui/types.slint`, `ui/feed_list.slint`, `src/app.rs`, `src/ui_test.rs`, `docs/spec/main-window.md`.
+Files: `ui/types.slint`, `ui/feed_list.slint`, `ui/site_icon.slint`, `ui/main.slint`, `src/app.rs`, `src/ui_test.rs`, `docs/spec/main-window.md`.
+`site_icon.slint` gets a `@testable` opacity.
+`main.slint` exports `Palette`, because the testing backend has no call that sets the color scheme.
 
 - Block data.
   `FeedListItem` gets `block-start: int` and `block-len: int`.
@@ -327,11 +329,13 @@ Files: `ui/types.slint`, `ui/feed_list.slint`, `src/app.rs`, `src/ui_test.rs`, `
   "Unfiled" counts all its feeds, because it is always expanded.
   `build_feed_items` sets both while it pushes rows, with the Starred row of m5 counted in the index.
 - The mark.
-  `FeedList` has `property <int> target-row: -1`, set by `can-drop` to the target row, and to -1 when the answer is `none`.
+  `can-drop` stores the y of the pointer in the area, and `FeedList` computes `target-row` from it.
+  It is `row-at` of that y while `drop-area.has-drag` is true and `accepts` takes the row, else -1.
+  So a scroll from the keyboard or the app moves the mark to the block under a still pointer, which a release uses.
   The `DropArea` sets `has-drag` false when the pointer leaves, and `can-drop` does not run then.
-  So the ring and the tint draw only while `target-row >= 0 && drop-area.has-drag`, and `target-row` clears on `changed has-drag`, on a drop and in `cancel-drag()`.
+  `accepts` is false after `cancel-drag()`, so Escape and a sidebar reload end the mark too.
   Both sit in a `clip: true` container that covers exactly the list area, before the `ListView` in the tree.
-  So they are under the rows, they follow `list.viewport-y`, and they never draw over the header or past the pane bottom.
+  So they are under the rows, they follow `list.content-y`, and they never draw over the header or past the pane bottom.
   The geometry is that of `common.slint` in the design record (B).
   It is: x 2, width pane width minus 4, y first row top minus 1, height `block-len` times 32 plus 2.
   The radius is 9, and the border is 2 in `Palette.accent-background`.
@@ -341,7 +345,8 @@ Files: `ui/types.slint`, `ui/feed_list.slint`, `src/app.rs`, `src/ui_test.rs`, `
 - The dim.
   The icon and the title of the dragged feed row get `opacity: 0.7` while the row's own `DragArea` is `dragging`, `item.id == root.dragged-feed-id` and `!row.is-selected`.
   The `dragging` test keeps a row from a lasting dim, when a scroll hid the row and the drag then ended outside a target.
-  Folder ids and feed ids come from separate tables, so the kind is part of the test.
+  Folder ids and feed ids come from separate tables, so a folder can have the id of the dragged feed.
+  Only a feed row's `DragArea` is enabled, so `dragging` keeps such a folder row from the dim.
   The count keeps its opacity.
   A selected row, with the accent or the gray fill, keeps its look.
   The accessible label, description and state do not change.
@@ -534,7 +539,7 @@ The order is: the proofs, then the rest.
 | `the_mark_ends_when_the_pointer_leaves_the_sidebar_reaches_a_refused_row_on_a_drop_and_on_a_release_outside` | a mark stays |
 | `the_mark_changes_no_selection_fill_and_no_row_color` | the mark recolors a row |
 | `the_dragged_feed_row_shows_its_icon_and_title_at_70_percent_and_its_count_unchanged` | the opacity differs |
-| `a_folder_row_and_a_feed_row_with_the_same_id_dim_only_the_feed_row` | the kind is not in the condition |
+| `a_folder_row_and_a_feed_row_with_the_same_id_dim_only_the_feed_row` | `dragging` is not in the condition |
 | `a_selected_dragged_row_is_not_dimmed_with_the_accent_or_the_gray_selection` | the dim shows |
 | `no_other_row_is_dimmed_and_the_dragged_row_is_back_after_a_drop_a_release_outside_and_a_pointer_exit` | a dim stays |
 | `the_dim_changes_no_accessible_label_description_or_state` | an accessible value changes |
@@ -565,6 +570,10 @@ The coding agent does not run `cargo run`, so each check below is for the owner 
    The sidebar at 180 pixels, and with two sources.
    The ring where it touches a selected row, on the accent and on the gray.
    The dimmed icon and title on a plain row, and no dim on a selected row.
+   A wheel or trackpad scroll during the drag, then a small pointer move: the ring is on the folder under the pointer.
+   Report also whether the ring shows before that move.
+   In an in-window drag it does not, and no test shows what a native drag does.
+   A release right after the scroll moves the feed to the folder under the pointer.
    The ring follows the scroll of the list.
    With the folder row scrolled above the top, the ring does not draw over the "Feeds" header, and a tall block does not draw past the pane bottom.
 5. Step 5: nothing new, only the reports of checks 1 to 4.
@@ -694,6 +703,7 @@ Files: `README.md`, `docs/known-gaps.md`, and any page that names the menus or t
   - The two folders of one name look alike in the menu and in the mark.
   - When a scroll hides the dragged row and the drag then ends outside a target, no cut-title tooltip shows until the next click on a sidebar row.
     When the row comes back into view during the same drag, it is not dimmed.
+  - In an in-window drag, a wheel scroll ends the mark until the next pointer move, and a release still drops on the folder under the pointer.
 - `docs/design/` stays as made.
 - The milestone table row is not for this step: `docs/plan/` is outside the documentation role's write paths.
   The planning agent or the coordinator changes the row from "Planned" when the milestone lands.
