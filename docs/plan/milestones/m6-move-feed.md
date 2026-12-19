@@ -243,9 +243,9 @@ Five points are read in the code and not run.
    The spec says Escape cancels the drag, and a drag must not move the pane focus.
    With no focused item, Escape cannot reach the app.
    So the focus fix before step 3 keeps the window from losing its focus (see "Delivery").
-   If it does not, the step stops and the coordinator asks the owner.
+   If Escape does not end the drag, the step stops and the coordinator asks the owner.
 
-If proof 1, 2 or 5 (either case) fails, the step stops and the coordinator asks the owner: no test can then prove the drag.
+If proof 1, 2 or 5 (any case) fails, the step stops and the coordinator asks the owner: no test can then prove the drag.
 If proof 3 or 4 fails, the checks they cover become owner checks, and the plan says so in the step report.
 
 Then the build:
@@ -539,6 +539,7 @@ The coding agent does not run `cargo run`, so each check below is for the owner 
    The drag starts after a small move, and a click still selects.
    A drop on a folder moves the feed.
    Escape during a native drag cancels, and nothing changes (no test reaches the native cancel).
+   Click in the body text, then remove that article's feed from the Edit menu: J still steps.
    A release outside a target cancels.
    The system no-drop pointer shows over refused rows, the article pane and the toolbar.
    What the OS draws under the pointer with no drag image.
@@ -557,6 +558,7 @@ The coding agent does not run `cargo run`, so each check below is for the owner 
 ## Progress
 
 Create these tasks, one set for each step `s1` to `s5`.
+The focus fix before step 3 has one build task and its review task, with `metadata.step` `s3`.
 The build, verify and report tasks carry `metadata.stage` and `metadata.step`.
 
 | Task | `metadata.stage` | `metadata.step` |
@@ -630,11 +632,13 @@ The owner chose this fix when proof 5 failed with no focused item.
 
 - The rule, in the Article view lines of the spec:
   "When the article closes while the text has the keyboard focus, the focus goes back to the key scope."
-- Files: `main.slint`, `src/ui_test.rs`, `src/app.rs`, `docs/spec/main-window.md`.
+- Files: `main.slint`, `toolbar.slint`, `article_list.slint`, `src/ui_test.rs`, `src/app.rs`, `docs/spec/main-window.md`.
 - `StyledText` has no focus property.
   So the window hands the focus back when the article closes and no pane, splitter or button has it.
-- Tests: J works after the article closes with the body text focused, through a feed removal and through a feed move.
-  A splitter or a button that has the focus keeps it when the article closes.
+  The toolbar and the list header each tell the window that one of their buttons has the focus (`any-focused`).
+- Tests, next to the step 3 table:
+  - J works after the article closes with the body text focused, through a feed removal, a feed move, a cleared selection and the context menu.
+  - The pane scope, a splitter or a button that has the focus keeps it when the article closes.
 - Owner check: 3 also covers J after the article closes this way.
 
 ### Step 3: `feat(slint): Drag a feed row onto a folder to move it`
