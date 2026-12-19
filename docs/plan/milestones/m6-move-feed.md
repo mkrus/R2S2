@@ -239,9 +239,10 @@ Five points are read in the code and not run.
 5. A key event reaches the window during an in-window drag, so Escape can end it.
    The sidebar may not be the focused pane, and `FeedList` has no key focus in a drag.
    So the Escape `KeyBinding` of the root `scope` takes it (see "State").
-   Proof 5 also runs with no item focused: the focused item hides, then Escape is sent mid-drag.
+   Proof 5 also runs after the article closed while the body text had the keyboard focus.
    The spec says Escape cancels the drag, and a drag must not move the pane focus.
-   If Escape cannot reach the app with no focus, the step stops and the coordinator asks the owner.
+   With no focused item, Escape cannot reach the app.
+   So the focus fix before step 3 keeps the window from losing its focus (see "Delivery").
    If it does not, the step stops and the coordinator asks the owner.
 
 If proof 1, 2 or 5 (either case) fails, the step stops and the coordinator asks the owner: no test can then prove the drag.
@@ -277,8 +278,9 @@ Then the build:
   The core sends a key to the focused item and then to its ancestors.
   The root `forward-focus: scope` gives `scope` the focus at start.
   The core clears the focus when the focused item becomes invisible (`window.rs`, the focus visibility tracker).
-  So the window can have no focused item, and then `scope` never sees Escape.
-  The proof 5 case for no focus covers this.
+  With no focused item, `scope` never sees Escape.
+  Each item that can hide with the focus hands it back first, and the focus fix adds the body text.
+  The proof 5 case for a closed article covers this.
   Sidebar reloads.
   `reload_sidebar` has no window handle and runs from many places, so it does not call `cancel-drag()`.
   Each window-level function that reloads the sidebar calls it, after the reload: `move_feed_in_window`, `remove_feed_in_window`, `remove_source_in_window`, the Mark All Read connection (`connect_mark_all_read`), the folder and source toggle callbacks, the rename and Add Feed callbacks, and the OPML import.
@@ -469,7 +471,7 @@ The order is: the proofs, then the rest.
 | `a_left_press_a_move_past_the_threshold_and_a_release_drag_a_feed_row_onto_a_folder_row_and_run_the_drop` (proof 1) | no drag starts |
 | `a_click_on_a_feed_row_still_selects_it_and_a_right_click_still_opens_its_menu_and_the_row_sizes_are_as_before` (proof 2) | the `DragArea` takes the click or the layout |
 | `the_first_can_drop_sees_the_dragged_feed_id_set` (proof 1) | the state is set too late |
-| `escape_during_an_in_window_drag_ends_it_and_a_release_on_a_folder_moves_nothing_and_the_mark_ends` (proof 5; run with the list focused, with the sidebar not the focused pane, and with no item focused) | no Escape handler, or the state stays |
+| `escape_during_an_in_window_drag_ends_it_and_a_release_on_a_folder_moves_nothing_and_the_mark_ends` (proof 5; run with the list focused, with the sidebar not the focused pane, and after the article closed while the body text had the focus) | no Escape handler, or the state stays |
 | `escape_with_no_drag_running_keeps_today_s_behavior` (an open menu still closes, and nothing else changes) | the binding takes the key with no drag |
 | `a_test_can_reach_the_testing_window_with_access_testing_window_for_the_cursor_and_a_native_drag` (proof 3) | the handle is not reachable |
 | `the_row_under_the_pointer_is_right_at_a_scroll_offset_that_is_not_a_multiple_of_32` | the padding or `viewport-y` is not in the mapping |
@@ -621,6 +623,19 @@ The four rules are, in order:
   It rewrites the Sidebar and Toolbar lines it names, and replaces the Behavior line of step 1.
 - Owner check: 2.
 - First caller: the context menu entry runs `move-feed`.
+
+### Before step 3: `fix(slint): Give the keyboard focus back when the article closes`
+
+The owner chose this fix when proof 5 failed with no focused item.
+
+- The rule, in the Article view lines of the spec:
+  "When the article closes while the text has the keyboard focus, the focus goes back to the key scope."
+- Files: `main.slint`, `src/ui_test.rs`, `src/app.rs`, `docs/spec/main-window.md`.
+- `StyledText` has no focus property.
+  So the window hands the focus back when the article closes and no pane, splitter or button has it.
+- Tests: J works after the article closes with the body text focused, through a feed removal and through a feed move.
+  A splitter or a button that has the focus keeps it when the article closes.
+- Owner check: 3 also covers J after the article closes this way.
 
 ### Step 3: `feat(slint): Drag a feed row onto a folder to move it`
 
