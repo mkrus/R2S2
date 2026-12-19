@@ -8,4 +8,4 @@
 | 4 | Article polish | Done | [#9](https://github.com/mkrus/R2S2/issues/9), [#5](https://github.com/mkrus/R2S2/issues/5), [#6](https://github.com/mkrus/R2S2/issues/6), [#8](https://github.com/mkrus/R2S2/issues/8) | [m4-article-polish.md](../../history/milestones/m4-article-polish.md) |
 | 5 | Star and mark as unread | Done | [#2](https://github.com/mkrus/R2S2/issues/2), [#3](https://github.com/mkrus/R2S2/issues/3) | [m5-star-unread.md](../../history/milestones/m5-star-unread.md) |
 | 6 | Move a feed to another folder | Done | [#10](https://github.com/mkrus/R2S2/issues/10) | [m6-move-feed.md](../../history/milestones/m6-move-feed.md) |
-| 7 | Article context menu | Planned | [#11](https://github.com/mkrus/R2S2/issues/11) | [m7-article-menu.md](m7-article-menu.md) |
+| 7 | Article context menu | Done | [#11](https://github.com/mkrus/R2S2/issues/11) | [m7-article-menu.md](../../history/milestones/m7-article-menu.md) |
