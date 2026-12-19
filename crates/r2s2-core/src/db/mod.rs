@@ -143,6 +143,11 @@ impl SqliteStore {
         queries::mark_read(&self.conn, article_id)
     }
 
+    /// Mark the articles with these ids read, in one transaction.
+    pub fn mark_read_ids(&self, ids: &[i64]) -> anyhow::Result<()> {
+        queries::mark_read_ids(&self.conn, ids)
+    }
+
     pub fn mark_unread(&self, article_id: i64) -> anyhow::Result<()> {
         queries::mark_unread(&self.conn, article_id)
     }

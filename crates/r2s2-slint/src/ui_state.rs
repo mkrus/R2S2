@@ -101,6 +101,7 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_open_in_browser_action(window_action(a.open_in_browser));
     window.set_star_action(window_action(a.star));
     window.set_mark_unread_action(window_action(a.mark_unread));
+    window.set_mark_below_action(window_action(a.mark_below));
     window.set_remove_feed_action(window_action(a.remove_feed));
     window.set_move_feed_action(window_action(a.move_feed));
     window.set_rename_folder_action(window_action(a.rename_folder));
@@ -153,6 +154,7 @@ pub fn refresh(window: &AppWindow, state: &AppState) {
     let (starred, read) = state.open_flags();
     window.set_article_starred(starred);
     window.set_article_is_read(read);
+    window.set_last_unread_row(state.last_unread_row());
 }
 
 #[cfg(test)]
@@ -183,6 +185,7 @@ mod tests {
             starred_unread: 0,
             selected_article: None,
             article_has_link: false,
+            open_unread_below: false,
         };
         apply(&window, &ui(inputs.clone()));
         assert!(window.get_sync_running());
@@ -206,6 +209,7 @@ mod tests {
                 starred_unread: 0,
                 selected_article: Some(3),
                 article_has_link: false,
+                open_unread_below: false,
             }),
         );
 
@@ -223,6 +227,28 @@ mod tests {
     }
 
     #[test]
+    fn apply_copies_the_mark_below_action_to_its_property() {
+        let window = ui_test::new_window();
+        let inputs = |open_unread_below| ActionInputs {
+            selection: Selection::Feed(1),
+            sync_running: false,
+            any_unread: true,
+            starred_unread: 0,
+            selected_article: Some(3),
+            article_has_link: false,
+            open_unread_below,
+        };
+
+        apply(&window, &ui(inputs(true)));
+        let action = window.get_mark_below_action();
+        assert_eq!((action.enabled, action.reason.to_string()), (true, String::new()));
+
+        apply(&window, &ui(inputs(false)));
+        let action = window.get_mark_below_action();
+        assert_eq!((action.enabled, action.reason.to_string()), (false, String::new()));
+    }
+
+    #[test]
     fn apply_copies_the_filter_state_and_action_to_the_window() {
         let window = ui_test::new_window();
         let inputs = |selection| ActionInputs {
@@ -232,6 +258,7 @@ mod tests {
             starred_unread: 0,
             selected_article: None,
             article_has_link: false,
+            open_unread_below: false,
         };
         assert!(!window.get_unread_only());
 
@@ -276,6 +303,7 @@ mod tests {
             starred_unread: 0,
             selected_article: Some(3),
             article_has_link: false,
+            open_unread_below: false,
         };
 
         assert_eq!(
@@ -300,6 +328,7 @@ mod tests {
             starred_unread: 0,
             selected_article: Some(3),
             article_has_link: true,
+            open_unread_below: false,
         };
 
         apply(&window, &ui(inputs));

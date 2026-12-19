@@ -388,6 +388,21 @@ pub fn mark_read(conn: &Connection, article_id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Mark the articles with these ids read, all or nothing.
+pub fn mark_read_ids(conn: &Connection, ids: &[i64]) -> anyhow::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction().context("begin mark_read_ids")?;
+    {
+        let mut update = tx.prepare("UPDATE articles SET is_read = 1 WHERE id = ?1").context("prepare mark_read_ids")?;
+        for id in ids {
+            update.execute(params![id]).context("mark_read_ids")?;
+        }
+    }
+    tx.commit().context("commit mark_read_ids")
+}
+
 pub fn mark_unread(conn: &Connection, article_id: i64) -> anyhow::Result<()> {
     conn.execute(
         "UPDATE articles SET is_read = 0 WHERE id = ?1",
@@ -811,6 +826,68 @@ mod tests {
         let stored = &get_articles_for_feed(&db, feed_id).unwrap()[0];
         assert!(!stored.is_read);
         assert!(!stored.is_starred);
+    }
+
+    fn unread_ids(db: &Connection, feed_id: i64) -> Vec<i64> {
+        get_articles_for_feed(db, feed_id).unwrap().into_iter().filter(|a| !a.is_read).map(|a| a.id).collect()
+    }
+
+    fn feed_with_articles(db: &Connection, count: usize) -> (i64, Vec<i64>) {
+        let feed_id = insert_feed(db, "https://example.com/rss", None).unwrap();
+        let articles: Vec<Article> = (0..count).map(|i| make_article(feed_id, &format!("g{i}"), false)).collect();
+        upsert_articles(db, &articles).unwrap();
+        let mut ids: Vec<i64> = get_articles_for_feed(db, feed_id).unwrap().into_iter().map(|a| a.id).collect();
+        ids.sort();
+        (feed_id, ids)
+    }
+
+    #[test]
+    fn mark_read_ids_marks_the_ids_in_one_transaction_and_no_other_row() {
+        let db = test_db();
+        let (feed_id, ids) = feed_with_articles(&db, 4);
+        let other = insert_feed(&db, "https://other.example/rss", None).unwrap();
+        upsert_articles(&db, &[make_article(other, "o1", false)]).unwrap();
+
+        mark_read_ids(&db, &[ids[1], ids[3]]).unwrap();
+
+        assert_eq!(unread_ids(&db, feed_id), [ids[0], ids[2]]);
+        assert_eq!(unread_ids(&db, other).len(), 1, "another feed is untouched");
+    }
+
+    #[test]
+    fn mark_read_ids_rolls_back_the_whole_set_on_an_error() {
+        let db = test_db();
+        let (feed_id, ids) = feed_with_articles(&db, 3);
+        db.execute_batch(&format!(
+            "CREATE TRIGGER fail_last BEFORE UPDATE ON articles WHEN NEW.id = {} BEGIN SELECT RAISE(ABORT, 'x'); END;",
+            ids[2]
+        ))
+        .unwrap();
+
+        assert!(mark_read_ids(&db, &ids).is_err());
+
+        assert_eq!(unread_ids(&db, feed_id), ids, "the earlier ids stay unread");
+    }
+
+    #[test]
+    fn mark_read_ids_with_an_empty_list_changes_nothing() {
+        let db = test_db();
+        let (feed_id, ids) = feed_with_articles(&db, 2);
+
+        mark_read_ids(&db, &[]).unwrap();
+
+        assert_eq!(unread_ids(&db, feed_id), ids);
+    }
+
+    #[test]
+    fn mark_read_ids_takes_a_set_longer_than_the_variable_limit() {
+        let db = test_db();
+        let (feed_id, mut ids) = feed_with_articles(&db, 40_000);
+        let kept = ids.pop().unwrap();
+
+        mark_read_ids(&db, &ids).unwrap();
+
+        assert_eq!(unread_ids(&db, feed_id), [kept]);
     }
 
     #[test]

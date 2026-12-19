@@ -9,6 +9,8 @@ export component ArticleList {
     in property <[ArticleItem]> items;
     in property <int> selected-article-id: -1;
     in property <bool> has-focus: false;
+    // The index of the last unread row, or -1 with none.
+    in property <int> last-unread-row: -1;
     // True while a folder, "Unfiled" or a source is selected.
     in property <bool> show-icons: false;
     // The name of the selection, and the text after it.
@@ -28,6 +30,7 @@ export component ArticleList {
     // The context menu of a row: the id of the article of that row.
     callback toggle-read-of(int);
     callback toggle-star-of(int);
+    callback mark-below-read(int);
     callback mark-all-read();
     callback toggle-filter();
     // A focused header button became disabled.
@@ -160,6 +163,13 @@ export component ArticleList {
                                 title: item.is-starred ? "Unstar" : "Star";
                                 activated => {
                                     root.toggle-star-of(item.id);
+                                }
+                            }
+                            MenuItem {
+                                title: "Mark Below as Read";
+                                enabled: index < root.last-unread-row;
+                                activated => {
+                                    root.mark-below-read(item.id);
                                 }
                             }
                         }
