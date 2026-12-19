@@ -973,6 +973,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The sync loop refreshes every feed at start and every 15 minutes.
 - The core accepts `SyncCommand::RefreshAll` and `SyncCommand::RefreshFeed(id)`.
   The View menu sends them.
+- Add Feed and an OPML import ignore white space around a feed URL.
+  The core saves the URL without it, and fetches the new feed at once.
 
 ### Sync status
 
