@@ -295,8 +295,9 @@ Then the build:
   The list drops a row that scrolls out of view, and its `DragArea` with it.
   Then `drag-finished` does not run, and the three properties keep their values after a release outside a target.
   The drag goes on during a scroll, as the spec says, so a scroll does not call `cancel-drag()`.
-  A row gets no hover during an in-window drag.
-  So a row that gets the hover while `dragged-feed-id >= 0` calls `cancel-drag()`, and the tooltip works again.
+  A press of the left button on a row while `dragged-feed-id >= 0` calls `cancel-drag()`, because that button is down during a real drag.
+  The hover is no proof that the drag is over: a wheel event gives a row the hover during a drag.
+  Until that press, the next drag or Escape, no tooltip shows.
 - Targets.
   One `DropArea` is a sibling over the `ListView`, in the same rectangle, below the header.
   A `DropArea` on each row would be destroyed inside its own `dropped` call when the sidebar rebuilds, so one area covers the list.
@@ -338,7 +339,8 @@ Files: `ui/types.slint`, `ui/feed_list.slint`, `src/app.rs`, `src/ui_test.rs`, `
   The ring is the same wherever the pointer is in the block.
   The mark is declared with `@testable` values, so the window tests read its rectangle.
 - The dim.
-  The icon and the title of the dragged feed row get `opacity: 0.7` while `item.kind == SidebarKind.feed && item.id == root.dragged-feed-id && !row.is-selected`.
+  The icon and the title of the dragged feed row get `opacity: 0.7` while the row's own `DragArea` is `dragging`, `item.id == root.dragged-feed-id` and `!row.is-selected`.
+  The `dragging` test keeps a row from a lasting dim, when a scroll hid the row and the drag then ended outside a target.
   Folder ids and feed ids come from separate tables, so the kind is part of the test.
   The count keeps its opacity.
   A selected row, with the accent or the gray fill, keeps its look.
@@ -505,7 +507,7 @@ The order is: the proofs, then the rest.
 | `the_drag_state_clears_on_a_drop_a_release_outside_and_a_pointer_exit` | the state stays |
 | `a_drag_goes_on_after_a_scroll_that_hides_the_dragged_row_and_a_drop_on_a_folder_moves_the_feed` (also with the row still in view) | the scroll ends the drag |
 | `after_a_scroll_that_hides_the_dragged_row_and_a_release_outside_a_foreign_drop_is_refused` (a feed URL as its text) | the accept test reads the state only |
-| `after_a_scroll_that_hides_the_dragged_row_and_a_release_outside_the_next_hover_on_a_row_clears_the_drag_state` | the state stays, and no tooltip shows |
+| `after_a_scroll_that_hides_the_dragged_row_and_a_release_outside_the_next_press_on_a_row_clears_the_drag_state` | the state stays, and no tooltip shows |
 | `a_drag_does_not_select_the_row_close_the_article_or_move_the_pane_focus` | a click path runs |
 | `no_tooltip_shows_while_a_drag_runs_and_it_shows_again_after_it` (a cut title) | the tooltip shows during the drag |
 | `the_sidebar_does_not_scroll_while_a_drag_runs_to_the_edge` (a guard: no step adds a scroll, so it fails only if a later change does) | the list scrolls |
@@ -690,6 +692,8 @@ Files: `README.md`, `docs/known-gaps.md`, and any page that names the menus or t
   - The drag has no keyboard path in the drag itself, and the Move to Folder menu is the other way.
   - The drag text is the feed URL, and a private URL with a token leaves the window if the user drops the row on another app.
   - The two folders of one name look alike in the menu and in the mark.
+  - When a scroll hides the dragged row and the drag then ends outside a target, no cut-title tooltip shows until the next click on a sidebar row.
+    When the row comes back into view during the same drag, it is not dimmed.
 - `docs/design/` stays as made.
 - The milestone table row is not for this step: `docs/plan/` is outside the documentation role's write paths.
   The planning agent or the coordinator changes the row from "Planned" when the milestone lands.
