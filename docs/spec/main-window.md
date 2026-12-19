@@ -1058,4 +1058,131 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-No rule is planned.
+### Article context menu
+
+- **Not built**: A right-click on an article row opens a context menu (issue #11).
+  The menu holds these groups, in this order, with a separator between groups:
+  - "Mark as Unread" or "Mark as Read", then "Star" or "Unstar", then "Mark Below as Read".
+  - "Select “<feed>” in Sidebar", then "Mark All Read in “<feed>”".
+  - "Open in Browser".
+  - "Copy Article URL".
+
+  Nothing follows "Copy Article URL", and no separator follows it.
+  "<feed>" is the feed name of the row: the feed title, or the feed URL while the feed has no title.
+  "Mark as Unread" shows on a read row, and "Mark as Read" on an unread row.
+  "Star" shows on a row that is not starred, and "Unstar" on a starred row.
+  The menu has no shortcut keys, and shows no reason for a disabled item.
+  The menu opens at the pointer.
+  The row looks the same while its menu is open.
+  A selected row keeps its fill.
+- **Not built**: The context menu of an article row acts on the row that it opened on, and does not change the selection (issue #11).
+  A right-click does not select the row, open its article, mark it read, or change the focused pane.
+  An item that acts on an article acts on the article of that row, and not on the open article.
+  When the row is the open row, the same rules hold, and the article stays open.
+  So "Mark as Unread" on the open row leaves it open and unread, as the Article list section says.
+- **Not built**: "Mark as Unread", "Mark as Read", "Star" and "Unstar" in the context menu do what the Article menu items do, on the article of the row (issue #11).
+  The change is saved at once.
+  The row, the view when the article is open, and every unread count change at once.
+  The rules of the Article list section hold.
+  A read row stays in a list that shows unread articles only.
+  An unstarred row stays in the Starred list.
+  These items are always enabled.
+- **Not built**: "Mark Below as Read" marks every article after the clicked row as read, in the order that the list shows (issue #11).
+  That is the order of the rows on screen, kept read rows included.
+  The clicked row stays as it is.
+  There is no "Mark Above as Read".
+  The change is saved at once, and every unread count changes at once.
+  The Starred count and the header count change only for the articles that count there.
+  An unstarred row that stays in the Starred list is not counted.
+  The marked rows stay in the list, shown as read, as for Mark All Read.
+  The open article becomes read when its row is below the clicked row.
+  The selection, the open article and the focused pane do not change.
+  The item is disabled when no row below the clicked row is unread, the last row included.
+- **Not built**: "Select “<feed>” in Sidebar" does what a click on the feed row of that feed does (issue #11).
+  It selects the feed and makes the sidebar the focused pane.
+  It opens the first unread article of the feed, with the fallback to the top article.
+  That article becomes read.
+  The Sidebar section states a click on a feed row.
+  The item makes the row visible first.
+  It expands the folder of the feed when that folder is collapsed.
+  It expands the source of the feed when that source is collapsed, only while the sidebar shows source headers.
+  The app saves each expanded state, as a click on the chevron does.
+  It shows the sidebar when the sidebar is hidden.
+  The show does not animate, because only the View item, Control+Alt+S and the Sidebar button animate.
+  The sidebar scrolls to the row.
+  It takes the keyboard focus, as a click on a feed row does.
+  The item is always enabled.
+  When the feed is already selected, it loads the list again, as a click on the selected row does.
+- **Not built**: "Mark All Read in “<feed>”" marks every article of that feed as read, also those that the list does not show (issue #11).
+  It never jumps.
+  It changes no selection, no open article, no filter state and no focused pane, also when that feed is the selected row.
+  Its rows stay in the list, shown as read.
+  The open article becomes read when it belongs to that feed.
+  The unread counts change at once: the feed, its folder, its source, the total, the Starred row, and the header count of the list.
+  The Starred count and the header count change only for the articles that count there.
+  An unstarred row that stays in the Starred list is not counted.
+  The item is disabled when the unread count of the feed is zero.
+  The Mark All Read item of the Article menu, its header button and L keep the rules of the Actions section.
+- **Not built**: "Open in Browser" in the context menu does what the Article menu item does, on the article of the row (issue #11).
+  It uses the same link check as a click on a link in the body.
+  It stays enabled for a link that fails the check.
+  It is disabled when the article has no link.
+  It does not select the row and does not mark the article read.
+- **Not built**: "Copy Article URL" puts the link of the article of the row on the clipboard (issue #11).
+  It uses the same link check as Open in Browser.
+  A link that passes is copied as it is stored.
+  The item is disabled when the article has no link, and when the link fails the check.
+  Open in Browser keeps its own rule: it stays enabled for a link that fails the check.
+  It does not select the row.
+- **Not built**: The Article menu in the menu bar gets four items (issue #11).
+  They are "Mark Below as Read", "Select “<feed>” in Sidebar", "Mark All Read in “<feed>”" and "Copy Article URL".
+  They act on the open article, as Star does, and do what the context menu items of the same name do.
+  The five items of today keep their places.
+  A separator follows them.
+  Then come the four new items, in the order above, with no other separator.
+  Each is disabled while no article is open.
+  Each is also disabled when the context menu item would be disabled on the row of the open article.
+  With no article open, the two titles with a feed name are "Select Feed in Sidebar" and "Mark All Read in Feed".
+  With an article open, they hold the quoted feed name of that article.
+  "Mark Below as Read" is disabled when the open article has no row in the list, because nothing is below.
+  They have no shortcut keys.
+  They give a keyboard user a path to these actions, because an article row takes no keyboard focus.
+- **Not built**: The planned items change these lines of Behavior (issue #11).
+  The coding step changes each of them when the rules land.
+  - Menu bar: "Article holds Next Unread (N), Mark All Read (L), Open in Browser (O), Star (S) and Mark as Unread (U)."
+  - Menu bar: "Each action appears in one menu."
+    The four new actions appear in the Article menu and in the context menu, as Move to Folder does.
+    Open in Browser, Star and Mark as Unread also appear in the context menu.
+  - Toolbar: "The context menu keeps the removal, rename and Move to Folder items."
+    That line is about the context menu of a sidebar row.
+    The context menu of an article row has its own items.
+  - Toolbar: "Open in Browser is in the toolbar, in the Article menu and in the title of the article view only."
+  - Actions: the list that starts "The menus, the toolbar and the list header offer only these actions."
+    It gets Mark Below as Read, Select in Sidebar, Mark All Read in a feed and Copy Article URL.
+    It also names the article context menu.
+  - Actions: "Mark All Read is disabled only when nothing is selected."
+    That line is about the Mark All Read item.
+    "Mark All Read in “<feed>”" is a separate action with its own rules.
+  - Layout: "A click anywhere in the sidebar or the article list makes that pane the focused pane."
+    A right-click on an article row does not.
+  - Layout: "Showing the sidebar leaves the focused pane and the keyboard focus as they are."
+    That holds for the View item, Control+Alt+S and the Sidebar button.
+    "Select “<feed>” in Sidebar" makes the sidebar the focused pane.
+  - Layout: "The View item, Control+Alt+S and the Sidebar button of the toolbar hide and show it."
+    "Select “<feed>” in Sidebar" also shows the sidebar.
+  - Sidebar: "A selection of a sidebar row, by a click or a key step, closes the open article first."
+    "Select “<feed>” in Sidebar" is such a selection too.
+  - Article list: "That covers a click, a click on the selected row, a key step that moves, the jump of Mark All Read or Next Unread, and the restore at start."
+    "Select “<feed>” in Sidebar" sets the default filter again too.
+  - Article list: "Star sets `is_starred` on the open article, and Unstar clears it."
+    The same holds for the article of a context menu row.
+  - Article list: "Mark as Unread on the open article sets it unread, and Mark as Read sets it read."
+    The same holds for the article of a context menu row.
+  - Actions: "That covers the menu item, the toolbar button, Return, O and the title click."
+    The context menu item of an article row also runs Open in Browser.
+  - Actions: "Open in Browser is disabled when no article with a link is selected."
+    In the context menu it is disabled when the article of the row has no link.
+  - Actions: "Star is disabled when no article is open." and "Mark as Unread is disabled when no article is open."
+    The context menu items of a row are always enabled.
+  - Article list: "A click on its own row, a key step from another row onto it, or Mark All Read marks it read."
+    Mark Below as Read, "Mark All Read in “<feed>”" and Mark as Read on the row also mark an article read that Mark as Unread set unread.
