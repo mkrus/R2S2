@@ -439,6 +439,9 @@ Files: `ui/types.slint`, `ui/article_list.slint`, `ui/main.slint`, `src/app.rs`,
   The argless callback calls it with `selected_article`.
   So a link that fails the check is refused with the same warning, and the item stays enabled.
   It does not select the row, mark it read or change the focus.
+  The link of the open article has one source: its row in `current_articles`.
+  `action_inputs` and the handlers read it there, so a sync that changes a stored link changes the state and the action together.
+  `AppState` has no `current_article_link` field after this step.
 - Copy Article URL.
   `callback copy-article-url(int)`, an article id.
   The `Menu` gets `MenuSeparator`, then `MenuItem` "Copy Article URL" with `enabled: item.link-ok`, as the last item and with no separator after it.
@@ -764,7 +767,7 @@ The coding agent does not run `cargo run`, so each check below is for the owner 
    The counts change at once, and the list does not jump.
 5. Step 5: Open in Browser opens the default browser.
    Copy Article URL, then a paste in another app, gives the stored link.
-   Do this on macOS, and on Linux under X11 and Wayland if available (the primary selection can also hold the link: unverified).
+   Do this on macOS, and on Linux under X11 and Wayland if available.
    The Article menu in the menu bar shows the four items.
    On macOS, the native menu bar updates the two titles with a feed name when another article opens.
    A very long feed name, such as a feed URL, in the menu title.
@@ -954,7 +957,7 @@ Files: `README.md`, `docs/known-gaps.md`, and any page that names the menus.
   A hidden `TextInput` is a trick that Slint's docs do not name for this use.
   It works in the testing backend, and the real platform copy is an owner check.
   If a later Slint version gives an app a clipboard call, the helper can go.
-  On Linux the helper's `select-all()` can also set the primary selection (unverified).
+  On Linux the helper does not set the primary selection: for a `TextInput`, Slint does that only when the mouse button is released.
 - macOS.
   The context menu is native there: `show_native_popup_menu` in `internal/backends/winit/winitwindowadapter.rs` runs under `cfg(muda)`, and the default features turn `muda` on.
   The window tests use the menu that Slint draws.
