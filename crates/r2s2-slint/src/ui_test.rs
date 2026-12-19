@@ -91,6 +91,34 @@ fn press_modified(window: &AppWindow, key: &str, modifiers: &[slint::platform::K
     }
 }
 
+/// Clicks the first line of the body text, which is in view at any scroll offset of zero.
+pub fn click_body_text(window: &AppWindow) {
+    let body = find_by_id(window, "ArticleView::body-text");
+    let at = body.absolute_position();
+    let position = slint::LogicalPosition::new(at.x + 20.0, at.y + 8.0);
+    for event in [
+        slint::platform::WindowEvent::PointerMoved { position },
+        slint::platform::WindowEvent::PointerPressed { position, button: PointerEventButton::Left },
+        slint::platform::WindowEvent::PointerReleased { position, button: PointerEventButton::Left },
+    ] {
+        window.window().dispatch_event(event);
+    }
+}
+
+/// Counts the keys that step the sidebar or the article list.
+pub fn count_steps(window: &AppWindow) -> std::rc::Rc<std::cell::Cell<u32>> {
+    let steps = std::rc::Rc::new(std::cell::Cell::new(0));
+    window.on_navigate_sidebar({
+        let steps = steps.clone();
+        move |_| steps.set(steps.get() + 1)
+    });
+    window.on_navigate_article({
+        let steps = steps.clone();
+        move |_| steps.set(steps.get() + 1)
+    });
+    steps
+}
+
 /// Closes the menu that is open, if there is one.
 pub fn close_menu(window: &AppWindow) {
     press_key(window, slint::platform::Key::Escape);
@@ -3893,20 +3921,6 @@ mod tests {
         calls
     }
 
-    /// Clicks the first line of the body text, which is in view at any scroll offset of zero.
-    fn click_body_text(window: &AppWindow) {
-        let body = find_by_id(window, "ArticleView::body-text");
-        let at = body.absolute_position();
-        let position = slint::LogicalPosition::new(at.x + 20.0, at.y + 8.0);
-        for event in [
-            slint::platform::WindowEvent::PointerMoved { position },
-            slint::platform::WindowEvent::PointerPressed { position, button: PointerEventButton::Left },
-            slint::platform::WindowEvent::PointerReleased { position, button: PointerEventButton::Left },
-        ] {
-            window.window().dispatch_event(event);
-        }
-    }
-
     fn scroll_top(window: &AppWindow) -> f32 {
         property(&find_by_type(window, "ArticleView"), "scroll-top").trim_end_matches("px").parse().unwrap()
     }
@@ -6172,5 +6186,35 @@ mod tests {
         let (title, star) = (title_link(&window), the_star_button(&window).star);
         assert!(star.absolute_position().y >= bottom_edge(&title));
         assert!(right_edge(&by_id(&window, "ArticleView::date-text").remove(0)) <= star.absolute_position().x);
+    }
+
+    #[test]
+    fn a_splitter_a_toolbar_button_and_a_header_button_that_have_the_focus_keep_it_when_the_article_closes() {
+        for holder in ["panes", "sidebar splitter", "list splitter", "Refresh All", "Unread only"] {
+            let (window, _) = window_with_the_star_button(false);
+            for _ in 0..15 {
+                if focus_holder(&window) != holder {
+                    tab(&window, false);
+                }
+            }
+            assert_eq!(focus_holder(&window), holder, "before the close");
+
+            window.set_article_has_content(false);
+            slint::platform::update_timers_and_animations();
+
+            assert_eq!(focus_holder(&window), holder, "after the close");
+        }
+    }
+
+    #[test]
+    fn the_key_scope_takes_the_focus_when_the_star_button_has_it_as_the_article_closes() {
+        let (window, _) = window_with_the_star_button(false);
+        tab_to_the_star_button(&window);
+        let steps = count_steps(&window);
+
+        window.set_article_has_content(false);
+        press_key(&window, "j");
+
+        assert_eq!(steps.get(), 1);
     }
 }

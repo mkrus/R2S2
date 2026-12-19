@@ -99,6 +99,10 @@ export component Toolbar inherits Rectangle {
     property <string> glyph: root.sidebar-visible ? "panel-left-close" : "panel-left-open";
     @testable out property <string> sidebar-glyph: root.glyph;
 
+    // True while a button of the toolbar has the keyboard focus.
+    out property <bool> any-focused: sidebar-button.focused || add-button.focused || refresh-all-button.focused ||
+                                     refresh-feed-button.focused || next-unread-button.focused || open-button.focused;
+
     height: 44px;
     background: Palette.alternate-background;
 
@@ -124,7 +128,7 @@ export component Toolbar inherits Rectangle {
 
         ToolSep { }
 
-        ToolButton {
+        add-button := ToolButton {
             icon: @image-url("icons/lucide/plus.svg");
             name: "Add Feed";
             clicked => {
@@ -134,7 +138,7 @@ export component Toolbar inherits Rectangle {
 
         ToolSep { }
 
-        ToolButton {
+        refresh-all-button := ToolButton {
             icon: @image-url("icons/lucide/refresh-cw.svg");
             name: "Refresh All";
             tip: root.tips.refresh-all;
@@ -148,7 +152,7 @@ export component Toolbar inherits Rectangle {
             }
         }
 
-        ToolButton {
+        refresh-feed-button := ToolButton {
             icon: @image-url("icons/lucide/list-restart.svg");
             name: "Refresh Feed";
             tip: root.tips.refresh-feed;
@@ -164,7 +168,7 @@ export component Toolbar inherits Rectangle {
 
         ToolSep { }
 
-        ToolButton {
+        next-unread-button := ToolButton {
             icon: @image-url("icons/lucide/skip-forward.svg");
             name: "Next Unread";
             tip: root.tips.next-unread;
@@ -180,7 +184,7 @@ export component Toolbar inherits Rectangle {
 
         ToolSep { }
 
-        ToolButton {
+        open-button := ToolButton {
             icon: @image-url("icons/lucide/external-link.svg");
             name: "Open in Browser";
             tip: root.tips.open-in-browser;

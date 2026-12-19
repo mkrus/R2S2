@@ -212,10 +212,18 @@ export component AppWindow inherits Window {
         pane-scope.focus();
     }
 
+    // True while an item that the key scope can reach by itself has the keyboard focus.
+    property <bool> focus-held: pane-scope.has-focus || sidebar-splitter.has-focus || list-splitter.has-focus ||
+                                toolbar.any-focused || article-list.any-focused;
+
     // No open article leaves nothing to focus in the view.
+    // The body text can have held the focus, and its hiding clears it, so the key scope takes it.
     changed article-has-content => {
         if (!root.article-has-content && root.focused-panel == 2) {
             root.set-pane(1);
+        }
+        if (!root.article-has-content && !root.focus-held) {
+            scope.focus();
         }
     }
 

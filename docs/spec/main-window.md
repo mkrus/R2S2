@@ -725,6 +725,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The article view is the third pane that can be the focused pane.
   A click in the view outside the body text makes it the focused pane at once, except a click on the title block while the article has a link, and a click on the Star button.
   A click in the body text gives the text the keyboard focus.
+  When the article closes while the text has the keyboard focus, the focus goes back to the key scope.
   The view then becomes the focused pane at the next key press, and that key acts on the view.
   Left Arrow in the body text moves the focused pane to the article list, and the keyboard focus with it.
 - While the view is the focused pane, Up Arrow and Down Arrow scroll the article by 40 pixels.

@@ -10672,4 +10672,81 @@ mod tests {
 
         assert_eq!(f.state.borrow().selected, Selection::Starred);
     }
+
+    // ── Focus when the article closes ──
+
+    /// A window with an article open, and the body text clicked so that it has the keyboard focus.
+    fn focus_fixture(select: impl Fn(&MoveWorld) -> Selection) -> (MenuFixture, MoveWorld) {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let f = context_fixture(s);
+        connect_selection(&f.window, &f.state);
+        f.window.set_article_items(ModelRc::from(f.state.borrow().article_model.clone()));
+        match select(&w) {
+            Selection::Feed(id) => f.window.invoke_feed_selected(id as i32),
+            Selection::Folder { source_id, folder_id } => {
+                f.window.invoke_folder_selected(source_id as i32, folder_id as i32)
+            }
+            other => panic!("{other:?}"),
+        }
+        let first = f.state.borrow().current_articles[0].id as i32;
+        f.window.invoke_article_selected(first);
+        assert!(f.window.get_article_has_content());
+        f.window.set_article_body(rich_text::article_body("A paragraph of the body text."));
+        crate::ui_test::click_body_text(&f.window);
+        (f, w)
+    }
+
+    fn j_steps_after(f: &MenuFixture) -> u32 {
+        assert!(!f.window.get_article_has_content(), "the article closed");
+        let steps = crate::ui_test::count_steps(&f.window);
+        crate::ui_test::press_key(&f.window, "j");
+        steps.get()
+    }
+
+    #[test]
+    fn j_steps_after_a_feed_removal_closes_the_article_with_the_body_text_focused() {
+        let (f, w) = focus_fixture(|w| Selection::Feed(w.a));
+
+        remove_feed_in_window(&f.state, &f.window, w.a as i32);
+
+        assert_eq!(j_steps_after(&f), 1);
+    }
+
+    #[test]
+    fn j_steps_after_a_feed_move_closes_the_article_with_the_body_text_focused() {
+        let (f, w) = focus_fixture(|w| Selection::Folder { source_id: 1, folder_id: w.news });
+        let open_feed = {
+            let s = f.state.borrow();
+            s.current_articles.iter().find(|a| Some(a.id) == s.selected_article).unwrap().feed_id
+        };
+
+        move_feed_in_window(&f.state, &f.window, open_feed as i32, w.tech as i32);
+
+        assert_eq!(j_steps_after(&f), 1);
+    }
+
+    #[test]
+    fn j_steps_after_a_cleared_selection_closes_the_article_with_the_body_text_focused() {
+        let (f, w) = focus_fixture(|_| Selection::Folder { source_id: 1, folder_id: UNFILED_FOLDER_ID });
+
+        move_feed_in_window(&f.state, &f.window, w.u as i32, w.tech as i32);
+
+        assert_eq!(f.state.borrow().selected, Selection::None);
+        assert_eq!(j_steps_after(&f), 1);
+    }
+
+    #[test]
+    fn j_steps_after_the_context_menu_moves_the_feed_that_closes_the_article_with_the_body_text_focused() {
+        let (f, w) = focus_fixture(|w| Selection::Folder { source_id: 1, folder_id: w.news });
+        let open_feed = {
+            let s = f.state.borrow();
+            s.current_articles.iter().find(|a| Some(a.id) == s.selected_article).unwrap().feed_id
+        };
+
+        choose_from_context_menu(&f, open_feed, "Tech");
+
+        assert_eq!(folder_of(&f.state.borrow(), open_feed), Some(w.tech));
+        assert_eq!(j_steps_after(&f), 1);
+    }
 }

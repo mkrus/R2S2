@@ -36,6 +36,9 @@ export component ArticleList {
     // True while the filter button shows `list-filter`.
     @testable out property <bool> filter-glyph-is-list-filter: filter-button.icon == @image-url("icons/lucide/list-filter.svg");
 
+    // True while a header button has the keyboard focus.
+    out property <bool> any-focused: mark-all-read-button.focused || filter-button.focused;
+
     public function show-row(row: int) {
         list.ensure-row-visible(row, ScrollBehavior.instant);
     }
