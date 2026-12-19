@@ -45,9 +45,6 @@ All 7 **Not built** rules, in 5 code steps and a docs step:
 
 ## Not in this milestone
 
-- An underline for body links.
-  The design record says body links fail WCAG 1.4.1 at rest, and the owner may underline them later.
-  This milestone records the gap and does not change body links.
 - A message, a tooltip or a disabled state for a link that fails the check.
   The spec says Open in Browser stays enabled and shows nothing.
 - A hover look or a pressed look for the title.
@@ -561,11 +558,9 @@ The step order puts the title last, because it holds the only step that can stop
     If the point moves to an owner check, the line still changes, and owner check 5 covers it.
 - `README.md`: the Keyboard rows for Return and O (step 3) stay.
   The README does not name the toolbar or the title, so the step adds no line, unless the finished title makes a README line false.
-- `docs/known-gaps.md`, three entries (Appearance and Accessibility):
+- `docs/known-gaps.md`, two entries (Appearance and Accessibility):
   - `StyledText` underlines the space at the end of each wrapped line of the title, and the stub looks like a rendering fault.
   - A click on a title whose link fails the check shows no change, because Open in Browser stays enabled and shows no reason.
-  - Body links have no underline, so they fail WCAG 1.4.1 at rest, while the title has one.
-    The owner may underline them later.
 - Owner checks: 5 and 6.
 - First caller: the title calls `open-title-link`, which runs the existing `open-in-browser` callback.
 

@@ -382,8 +382,8 @@ The build:
 - `DragApi` gets a pure callback that takes `has-icon`, the icon, a tile color and a glyph color, and returns an image.
   Rust implements it in `connect_drag`.
 - With an icon, the image is the icon scaled to fit 32 by 32, up or down, with its aspect kept.
-  The scale is the one of `shrink` in `feed/icon.rs`, which runs on premultiplied colors.
-  It gets the side as a parameter, and the app reaches it through a public function of the core crate.
+  The scale is `fit` in `feed/icon.rs`, which runs on premultiplied colors and takes the side as a parameter.
+  The app reaches it through `fit_rgba`, a public function of the core crate.
   The icon is drawn as the site gives it, with no tile, as in the row.
 - With no icon, or with an icon that gives no pixels, the image is a 32 pixel tile with a radius of 8 and an 18 pixel glyph in the center.
   These are the proportions of `SiteIcon`.
@@ -598,7 +598,7 @@ The tests below replace them.
 | `the_icon_sits_12_pixels_below_and_to_the_right_of_the_pointer` | an offset or its sign differs |
 | `escape_and_a_sidebar_reload_remove_the_icon_of_a_drag_inside_the_window` | the icon stays until the release |
 | `a_new_icon_of_the_feed_shows_at_the_next_drag` | the image is stale |
-| the rim test of `shrink` in `feed/icon.rs`, also for the side of 32 | the scale runs on straight colors |
+| `fitting_to_32_leaves_no_dark_rim_at_a_transparent_edge` in `feed/icon.rs` | the scale runs on straight colors |
 
 ### Checks that only the owner can do
 
@@ -767,12 +767,12 @@ Files: `README.md`, `docs/known-gaps.md`, and any page that names the menus or t
   The Keyboard table does not change, because the move has no key.
 - `docs/known-gaps.md`:
   - The look of the ring, the tint and the dim is not tested in the real renderer, until the owner checks 4.
-  - The Escape cancel, the no-drop pointer, and the look of the icon at the pointer are checked by hand only (owner check 3).
+  - No test covers the native drag of macOS: its Escape cancel, its pointer shapes and the look of the icon at the pointer (owner check 3).
   - On a Retina screen the icon at the pointer is a little soft, because the toolkit gives macOS no scale for it.
   - In a drag inside the window, the icon goes away when a scroll hides the dragged row.
   - The drag has no keyboard path in the drag itself, and the Move to Folder menu is the other way.
   - The drag text is the feed URL, and a private URL with a token leaves the window if the user drops the row on another app.
-  - The two folders of one name look alike in the menu and in the mark.
+  - Two folders of one name look alike in the Move to Folder menu.
   - When a scroll hides the dragged row and the drag then ends outside a target, no cut-title tooltip shows until the next click on a sidebar row.
     When the row comes back into view during the same drag, it is not dimmed.
   - In an in-window drag, a wheel scroll ends the mark until the next pointer move, and a release still drops on the folder under the pointer.
