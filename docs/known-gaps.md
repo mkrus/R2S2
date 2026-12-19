@@ -13,7 +13,9 @@ Each gap below is known and open.
   A disabled button takes no focus, and its tooltip shows on hover only.
   The menus show the disabled state, with no reason.
 - A click on the article title, or Open in Browser, with a link that fails the link check shows no change.
+  That covers the toolbar button, the Article menu item and the item in the context menu of an article row.
   The action stays enabled and shows no reason, so the user cannot tell why nothing opened.
+  Copy Article URL is disabled for such a link, and also shows no reason.
 - The splitter drag target is 5 pixels wide (`SplitterSize` in `crates/r2s2-slint/ui/splitter.slint`).
   WCAG 2.5.8 asks for 24 pixels.
   The keys and Reset Pane Widths are the other ways to set a width.
@@ -35,6 +37,7 @@ Each gap below is known and open.
   - The title of the article view with a link.
   - The star in a row, the Starred row and the Star button.
   - The ring, the tint and the dim of a feed drag.
+  - The context menu of an article row, in light and dark, and the look of the row while the menu is open.
 - Tooltip colors come from the style.
   The contrast of the rendered tooltip is not checked.
   `docs/design/main-window-cleanup/README.md` measured a drawing of it.
@@ -123,3 +126,21 @@ Each gap below is known and open.
 - The owner check that N, L, O, S, U and Return do not act on the article from a dialog text field ran on macOS only.
   It passes because the Article menu is gone while a dialog has focus.
   If Slint keeps the main menu while a dialog has focus, the check must run again.
+- The context menu of an article row opens by a right-click only.
+  An article row takes no keyboard focus.
+  The Article menu has Mark Below as Read, Select Feed in Sidebar, Mark All Read in Feed and Copy Article URL for the open article.
+  These four items have no key, so the way to them is the menu bar.
+  U, S and O reach the other three actions for the open article: Mark as Unread, Star and Open in Browser.
+- A sync that reloads the article list closes the context menu that Slint draws.
+  A window test pins this.
+  No test reaches the native menu of macOS.
+  Each item takes an article id, and changes nothing for an id that left the list.
+- The tooltip of an article row or a sidebar row can stay on screen beside an open context menu of that row.
+  The tooltip shows for a cut title, and on an article row also for a cut or hidden feed name.
+  The tooltip changes its state only on a mouse event, and the menu does not close it.
+  A pointer that rests on the row after the right-click gives no event.
+  This follows from the Slint source, and nobody checked it on a screen.
+- No test reads the real clipboard.
+  The window tests read the copy in the testing backend.
+  The owner checked Copy Article URL into another app on macOS.
+  No check ran on Linux.
