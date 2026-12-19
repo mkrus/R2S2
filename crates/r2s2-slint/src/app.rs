@@ -53,9 +53,6 @@ pub(crate) struct AppState {
     current_articles: Vec<Article>,
     /// The article that the window shows, if any.
     selected_article: Option<i64>,
-    /// The link of `selected_article`.
-    /// It is `None` whenever `selected_article` is.
-    current_article_link: Option<String>,
     selected: Selection,
     /// True while the list shows unread articles only.
     pub(crate) unread_only: bool,
@@ -180,16 +177,13 @@ impl AppState {
     }
 
     /// Show an article.
-    /// An empty link counts as no link.
-    fn open_article(&mut self, id: i64, link: Option<String>) {
+    fn open_article(&mut self, id: i64) {
         self.selected_article = Some(id);
-        self.current_article_link = link.filter(|link| !link.is_empty());
     }
 
     /// Close the article that the window shows.
     fn close_article(&mut self) {
         self.selected_article = None;
-        self.current_article_link = None;
     }
 
     /// The starred and read flags of the open article, or `false, false` with none open.
@@ -224,13 +218,15 @@ impl AppState {
 
     /// What the actions depend on.
     pub(crate) fn action_inputs(&self) -> ActionInputs {
+        let open_link = self.selected_article.and_then(|id| self.article_link(id));
         ActionInputs {
             selection: self.selected.clone(),
             sync_running: self.sync_running,
             any_unread: self.feed_unread.values().any(|&unread| unread > 0),
             starred_unread: self.starred_unread,
             selected_article: self.selected_article,
-            article_has_link: self.current_article_link.is_some(),
+            article_has_link: open_link.is_some(),
+            article_link_ok: open_link.is_some_and(is_web_link),
             open_unread_below: self.open_unread_below(),
             open_feed_unread: self.open_feed_unread(),
         }
@@ -267,6 +263,17 @@ impl AppState {
     pub(crate) fn open_feed_name(&self) -> String {
         let open = self.selected_article.and_then(|id| self.current_articles.iter().find(|a| a.id == id));
         open.and_then(|a| self.listed_feed(a.feed_id)).map(feed_name).unwrap_or_default()
+    }
+
+    /// The link of an article of the list, or `None` with no link.
+    /// An empty link counts as no link.
+    fn article_link(&self, id: i64) -> Option<&str> {
+        self.current_articles.iter().find(|a| a.id == id).and_then(link_of)
+    }
+
+    /// The link of an article of the list, when it passes the link check.
+    pub(crate) fn article_url_to_copy(&self, id: i64) -> Option<String> {
+        self.article_link(id).filter(|link| is_web_link(link)).map(String::from)
     }
 
     /// The feed that a source lists.
@@ -1185,7 +1192,7 @@ fn select_article_in_window(state: &RefCell<AppState>, window: &AppWindow, id: i
     let title: SharedString = article.title.clone().unwrap_or_default().into();
     let body = rich_text::article_body(article.body.as_deref().unwrap_or_default());
     let pub_at: SharedString = (s.dates.view)(article.published_at).into();
-    s.open_article(id as i64, article.link.clone());
+    s.open_article(id as i64);
     if let Err(e) = s.store.session_save("selected_article_id", &id.to_string()) {
         log::warn!("session_save: {e}");
     }
@@ -1675,6 +1682,12 @@ fn connect_mark_all_read(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+/// The link of an article, or `None` with no link.
+/// An empty link counts as no link.
+fn link_of(article: &Article) -> Option<&str> {
+    article.link.as_deref().filter(|link| !link.is_empty())
+}
+
 /// The link check: feed content picks the URL, so only web and mail links pass.
 fn is_web_link(url: &str) -> bool {
     ["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme))
@@ -1691,21 +1704,48 @@ fn open_web_link(url: &str, open: impl FnOnce(&str) -> std::io::Result<()>) {
     }
 }
 
-/// Connect Open in Browser: open the link of the selected article.
+/// Open the link of an article of the list, when it has one and it passes the check.
+fn open_article_link(state: &AppState, id: i64, open: impl FnOnce(&str) -> std::io::Result<()>) {
+    if let Some(link) = state.article_link(id) {
+        open_web_link(link, open);
+    }
+}
+
+/// Connect Open in Browser, for the menu item, the toolbar button and the context menu item of a row.
+/// The first opens the link of the open article, and the last the link of its own row.
 fn connect_open_in_browser(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     open: impl Fn(&str) -> std::io::Result<()> + 'static,
 ) {
+    let open = Rc::new(open);
     window.on_open_in_browser({
         let state = state.clone();
+        let open = open.clone();
         move || {
             let s = state.borrow();
-            if s.selected_article.is_some()
-                && let Some(link) = &s.current_article_link
-            {
-                open_web_link(link, &open);
+            if let Some(id) = s.selected_article {
+                open_article_link(&s, id, &*open);
             }
+        }
+    });
+    window.on_open_article_in_browser({
+        let state = state.clone();
+        move |id| open_article_link(&state.borrow(), i64::from(id), &*open)
+    });
+}
+
+/// Connect Copy Article URL, for the context menu item of a row and the Article menu item.
+/// The window copies the text through its clipboard helper.
+fn connect_copy_article_url(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_copy_article_url({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |id| {
+            let Some(win) = window_weak.upgrade() else { return };
+            let Some(url) = state.borrow().article_url_to_copy(i64::from(id)) else { return };
+            win.set_clipboard_text(url.into());
+            win.invoke_copy_clipboard_text();
         }
     });
 }
@@ -2433,6 +2473,9 @@ struct RowData {
     time: String,
     is_read: bool,
     is_starred: bool,
+    has_link: bool,
+    /// The link passes `is_web_link`.
+    link_ok: bool,
     /// The first 4 KB of the stored text.
     text: String,
     /// The stored text is longer than `text`.
@@ -2501,6 +2544,8 @@ impl ArticleRows {
                     time: (dates.row)(a.published_at, now),
                     is_read: a.is_read,
                     is_starred: a.is_starred,
+                    has_link: link_of(a).is_some(),
+                    link_ok: link_of(a).is_some_and(is_web_link),
                     text: head.to_string(),
                     truncated,
                 }
@@ -2676,6 +2721,8 @@ impl Model for ArticleRows {
             is_read: r.is_read,
             is_starred: r.is_starred,
             feed_has_unread: self.unread_feeds.borrow().contains(&r.feed_id),
+            has_link: r.has_link,
+            link_ok: r.link_ok,
         })
     }
 
@@ -2937,7 +2984,6 @@ pub fn run() -> anyhow::Result<()> {
         icons: HashMap::new(),
         current_articles: Vec::new(),
         selected_article: None,
-        current_article_link: None,
         selected: Selection::None,
         unread_only: false,
         selection_has_articles: false,
@@ -3031,6 +3077,7 @@ pub fn run() -> anyhow::Result<()> {
     connect_mark_below_read(&window, &state);
     connect_select_feed_in_sidebar(&window, &state);
     connect_mark_feed_read(&window, &state);
+    connect_copy_article_url(&window, &state);
 
     // ── Sync loop ─────────────────────────────────────────────────────────────
 
@@ -3133,7 +3180,6 @@ mod tests {
             icons: HashMap::new(),
             current_articles: Vec::new(),
             selected_article: None,
-            current_article_link: None,
             selected: Selection::None,
             unread_only: false,
             selection_has_articles: false,
@@ -5006,14 +5052,24 @@ mod tests {
         assert!(!actions_of(&state.borrow()).open_in_browser.enabled);
     }
 
+    /// Opens an article of the list with this link.
+    /// An id that the list does not hold gets a row.
+    fn open_with_link(s: &mut AppState, id: i64, link: &str) {
+        match s.current_articles.iter_mut().find(|a| a.id == id) {
+            Some(a) => a.link = Some(link.to_string()),
+            None => s.current_articles.push(Article { id, link: Some(link.to_string()), ..article(0, "x") }),
+        }
+        s.open_article(id);
+    }
+
     #[test]
     fn an_empty_link_counts_as_no_link() {
         let mut s = test_state();
 
-        s.open_article(4, Some(String::new()));
+        open_with_link(&mut s, 4, "");
 
         assert_eq!(s.selected_article, Some(4));
-        assert_eq!(s.current_article_link, None);
+        assert!(!s.action_inputs().article_has_link);
         assert_eq!(
             reason_of(actions_of(&s).open_in_browser),
             (false, "This article has no link.")
@@ -5022,7 +5078,7 @@ mod tests {
 
     fn assert_article_closed(s: &AppState) {
         assert_eq!(s.selected_article, None);
-        assert_eq!(s.current_article_link, None);
+        assert!(!s.action_inputs().article_has_link);
         assert_eq!(
             reason_of(actions_of(s).open_in_browser),
             (false, "Select an article first.")
@@ -5034,7 +5090,7 @@ mod tests {
         for select in 0..3 {
             let mut s = test_state();
             let (local_feed, _) = two_unfiled_sources(&mut s);
-            s.open_article(7, Some("https://a.example/1".into()));
+            open_with_link(&mut s, 7, "https://a.example/1");
             assert!(actions_of(&s).open_in_browser.enabled);
 
             match select {
@@ -5052,7 +5108,7 @@ mod tests {
         let mut s = test_state();
         let (local_feed, _) = two_unfiled_sources(&mut s);
         s.select_feed(local_feed);
-        s.open_article(7, Some("https://a.example/1".into()));
+        open_with_link(&mut s, 7, "https://a.example/1");
 
         assert_eq!(s.remove_feed(local_feed, Some(7)), Some(FeedRemoval::SelectionCleared));
 
@@ -5064,8 +5120,11 @@ mod tests {
         let mut s = test_state();
         let (local_feed, second_feed) = two_unfiled_sources(&mut s);
         s.select_source(1);
+        let linked = Article { link: Some("https://a.example/1".into()), ..s.current_articles.iter().find(|a| a.feed_id == local_feed).unwrap().clone() };
+        s.store.upsert_articles(&[linked]).unwrap();
+        s.select_source(1);
         let open = s.current_articles.iter().find(|a| a.feed_id == local_feed).unwrap().id;
-        s.open_article(open, Some("https://a.example/1".into()));
+        s.open_article(open);
 
         assert_eq!(s.remove_feed(second_feed, Some(open)), Some(FeedRemoval::Kept));
         assert_eq!(s.selected_article, Some(open));
@@ -5085,7 +5144,7 @@ mod tests {
         s.reload_sidebar();
         s.select_folder(1, folder_id);
         let open = s.current_articles.iter().find(|a| a.feed_id == first).unwrap().id;
-        s.open_article(open, Some("https://a.example/1".into()));
+        open_with_link(&mut s, open, "https://a.example/1");
 
         assert_eq!(s.remove_feed(first, Some(open)), Some(FeedRemoval::ArticleClosed));
 
@@ -5098,7 +5157,7 @@ mod tests {
         let (_, second_feed) = two_unfiled_sources(&mut s);
         let second = source_ids(&s)[1];
         s.select_feed(second_feed);
-        s.open_article(7, Some("https://a.example/1".into()));
+        open_with_link(&mut s, 7, "https://a.example/1");
 
         assert!(s.remove_source(second));
 
@@ -5111,7 +5170,7 @@ mod tests {
         let (local_feed, _) = two_unfiled_sources(&mut s);
         let second = source_ids(&s)[1];
         s.select_feed(local_feed);
-        s.open_article(7, Some("https://a.example/1".into()));
+        open_with_link(&mut s, 7, "https://a.example/1");
 
         assert!(s.remove_source(second));
 
@@ -5849,29 +5908,29 @@ mod tests {
         let (a1, b1) = (article_of(&s, w.a, "a1"), article_of(&s, w.b, "b1"));
 
         s.select_feed(w.a);
-        s.open_article(a1, None);
+        s.open_article(a1);
         assert_eq!(s.move_feed(w.a, w.tech, Some(a1)), Some(FeedMove::SelectedFeedMoved));
         assert_eq!(s.selected_article, Some(a1), "a selected feed that moves keeps its article");
 
         s.move_feed(w.a, w.news, None);
         s.select_source(1);
-        s.open_article(a1, None);
+        s.open_article(a1);
         assert_eq!(s.move_feed(w.a, w.tech, Some(a1)), Some(FeedMove::Kept));
         assert_eq!(s.selected_article, Some(a1), "the feed stays in the source");
 
         s.move_feed(w.a, w.news, None);
         s.select_folder(1, w.news);
-        s.open_article(b1, None);
+        s.open_article(b1);
         assert_eq!(s.move_feed(w.a, w.tech, Some(b1)), Some(FeedMove::Kept));
         assert_eq!(s.selected_article, Some(b1), "another feed's article stays");
 
         s.move_feed(w.a, w.news, None);
-        s.open_article(a1, None);
+        s.open_article(a1);
         assert_eq!(s.move_feed(w.a, w.tech, Some(a1)), Some(FeedMove::ArticleClosed));
         assert_eq!(s.selected_article, None, "its feed left the selected folder");
 
         s.select_folder(1, w.tech);
-        s.open_article(a1, None);
+        s.open_article(a1);
         assert_eq!(s.move_feed(w.a, w.news, Some(a1)), Some(FeedMove::ArticleClosed));
         assert_eq!(s.selected_article, None);
     }
@@ -5884,7 +5943,7 @@ mod tests {
         state.borrow_mut().select_folder(1, UNFILED_FOLDER_ID);
         show_selection(&window, &Selection::Folder { source_id: 1, folder_id: UNFILED_FOLDER_ID });
         let u1 = article_of(&state.borrow(), w.u, "u1");
-        state.borrow_mut().open_article(u1, None);
+        state.borrow_mut().open_article(u1);
         window.set_selected_article_id(u1 as i32);
         window.set_article_has_content(true);
 
@@ -5963,7 +6022,7 @@ mod tests {
         let w = move_world(&mut s);
         s.select_feed(w.b);
         let b1 = article_of(&s, w.b, "b1");
-        s.open_article(b1, None);
+        s.open_article(b1);
 
         assert_eq!(s.move_feed(w.a, w.tech, Some(b1)), Some(FeedMove::Kept));
 
@@ -6039,8 +6098,11 @@ mod tests {
         assert!(view_keys[4].ends_with('0'), "{view_keys:?}");
         assert_eq!(items("Article")[..5], ["Next Unread", "Mark All Read", "Open in Browser", "Star", "Mark as Unread"]);
         assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[..5], ["N", "L", "O", "S", "U"]);
-        assert_eq!(items("Article")[5..], ["Mark Below as Read", "Select Feed in Sidebar", "Mark All Read in Feed"]);
-        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[5..], ["", "", ""], "the new items have no key");
+        assert_eq!(
+            items("Article")[5..],
+            ["Mark Below as Read", "Select Feed in Sidebar", "Mark All Read in Feed", "Copy Article URL"]
+        );
+        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[5..], ["", "", "", ""], "the new items have no key");
         let separator = "-".to_string();
         let titles: Vec<_> = article_menu_entries(&fixture.window).into_iter().map(|(title, _)| title).collect();
         assert_eq!(
@@ -6054,7 +6116,8 @@ mod tests {
                 separator.as_str(),
                 "Mark Below as Read",
                 "Select Feed in Sidebar",
-                "Mark All Read in Feed"
+                "Mark All Read in Feed",
+                "Copy Article URL"
             ]
         );
     }
@@ -6510,7 +6573,7 @@ mod tests {
         let w = move_world(&mut s);
         s.select_folder(1, w.news);
         let a1 = article_of(&s, w.a, "a1");
-        s.open_article(a1, None);
+        s.open_article(a1);
         let fixture = context_fixture(s);
         show_selection(&fixture.window, &Selection::Folder { source_id: 1, folder_id: w.news });
         fixture.window.set_selected_article_id(a1 as i32);
@@ -6530,7 +6593,7 @@ mod tests {
         let w = move_world(&mut s);
         s.select_folder(1, UNFILED_FOLDER_ID);
         let u1 = article_of(&s, w.u, "u1");
-        s.open_article(u1, None);
+        s.open_article(u1);
         let fixture = context_fixture(s);
         show_selection(&fixture.window, &Selection::Folder { source_id: 1, folder_id: UNFILED_FOLDER_ID });
         fixture.window.set_selected_article_id(u1 as i32);
@@ -8518,7 +8581,7 @@ mod tests {
         s.load_feed(feed);
         assert!(!s.unread_only);
         assert_eq!(s.current_articles.len(), 5);
-        s.open_article(stored_id(&s, feed, "d2"), None);
+        s.open_article(stored_id(&s, feed, "d2"));
 
         assert!(s.toggle_unread_filter());
 
@@ -9307,6 +9370,7 @@ mod tests {
         connect_mark_below_read(&window, &state);
         connect_select_feed_in_sidebar(&window, &state);
         connect_mark_feed_read(&window, &state);
+        connect_copy_article_url(&window, &state);
         ui_state::refresh(&window, &state.borrow());
         crate::ui_test::show(&window);
         StarredFixture { state, window, w }
@@ -9895,7 +9959,7 @@ mod tests {
     fn l_on_the_starred_list_also_marks_an_unstarred_row_that_the_list_still_shows() {
         let f = starred_fixture();
         f.window.invoke_starred_selected();
-        f.state.borrow_mut().open_article(f.w.a1, None);
+        f.state.borrow_mut().open_article(f.w.a1);
         assert_eq!(f.state.borrow_mut().toggle_star(), Some(false), "a1 is unread and unstarred, and its row stays");
         assert_eq!(f.guids(), ["b1", "a1", "a3"]);
 
@@ -9930,7 +9994,7 @@ mod tests {
     fn star_and_unstar_change_the_starred_count_at_once_when_the_article_is_unread() {
         let f = starred_fixture();
         f.window.invoke_feed_selected(f.w.a as i32);
-        f.state.borrow_mut().open_article(f.w.a2, None);
+        f.state.borrow_mut().open_article(f.w.a2);
         ui_state::refresh(&f.window, &f.state.borrow());
         assert_eq!(f.counts(), (2, 2));
 
@@ -9945,7 +10009,7 @@ mod tests {
     fn star_and_unstar_on_a_read_article_change_no_starred_count() {
         let f = starred_fixture();
         f.window.invoke_feed_selected(f.w.a as i32);
-        f.state.borrow_mut().open_article(f.w.a3, None);
+        f.state.borrow_mut().open_article(f.w.a3);
         ui_state::refresh(&f.window, &f.state.borrow());
         assert_eq!(f.counts(), (2, 2));
 
@@ -10049,7 +10113,7 @@ mod tests {
         crate::ui_test::press_key(&f.window, "s");
         check("Unstar on a read article");
         f.window.invoke_feed_selected(f.w.b as i32);
-        f.state.borrow_mut().open_article(f.w.b2, None);
+        f.state.borrow_mut().open_article(f.w.b2);
         ui_state::refresh(&f.window, &f.state.borrow());
         crate::ui_test::press_key(&f.window, "s");
         check("Star on an unread article");
@@ -10087,7 +10151,7 @@ mod tests {
     fn a_feed_removal_with_the_starred_row_selected_keeps_the_open_article_that_is_no_longer_starred() {
         let f = starred_fixture();
         f.window.invoke_starred_selected();
-        f.state.borrow_mut().open_article(f.w.a1, None);
+        f.state.borrow_mut().open_article(f.w.a1);
         assert_eq!(f.state.borrow_mut().toggle_star(), Some(false));
 
         remove_feed_in_window(&f.state, &f.window, f.w.b as i32);
@@ -10155,7 +10219,7 @@ mod tests {
     /// Unstar `id` in the Starred list, as S does on the open article, and leave it unread and not open.
     fn keep_unread_unstarred(f: &StarredFixture, id: i64) {
         let mut s = f.state.borrow_mut();
-        s.open_article(id, None);
+        s.open_article(id);
         assert_eq!(s.toggle_star(), Some(false));
         s.close_article();
     }
@@ -10246,7 +10310,7 @@ mod tests {
         keep_unread_unstarred(&f, f.w.a1);
         assert_eq!((f.counts(), header_count(&f).as_str()), ((1, 1), "1 unread"));
 
-        f.state.borrow_mut().open_article(f.w.a1, None);
+        f.state.borrow_mut().open_article(f.w.a1);
         assert_eq!(f.state.borrow_mut().toggle_star(), Some(true));
 
         assert!(shown_row(&f, f.w.a1).is_starred);
@@ -13406,7 +13470,7 @@ mod tests {
             let read = if first.is_read { "Mark as Unread" } else { "Mark as Read" };
             let star = if first.is_starred { "Unstar" } else { "Star" };
             assert_eq!(entries[..2], [(read, true), (star, true)], "{name}");
-            assert_eq!(entries.len(), 5, "{name}");
+            assert_eq!(entries.len(), 7, "{name}");
             assert_eq!(entries[2].0, "Mark Below as Read", "{name}");
             let host = if first.feed_id == f.w.a { "a" } else { "b" };
             let select = format!("Select “https://{host}.example/feed” in Sidebar");
@@ -13414,6 +13478,7 @@ mod tests {
             let mark = format!("Mark All Read in “https://{host}.example/feed”");
             let has_unread = f.state.borrow().store.unread_count_for_feed(first.feed_id).unwrap() > 0;
             assert_eq!((entries[4].0, entries[4].1), (mark.as_str(), has_unread), "{name}");
+            assert_eq!(entries[5..], [("Open in Browser", false), ("Copy Article URL", false)], "{name}: no link");
             crate::ui_test::close_menu(&f.window);
 
             choose_for_row(&f.window, &title, read);
@@ -13685,6 +13750,10 @@ mod tests {
                 (SEPARATOR.to_string(), false),
                 (SELECT_A.to_string(), true),
                 (MARK_A.to_string(), true),
+                (SEPARATOR.to_string(), false),
+                ("Open in Browser".to_string(), false),
+                (SEPARATOR.to_string(), false),
+                ("Copy Article URL".to_string(), false),
             ]
         );
         assert!(entries[..3].iter().all(|(title, _)| title != SEPARATOR));
@@ -13876,17 +13945,17 @@ mod tests {
     fn the_disabled_item_shows_no_reason_in_the_context_menu_and_in_the_article_menu() {
         let f = feed_a_fixture();
         let titles: Vec<String> = context_entries(&f.window, "a3").into_iter().map(|(t, _)| t).collect();
-        assert_eq!(titles, ["Mark as Unread", "Unstar", "Mark Below as Read", SEPARATOR, SELECT_A, MARK_A], "no reason text");
+        assert_eq!(titles, ["Mark as Unread", "Unstar", "Mark Below as Read", SEPARATOR, SELECT_A, MARK_A, SEPARATOR, "Open in Browser", SEPARATOR, "Copy Article URL"], "no reason text");
 
         click_row(&f.window, "a3");
         crate::ui_test::open_menu(&f.window, "Article");
         let entries = article_menu_entries(&f.window);
-        let (below, enabled) = &entries[entries.len() - 3];
+        let (below, enabled) = &entries[entries.len() - 4];
         assert_eq!((below.as_str(), *enabled), ("Mark Below as Read", false));
         let titles: Vec<&str> = entries.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(
             titles,
-            ["Next Unread", "Mark All Read", "Open in Browser", "Unstar", "Mark as Unread", SEPARATOR, "Mark Below as Read", SELECT_A, MARK_A]
+            ["Next Unread", "Mark All Read", "Open in Browser", "Unstar", "Mark as Unread", SEPARATOR, "Mark Below as Read", SELECT_A, MARK_A, "Copy Article URL"]
         );
         crate::ui_test::close_menu(&f.window);
         let action = f.window.get_mark_below_action();
@@ -14035,7 +14104,7 @@ mod tests {
     fn a_reload_on_the_sync_path_while_the_menu_is_open_leaves_no_menu_entry_and_changes_nothing() {
         let f = below_fixture(4, &[]);
         open_article_menu(&f.window, "r0");
-        assert_eq!(article_menu_entries(&f.window).len(), 6, "the menu is open");
+        assert_eq!(article_menu_entries(&f.window).len(), 10, "the menu is open");
 
         f.sync_in("new", 600);
 
@@ -14293,8 +14362,8 @@ mod tests {
 
         let entries = context_entries(&f.window, "b1");
 
-        assert_eq!(entries[3..], [(SEPARATOR.to_string(), false), (SELECT_B.to_string(), true), (MARK_B.to_string(), true)]);
-        assert_eq!(entries.len(), 6, "nothing follows the item");
+        assert_eq!(entries[3..6], [(SEPARATOR.to_string(), false), (SELECT_B.to_string(), true), (MARK_B.to_string(), true)]);
+        assert_eq!(entries.len(), 10, "the groups of Open in Browser and Copy Article URL follow");
         assert!(SELECT_B.contains('\u{201c}') && SELECT_B.contains('\u{201d}'), "the quotes are curly");
     }
 
@@ -14326,12 +14395,12 @@ mod tests {
         f.window.invoke_feed_selected(feed as i32);
         let title = format!("Select “{url}” in Sidebar");
 
-        let second_last = |entries: Vec<(String, bool)>| entries[entries.len() - 2].0.clone();
-        assert_eq!(second_last(context_entries(&f.window, "l1")), title);
+        let select = |entries: Vec<(String, bool)>| entries.into_iter().find(|(t, _)| t.starts_with("Select “")).unwrap().0;
+        assert_eq!(select(context_entries(&f.window, "l1")), title);
 
         click_row(&f.window, "l1");
         crate::ui_test::open_menu(&f.window, "Article");
-        assert_eq!(second_last(article_menu_entries(&f.window)), title);
+        assert_eq!(select(article_menu_entries(&f.window)), title);
     }
 
     #[test]
@@ -14759,7 +14828,7 @@ mod tests {
 
     /// The text and the state of the Select item of the Article menu.
     fn article_menu_select() -> impl Fn(&StarredFixture) -> (String, bool) {
-        article_menu_item(1)
+        article_menu_item(2)
     }
 
     #[test]
@@ -14838,7 +14907,7 @@ mod tests {
 
     /// The state of the "Mark All Read in" item in the context menu of a row.
     fn mark_feed_item(window: &AppWindow, title: &str) -> (String, bool) {
-        context_entries(window, title).last().unwrap().clone()
+        context_entries(window, title).into_iter().find(|(t, _)| t.starts_with("Mark All Read in")).unwrap()
     }
 
     #[test]
@@ -14847,8 +14916,8 @@ mod tests {
 
         let entries = context_entries(&f.window, "a1");
 
-        assert_eq!(entries[3..], [(SEPARATOR.to_string(), false), (SELECT_A.to_string(), true), (MARK_A.to_string(), true)]);
-        assert_eq!(entries.len(), 6, "nothing follows the item");
+        assert_eq!(entries[3..6], [(SEPARATOR.to_string(), false), (SELECT_A.to_string(), true), (MARK_A.to_string(), true)]);
+        assert_eq!(entries.len(), 10, "the groups of Open in Browser and Copy Article URL follow");
         assert!(MARK_A.contains('\u{201c}') && MARK_A.contains('\u{201d}'), "the quotes are curly");
     }
 
@@ -14870,7 +14939,8 @@ mod tests {
 
         click_row(&f.window, "l1");
         crate::ui_test::open_menu(&f.window, "Article");
-        assert_eq!(article_menu_entries(&f.window).last().unwrap().0, title);
+        let entries = article_menu_entries(&f.window);
+        assert_eq!(entries.iter().find(|(t, _)| t.starts_with("Mark All Read in")).unwrap().0, title);
     }
 
     #[test]
@@ -15216,7 +15286,7 @@ mod tests {
     #[test]
     fn the_article_menu_item_title_names_the_feed_or_feed_and_is_disabled_as_the_context_item() {
         let f = source_list_fixture();
-        let item = article_menu_item(0);
+        let item = article_menu_item(1);
         assert_eq!(item(&f), ("Mark All Read in Feed".to_string(), false), "no article is open");
         assert!(!f.window.get_mark_feed_read_action().enabled);
         assert!(!f.state.borrow().action_inputs().open_feed_unread);
@@ -15305,5 +15375,522 @@ mod tests {
 
         assert!(stored_article(&f, f.w.a2).is_read, "the item skipped nothing");
         assert!(f.window.get_article_is_read());
+    }
+
+    // ── Open in Browser and Copy Article URL ──
+
+    /// The text that a paste puts into a new Add Feed field.
+    fn pasted_text() -> String {
+        use slint::platform::{Key, WindowEvent};
+        let dialog = AddFeedDialog::new().unwrap();
+        dialog.show().unwrap();
+        dialog.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let modifier: slint::SharedString = Key::Control.into();
+        for event in [
+            WindowEvent::KeyPressed { text: modifier.clone() },
+            WindowEvent::KeyPressed { text: "v".into() },
+            WindowEvent::KeyReleased { text: "v".into() },
+            WindowEvent::KeyReleased { text: modifier },
+        ] {
+            dialog.window().dispatch_event(event);
+        }
+        let field = i_slint_backend_testing::ElementHandle::find_by_element_id(&dialog, "AddFeedDialog::url")
+            .next()
+            .unwrap();
+        field.accessible_value().unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn a_second_text_input_pastes_what_the_helper_copied() {
+        let window = crate::ui_test::new_window();
+        window.set_clipboard_text("https://a.example/x?token=1&b=é".into());
+        window.invoke_copy_clipboard_text();
+
+        assert_eq!(pasted_text(), "https://a.example/x?token=1&b=é");
+    }
+
+    fn clipboard_helper_focused(window: &AppWindow) -> bool {
+        i_slint_backend_testing::ElementRoot::root_element(window)
+            .testable_property_value("clipboard-helper-focused")
+            .is_some_and(|v| v == "true")
+    }
+
+    #[test]
+    fn the_helper_takes_no_keyboard_focus_changes_no_pane_and_is_no_tab_stop() {
+        let window = crate::ui_test::new_window();
+        crate::ui_test::show(&window);
+        window.set_focused_panel(1);
+        let steps = crate::ui_test::count_steps(&window);
+
+        window.set_clipboard_text("https://a.example/".into());
+        window.invoke_copy_clipboard_text();
+
+        assert!(!clipboard_helper_focused(&window));
+        assert_eq!(window.get_focused_panel(), 1);
+        crate::ui_test::press_key(&window, "j");
+        assert_eq!(steps.get(), 1, "the keys still reach the pane scope");
+        for _ in 0..40 {
+            crate::ui_test::press_key(&window, "\t");
+            assert!(!clipboard_helper_focused(&window), "Tab reached the helper");
+        }
+    }
+
+    #[test]
+    fn the_helper_copies_a_url_with_a_query_string_and_a_non_ascii_letter_and_a_second_copy_replaces_the_first() {
+        let window = crate::ui_test::new_window();
+        let copy = |text: &str| {
+            window.set_clipboard_text(text.into());
+            window.invoke_copy_clipboard_text();
+        };
+
+        copy("https://a.example/path?token=abc&x=1#top");
+        assert_eq!(pasted_text(), "https://a.example/path?token=abc&x=1#top");
+        copy("https://b.example/é?q=ü");
+        assert_eq!(pasted_text(), "https://b.example/é?q=ü", "a longer text replaces a shorter one");
+        copy("mailto:a@b.example");
+        assert_eq!(pasted_text(), "mailto:a@b.example", "a shorter text replaces a longer one");
+        copy("mailto:a@b.example");
+        assert_eq!(pasted_text(), "mailto:a@b.example", "the same text again");
+    }
+
+    const LINK_A1: &str = "https://a.example/1";
+    const LINK_A2: &str = "https://a.example/2?token=abc&n=é";
+
+    /// `feed_a_fixture` with links, and a recording opener.
+    /// a1 and a2 pass the link check, a3 has no link, b1 fails the check, and b2 holds an empty link.
+    fn linked_fixture() -> (StarredFixture, Calls) {
+        let f = feed_a_fixture();
+        for (id, link) in [(f.w.a1, LINK_A1), (f.w.a2, LINK_A2), (f.w.b1, "file:///etc/passwd"), (f.w.b2, "")] {
+            let article = Article { link: Some(link.to_string()), ..stored_article(&f, id) };
+            f.state.borrow().store.upsert_articles(&[article]).unwrap();
+        }
+        let (calls, opener) = recording_opener();
+        connect_open_in_browser(&f.window, &f.state, opener);
+        f.window.invoke_feed_selected(f.w.a as i32);
+        (f, calls)
+    }
+
+    /// The enabled state of an item in the context menu of a row.
+    fn item_state(window: &AppWindow, row: &str, item: &str) -> bool {
+        let entries = context_entries(window, row);
+        entries.iter().find(|(t, _)| t == item).unwrap_or_else(|| panic!("no {item} in {entries:?}")).1
+    }
+
+    #[test]
+    fn the_menu_has_open_in_browser_then_copy_article_url_in_two_groups_and_nothing_follows() {
+        let (f, _) = linked_fixture();
+
+        let entries = context_entries(&f.window, "a1");
+
+        let tail: Vec<_> = entries[entries.len() - 4..].iter().map(|(t, e)| (t.as_str(), *e)).collect();
+        assert_eq!(tail, [(SEPARATOR, false), ("Open in Browser", true), (SEPARATOR, false), ("Copy Article URL", true)]);
+        assert_eq!(entries[entries.len() - 5].0, MARK_A, "the group of Select comes before");
+        assert_eq!(entries.last().unwrap().0, "Copy Article URL", "no separator follows it");
+    }
+
+    #[test]
+    fn the_whole_menu_order_and_separators_are_as_the_rule_says() {
+        let (f, _) = linked_fixture();
+
+        let titles: Vec<String> = context_entries(&f.window, "a2").into_iter().map(|(t, _)| t).collect();
+
+        assert_eq!(
+            titles,
+            ["Mark as Read", "Star", "Mark Below as Read", SEPARATOR, SELECT_A, MARK_A, SEPARATOR, "Open in Browser", SEPARATOR, "Copy Article URL"]
+        );
+        assert_eq!(titles.iter().filter(|t| *t == SEPARATOR).count(), 3);
+        assert_ne!(titles.first().unwrap(), SEPARATOR);
+        assert_ne!(titles.last().unwrap(), SEPARATOR);
+        assert!(titles.windows(2).all(|w| w[0] != SEPARATOR || w[1] != SEPARATOR), "no two in a row");
+    }
+
+    #[test]
+    fn open_in_browser_opens_the_link_of_the_row_and_not_the_open_article() {
+        let (f, calls) = linked_fixture();
+        click_row(&f.window, "a1");
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a1));
+
+        choose_for_row(&f.window, "a2", "Open in Browser");
+
+        assert_eq!(*calls.borrow(), [LINK_A2], "the link of the row of the menu");
+        choose_for_row(&f.window, "a1", "Open in Browser");
+        assert_eq!(*calls.borrow(), [LINK_A2, LINK_A1]);
+    }
+
+    #[test]
+    fn open_in_browser_uses_the_check_of_a_click_on_a_body_link_and_refuses_a_bad_link_with_the_item_still_enabled() {
+        let (f, calls) = linked_fixture();
+        let (link_calls, link) = recording_opener();
+        connect_open_link(&f.window, link);
+        let urls = ["https://a.example/1", "http://a.example/2", "mailto:a@a.example", "file:///x", "javascript:1", "HTTP://a.example/3"];
+        for url in urls {
+            let article = Article { link: Some(url.to_string()), ..stored_article(&f, f.w.a3) };
+            f.state.borrow().store.upsert_articles(&[article]).unwrap();
+            f.window.invoke_feed_selected(f.w.a as i32);
+
+            assert!(item_state(&f.window, "a3", "Open in Browser"), "{url}: the item stays enabled");
+            choose_for_row(&f.window, "a3", "Open in Browser");
+            f.window.invoke_open_link(url.into());
+        }
+
+        assert_eq!(*calls.borrow(), *link_calls.borrow(), "the same check");
+        assert_eq!(calls.borrow().len(), 3);
+    }
+
+    #[test]
+    fn open_in_browser_is_disabled_with_no_link_and_an_empty_link_counts_as_none() {
+        let (f, calls) = linked_fixture();
+
+        assert!(!item_state(&f.window, "a3", "Open in Browser"), "no link");
+        choose_for_row(&f.window, "a3", "Open in Browser");
+        f.window.invoke_open_article_in_browser(f.w.a3 as i32);
+        assert!(calls.borrow().is_empty(), "no link, so nothing opens");
+
+        f.window.invoke_feed_selected(f.w.b as i32);
+        assert!(!item_state(&f.window, "b2", "Open in Browser"), "an empty link");
+        f.window.invoke_open_article_in_browser(f.w.b2 as i32);
+        assert!(calls.borrow().is_empty(), "an empty link, so nothing opens");
+    }
+
+    #[test]
+    fn open_in_browser_does_not_select_the_row_or_mark_it_read() {
+        let (f, calls) = linked_fixture();
+        f.window.set_focused_panel(2);
+        let saved = saved_selection(&f);
+        let before = (world_flags(&f), landing(&f));
+
+        choose_for_row(&f.window, "a1", "Open in Browser");
+
+        assert_eq!(*calls.borrow(), [LINK_A1]);
+        assert_eq!((world_flags(&f), landing(&f)), before);
+        assert_eq!(saved_selection(&f), saved);
+        assert_eq!((f.state.borrow().selected_article, f.window.get_focused_panel()), (None, 2));
+        assert!(!stored_article(&f, f.w.a1).is_read);
+    }
+
+    #[test]
+    fn copy_article_url_copies_the_stored_link_as_it_is_stored() {
+        let (f, _) = linked_fixture();
+
+        choose_for_row(&f.window, "a2", "Copy Article URL");
+        assert_eq!(pasted_text(), LINK_A2, "a query string and a non-ASCII letter");
+
+        choose_for_row(&f.window, "a1", "Copy Article URL");
+        assert_eq!(pasted_text(), LINK_A1, "a second copy replaces the first");
+    }
+
+    #[test]
+    fn copy_article_url_is_disabled_with_no_link_and_with_a_link_that_fails_the_check_and_open_in_browser_stays_enabled_for_the_same_link() {
+        let (f, calls) = linked_fixture();
+        choose_for_row(&f.window, "a1", "Copy Article URL");
+        f.window.invoke_feed_selected(f.w.b as i32);
+
+        assert!(!item_state(&f.window, "b1", "Copy Article URL"), "a link that fails the check");
+        assert!(item_state(&f.window, "b1", "Open in Browser"), "the same link opens the item");
+        assert!(!item_state(&f.window, "b2", "Copy Article URL"), "an empty link");
+        assert!(!item_state(&f.window, "b2", "Open in Browser"));
+        choose_for_row(&f.window, "b1", "Copy Article URL");
+        f.window.invoke_copy_article_url(f.w.b1 as i32);
+        assert_eq!(pasted_text(), LINK_A1, "a refused link copies nothing");
+        assert!(calls.borrow().is_empty());
+
+        f.window.invoke_feed_selected(f.w.a as i32);
+        assert!(!item_state(&f.window, "a3", "Copy Article URL"), "no link");
+        assert!(item_state(&f.window, "a2", "Copy Article URL"));
+    }
+
+    #[test]
+    fn copy_article_url_does_not_select_the_row_or_change_the_open_article() {
+        let (f, _) = linked_fixture();
+        click_row(&f.window, "a1");
+        f.window.set_focused_panel(2);
+        let before = (world_flags(&f), landing(&f));
+
+        choose_for_row(&f.window, "a2", "Copy Article URL");
+
+        assert_eq!((world_flags(&f), landing(&f)), before);
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a1));
+        assert_eq!(f.window.get_focused_panel(), 2);
+        assert_eq!(pasted_text(), LINK_A2);
+    }
+
+    #[test]
+    fn a_copy_for_a_gone_article_changes_the_clipboard_not_at_all() {
+        let (f, _) = linked_fixture();
+        choose_for_row(&f.window, "a1", "Copy Article URL");
+
+        f.window.invoke_copy_article_url(987_654);
+        f.window.invoke_copy_article_url(f.w.b1 as i32);
+        f.window.invoke_open_article_in_browser(987_654);
+
+        assert_eq!(pasted_text(), LINK_A1);
+        assert_eq!(f.window.get_clipboard_text().as_str(), LINK_A1);
+    }
+
+    #[test]
+    fn the_article_menu_has_the_five_items_a_separator_and_the_four_new_items_in_order_with_no_other_separator() {
+        let f = feed_a_fixture();
+        crate::ui_test::open_menu(&f.window, "Article");
+
+        let titles: Vec<String> = article_menu_entries(&f.window).into_iter().map(|(t, _)| t).collect();
+
+        assert_eq!(
+            titles,
+            ["Next Unread", "Mark All Read", "Open in Browser", "Star", "Mark as Unread", SEPARATOR, "Mark Below as Read", "Select Feed in Sidebar", "Mark All Read in Feed", "Copy Article URL"]
+        );
+        assert_eq!(titles.iter().filter(|t| *t == SEPARATOR).count(), 1);
+    }
+
+    /// The title and the enabled state of the four new items of the Article menu.
+    fn article_menu_new_items(f: &StarredFixture) -> Vec<(String, bool)> {
+        crate::ui_test::open_menu(&f.window, "Article");
+        let entries = article_menu_entries(&f.window);
+        crate::ui_test::close_menu(&f.window);
+        entries[entries.len() - 4..].to_vec()
+    }
+
+    #[test]
+    fn the_article_menu_items_are_disabled_with_no_article_open_and_as_the_context_menu_item_for_the_open_article() {
+        let (f, _) = linked_fixture();
+        let none: Vec<_> = article_menu_new_items(&f).into_iter().map(|(_, enabled)| enabled).collect();
+        assert_eq!(none, [false; 4], "no article is open");
+
+        for (feed, guids) in [(f.w.a, ["a1", "a2", "a3"].as_slice()), (f.w.b, ["b1", "b2"].as_slice())] {
+            for guid in guids {
+                f.window.invoke_feed_selected(feed as i32);
+                click_row(&f.window, guid);
+                let titles = ["Mark Below as Read", "Select", "Mark All Read in", "Copy Article URL"];
+                let context: Vec<_> = context_entries(&f.window, guid)
+                    .into_iter()
+                    .filter(|(t, _)| titles.iter().any(|name| t.starts_with(name)))
+                    .collect();
+                let article = article_menu_new_items(&f);
+                let shown: Vec<_> = article.iter().map(|(t, e)| (t.replace("Feed", "“https://x”"), *e)).collect();
+                assert_eq!(article.len(), 4);
+                assert_eq!(
+                    article.iter().map(|(_, e)| *e).collect::<Vec<_>>(),
+                    context.iter().map(|(_, e)| *e).collect::<Vec<_>>(),
+                    "{guid}: {shown:?} against {context:?}"
+                );
+                assert_eq!(article.iter().map(|(t, _)| t).collect::<Vec<_>>(), context.iter().map(|(t, _)| t).collect::<Vec<_>>(), "{guid}: the titles");
+            }
+        }
+    }
+
+    #[test]
+    fn the_article_menu_open_in_browser_is_not_listed_twice() {
+        let (f, _) = linked_fixture();
+        click_row(&f.window, "a1");
+        crate::ui_test::open_menu(&f.window, "Article");
+
+        let entries = article_menu_entries(&f.window);
+
+        assert_eq!(entries.iter().filter(|(t, _)| t == "Open in Browser").count(), 1);
+        assert_eq!(entries[2], ("Open in Browser".to_string(), true), "it keeps its place in the first group");
+        assert_eq!(context_entries(&f.window, "a1").iter().filter(|(t, _)| t == "Open in Browser").count(), 1);
+    }
+
+    #[test]
+    fn the_article_menu_items_have_no_shortcut_keys_and_the_old_five_keep_theirs() {
+        let f = feed_a_fixture();
+        crate::ui_test::open_menu(&f.window, "Article");
+        let shortcuts: Vec<String> = i_slint_backend_testing::ElementQuery::from_root(&f.window)
+            .match_id("MenuItemBase::shortcut")
+            .find_all()
+            .iter()
+            .map(|e| e.accessible_label().unwrap_or_default().to_string())
+            .collect();
+
+        assert_eq!(shortcuts, ["N", "L", "O", "S", "U", "", "", "", ""]);
+    }
+
+    /// What an action changed: the flags, the landing, the links that opened, and the text of the clipboard.
+    #[derive(Debug, PartialEq)]
+    struct Effects {
+        flags: Vec<(i64, bool, bool)>,
+        landing: Landing,
+        opened: Vec<String>,
+        clipboard: String,
+    }
+
+    fn effects(f: &StarredFixture, calls: &Calls) -> Effects {
+        Effects { flags: world_flags(f), landing: landing(f), opened: calls.borrow().clone(), clipboard: pasted_text() }
+    }
+
+    #[test]
+    fn the_four_article_menu_items_and_the_context_menu_items_run_one_code_path() {
+        let actions =
+            ["Open in Browser", "Unstar", "Mark as Unread", "Mark Below as Read", SELECT_A, MARK_A, "Copy Article URL"];
+        for title in actions {
+            let prepare = || {
+                let (f, calls) = linked_fixture();
+                click_row(&f.window, "a1");
+                f.window.set_focused_panel(2);
+                let before = effects(&f, &calls);
+                (f, calls, before)
+            };
+
+            let (through_the_article_menu, article_calls, before) = prepare();
+            crate::ui_test::click_menu_item(&through_the_article_menu.window, "Article", title);
+            i_slint_backend_testing::mock_elapsed_time(10);
+
+            let (through_the_context_menu, context_calls, _) = prepare();
+            choose_select(&through_the_context_menu, "a1", title);
+
+            let (article, context) = (
+                effects(&through_the_article_menu, &article_calls),
+                effects(&through_the_context_menu, &context_calls),
+            );
+            assert_eq!(article, context, "{title}");
+            assert_ne!(article, before, "{title}: the change happened");
+        }
+    }
+
+    #[test]
+    fn no_shortcut_key_runs_a_new_action_and_no_key_opens_the_context_menu() {
+        let (f, calls) = linked_fixture();
+        click_row(&f.window, "a1");
+        f.window.set_focused_panel(1);
+        let before = effects(&f, &calls);
+
+        for key in ["c", "y", "m", "b", "w", "x"] {
+            crate::ui_test::press_key(&f.window, key);
+            crate::ui_test::press_chord(&f.window, key, false);
+            crate::ui_test::press_chord(&f.window, key, true);
+            crate::ui_test::press_control_alt(&f.window, key);
+        }
+        crate::ui_test::press_key(&f.window, slint::platform::Key::Menu);
+        crate::ui_test::press_chord(&f.window, "\u{f10}", true);
+
+        assert!(article_menu_entries(&f.window).is_empty(), "no context menu is open");
+        assert_eq!(effects(&f, &calls), before);
+    }
+
+    #[test]
+    fn a_row_of_every_selection_kind_has_the_same_menu_and_two_sources_give_the_same_titles() {
+        for two_sources in [false, true] {
+            let (f, _) = linked_fixture();
+            if two_sources {
+                let mut s = f.state.borrow_mut();
+                let second = second_source(&s);
+                let other = s.store.insert_feed_in_source("https://o.example/feed", None, second).unwrap();
+                s.store.upsert_articles(&[article(other, "o1")]).unwrap();
+                s.reload_sidebar();
+            }
+            for kind in 0..4 {
+                match kind {
+                    0 => f.window.invoke_feed_selected(f.w.a as i32),
+                    1 => f.window.invoke_folder_selected(1, f.w.folder as i32),
+                    2 => f.window.invoke_source_selected(1),
+                    _ => f.window.invoke_starred_selected(),
+                }
+                let first = f.state.borrow().current_articles[0].clone();
+                let entries = context_entries(&f.window, &first.guid);
+                let titles: Vec<&str> = entries.iter().map(|(t, _)| t.as_str()).collect();
+                let host = if first.feed_id == f.w.a { "a" } else { "b" };
+                assert_eq!(titles[3..], [
+                    SEPARATOR,
+                    format!("Select “https://{host}.example/feed” in Sidebar").as_str(),
+                    format!("Mark All Read in “https://{host}.example/feed”").as_str(),
+                    SEPARATOR,
+                    "Open in Browser",
+                    SEPARATOR,
+                    "Copy Article URL",
+                ], "{two_sources} {kind}");
+                let link_ok = first.link.as_deref().is_some_and(is_web_link);
+                let has_link = first.link.as_deref().is_some_and(|l| !l.is_empty());
+                assert_eq!((entries[7].1, entries[9].1), (has_link, link_ok), "{two_sources} {kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_menu_of_an_article_row_holds_no_share_item_and_no_mark_above_as_read() {
+        let (f, _) = linked_fixture();
+        let titles: Vec<String> = context_entries(&f.window, "a1").into_iter().map(|(t, _)| t).collect();
+        assert!(titles.iter().all(|t| !t.contains("Share") && !t.contains("Above")), "{titles:?}");
+    }
+
+    #[test]
+    fn a_row_holds_has_link_and_link_ok_from_the_stored_link_and_no_link_text() {
+        let mut s = test_state();
+        let links = [None, Some(""), Some("https://a.example/1"), Some("file:///x"), Some("mailto:a@a.example"), Some("HTTP://a.example/3")];
+        let feed = feed_with_linked_articles(&mut s, &links);
+        s.load_feed(feed);
+
+        let flags: Vec<(bool, bool)> = (0..links.len())
+            .map(|n| {
+                let id = i64::from(article_id(&s, &format!("g{n}")));
+                let row = s.article_model.row_data(s.current_articles.iter().position(|a| a.id == id).unwrap()).unwrap();
+                (row.has_link, row.link_ok)
+            })
+            .collect();
+
+        assert_eq!(flags, [(false, false), (false, false), (true, true), (true, false), (true, true), (true, false)]);
+    }
+
+    #[test]
+    fn the_article_url_to_copy_is_the_stored_link_when_it_passes_the_check_and_none_otherwise() {
+        let mut s = test_state();
+        let links = [None, Some(""), Some("https://a.example/1?t=é"), Some("file:///x")];
+        let feed = feed_with_linked_articles(&mut s, &links);
+        s.load_feed(feed);
+        let url = |n: usize| s.article_url_to_copy(i64::from(article_id(&s, &format!("g{n}"))));
+
+        assert_eq!([url(0), url(1), url(3)], [None, None, None]);
+        assert_eq!(url(2).as_deref(), Some("https://a.example/1?t=é"));
+        assert_eq!(s.article_url_to_copy(987_654), None, "an article that is not in the list");
+    }
+
+    #[test]
+    fn the_action_inputs_of_the_open_article_hold_the_link_check_and_the_copy_action_follows_it() {
+        let mut s = test_state();
+        let feed = feed_with_linked_articles(&mut s, &[Some("https://a.example/1"), Some("file:///x"), None]);
+        s.load_feed(feed);
+        let state = Rc::new(RefCell::new(s));
+        let window = crate::ui_test::new_window();
+        let shown = |g: &str| {
+            let id = article_id(&state.borrow(), g);
+            select_article_in_window(&state, &window, id, OpenMark::Read);
+            let s = state.borrow();
+            (s.action_inputs().article_link_ok, actions_of(&s).copy_url.enabled, actions_of(&s).open_in_browser.enabled, window.get_copy_url_action().enabled)
+        };
+
+        assert_eq!(shown("g0"), (true, true, true, true));
+        assert_eq!(shown("g1"), (false, false, true, false), "Open in Browser stays on for a link that fails the check");
+        assert_eq!(shown("g2"), (false, false, false, false));
+    }
+
+    #[test]
+    fn a_sync_that_changes_the_link_of_the_open_article_keeps_every_menu_and_the_toolbar_in_step_with_the_stored_link() {
+        let cases = [("a1", "", false), ("a3", "https://a.example/new?t=é", true), ("a2", "file:///etc/passwd", false)];
+        for (guid, new_link, link_ok) in cases {
+            let (f, calls) = linked_fixture();
+            click_row(&f.window, guid);
+            let id = f.state.borrow().selected_article.unwrap();
+            let changed = Article { link: Some(new_link.to_string()), ..stored_article(&f, id) };
+            f.state.borrow().store.upsert_articles(&[changed]).unwrap();
+            let update = UiUpdate::ArticlesAdded { feed_id: f.w.a, articles: Vec::new() };
+            apply_update_to_window(&mut f.state.borrow_mut(), update, &f.window);
+            assert_eq!(f.state.borrow().selected_article, Some(id), "{guid}: the article stays open");
+            let has_link = !new_link.is_empty();
+
+            crate::ui_test::open_menu(&f.window, "Article");
+            let article = article_menu_entries(&f.window);
+            crate::ui_test::close_menu(&f.window);
+            let open = article.iter().find(|(t, _)| t == "Open in Browser").unwrap().1;
+            let copy = article.iter().find(|(t, _)| t == "Copy Article URL").unwrap().1;
+            assert_eq!((open, copy), (has_link, link_ok), "{guid}: the Article menu");
+            assert_eq!(f.window.get_open_in_browser_action().enabled, has_link, "{guid}: the toolbar button");
+            assert_eq!(item_state(&f.window, guid, "Open in Browser"), has_link, "{guid}: the context menu");
+            assert_eq!(item_state(&f.window, guid, "Copy Article URL"), link_ok, "{guid}: the context menu");
+
+            let clipboard = pasted_text();
+            crate::ui_test::click_menu_item(&f.window, "Article", "Open in Browser");
+            crate::ui_test::click_menu_item(&f.window, "Article", "Copy Article URL");
+            let opened = if link_ok { vec![new_link.to_string()] } else { Vec::new() };
+            assert_eq!(*calls.borrow(), opened, "{guid}: Open in Browser acts on the stored link");
+            assert_eq!(pasted_text(), if link_ok { new_link } else { clipboard.as_str() }, "{guid}: Copy Article URL acts on the stored link");
+        }
     }
 }

@@ -1528,6 +1528,7 @@ mod tests {
             starred_unread: 0,
             selected_article: None,
             article_has_link: false,
+            article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
         }
@@ -1546,6 +1547,7 @@ mod tests {
             starred_unread: 0,
             selected_article: Some(2),
             article_has_link: true,
+            article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
             ..idle_inputs()
@@ -4897,7 +4899,7 @@ mod tests {
         );
         assert_eq!(
             menu_shortcuts(&window, "Article")[5..],
-            [pair("Mark Below as Read", ""), pair("Select Feed in Sidebar", ""), pair("Mark All Read in Feed", "")]
+            [pair("Mark Below as Read", ""), pair("Select Feed in Sidebar", ""), pair("Mark All Read in Feed", ""), pair("Copy Article URL", "")]
         );
         for menu in ["File", "Edit", "View"] {
             for (item, shortcut) in menu_shortcuts(&window, menu) {
@@ -6452,13 +6454,13 @@ mod tests {
         assert!(flag(&row, "title-cut"), "the row has a tooltip");
 
         right_click(&row);
-        assert_eq!(open_titles(&window), ["Mark as Read", "Star", "Mark Below as Read", "Select “Alpha” in Sidebar", "Mark All Read in “Alpha”"], "with no tooltip showing");
+        assert_eq!(open_titles(&window), ["Mark as Read", "Star", "Mark Below as Read", "Select “Alpha” in Sidebar", "Mark All Read in “Alpha”", "Open in Browser", "Copy Article URL"], "with no tooltip showing");
         close_menu(&window);
 
         hover(&window, &row);
         assert!(shown_tooltip(&window).is_some(), "the tooltip shows");
         right_click(&row);
-        assert_eq!(open_titles(&window), ["Mark as Read", "Star", "Mark Below as Read", "Select “Alpha” in Sidebar", "Mark All Read in “Alpha”"], "with the tooltip showing");
+        assert_eq!(open_titles(&window), ["Mark as Read", "Star", "Mark Below as Read", "Select “Alpha” in Sidebar", "Mark All Read in “Alpha”", "Open in Browser", "Copy Article URL"], "with the tooltip showing");
         assert!(picked.borrow().is_empty(), "no press reached the row");
     }
 
@@ -6466,14 +6468,14 @@ mod tests {
     fn the_menu_of_an_unread_row_that_is_not_starred_holds_mark_as_read_then_star() {
         let window = window_with_row(article_row(1, "One", false));
         right_click(&row_at(&window, 0));
-        assert_eq!(open_titles(&window), ["Mark as Read", "Star", "Mark Below as Read", "Select “Alpha” in Sidebar", "Mark All Read in “Alpha”"]);
+        assert_eq!(open_titles(&window), ["Mark as Read", "Star", "Mark Below as Read", "Select “Alpha” in Sidebar", "Mark All Read in “Alpha”", "Open in Browser", "Copy Article URL"]);
     }
 
     #[test]
     fn the_menu_of_a_read_starred_row_holds_mark_as_unread_then_unstar() {
         let window = window_with_row(starred_article(1, "One", true));
         right_click(&row_at(&window, 0));
-        assert_eq!(open_titles(&window), ["Mark as Unread", "Unstar", "Mark Below as Read", "Select “Alpha” in Sidebar", "Mark All Read in “Alpha”"]);
+        assert_eq!(open_titles(&window), ["Mark as Unread", "Unstar", "Mark Below as Read", "Select “Alpha” in Sidebar", "Mark All Read in “Alpha”", "Open in Browser", "Copy Article URL"]);
     }
 
     #[test]
@@ -6488,7 +6490,7 @@ mod tests {
                 starred_article(4, "Both", true),
             ]
             .into_iter()
-            .map(|row| crate::ArticleItem { feed_has_unread: true, ..row })
+            .map(|row| crate::ArticleItem { feed_has_unread: true, has_link: true, link_ok: true, ..row })
             .collect(),
         );
         window.set_last_unread_row(3);
@@ -6497,7 +6499,7 @@ mod tests {
             close_menu(&window);
             right_click(&row_at(&window, index));
             let entries = open_entries(&window);
-            assert_eq!(entries.len(), 5, "row {index}");
+            assert_eq!(entries.len(), 7, "row {index}");
             for (title, enabled, shortcut) in entries {
                 assert!(enabled || (index == 3 && title == "Mark Below as Read"), "row {index}: {title} is enabled");
                 assert_eq!(shortcut, "", "row {index}: {title} has no key");
@@ -6546,13 +6548,51 @@ mod tests {
         for (index, name, enabled, id) in [(0, "Alpha", true, 1), (1, "Beta", false, 2)] {
             close_menu(&window);
             right_click(&row_at(&window, index));
-            let entry = open_entries(&window).pop().unwrap();
+            let entry = open_entries(&window).into_iter().find(|(title, ..)| title.starts_with("Mark All Read in")).unwrap();
             assert_eq!(entry, (format!("Mark All Read in “{name}”"), enabled, String::new()), "row {index}");
             click(&menu_entry(&window, &entry.0));
             let expected: Vec<i32> = if enabled { vec![id] } else { Vec::new() };
             assert_eq!(*picked.borrow(), expected, "row {index}: an enabled item runs, a disabled one does not");
             picked.borrow_mut().clear();
         }
+    }
+
+    #[test]
+    fn the_open_and_copy_items_follow_the_row_flags_run_with_the_article_id_and_change_no_pane() {
+        let window = new_window();
+        let flags = |id, title: &str, has_link, link_ok| crate::ArticleItem { has_link, link_ok, ..article_row(id, title, false) };
+        set_articles(&window, vec![flags(1, "Good", true, true), flags(2, "Refused", true, false), flags(3, "None", false, false)]);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let copied = Rc::new(RefCell::new(Vec::new()));
+        window.on_open_article_in_browser({
+            let opened = opened.clone();
+            move |id| opened.borrow_mut().push(id)
+        });
+        window.on_copy_article_url({
+            let copied = copied.clone();
+            move |id| copied.borrow_mut().push(id)
+        });
+        show(&window);
+        window.set_focused_panel(0);
+
+        for (index, id, open_on, copy_on) in [(0, 1, true, true), (1, 2, true, false), (2, 3, false, false)] {
+            for (item, enabled, record) in [("Open in Browser", open_on, &opened), ("Copy Article URL", copy_on, &copied)] {
+                close_menu(&window);
+                right_click(&row_at(&window, index));
+                let entry = open_entries(&window).into_iter().find(|(title, ..)| title == item).unwrap();
+                assert_eq!(entry, (item.to_string(), enabled, String::new()), "row {index}");
+                let label = i_slint_backend_testing::ElementQuery::from_root(&window)
+                    .match_id("MenuItemBase::label")
+                    .match_accessible_label(item)
+                    .find_first()
+                    .unwrap();
+                click(&label);
+                let expected: Vec<i32> = if enabled { vec![id] } else { Vec::new() };
+                assert_eq!(*record.borrow(), expected, "row {index}, {item}: an enabled item runs, a disabled one does not");
+                record.borrow_mut().clear();
+            }
+        }
+        assert_eq!(window.get_focused_panel(), 0, "no item moved the pane");
     }
 
     #[test]

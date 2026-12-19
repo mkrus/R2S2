@@ -14,6 +14,8 @@ pub struct ActionInputs {
     /// The open article, if there is one.
     pub selected_article: Option<i64>,
     pub article_has_link: bool,
+    /// True when the link of the open article passes the link check.
+    pub article_link_ok: bool,
     /// True when the open article has a row in the list, and an unread row follows it.
     pub open_unread_below: bool,
     /// True when the open article has a feed with an unread article.
@@ -54,6 +56,7 @@ pub struct Actions {
     pub mark_below: ActionState,
     pub select_in_sidebar: ActionState,
     pub mark_feed_read: ActionState,
+    pub copy_url: ActionState,
     pub remove_feed: ActionState,
     pub move_feed: ActionState,
     pub rename_folder: ActionState,
@@ -92,6 +95,7 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
         mark_below: ActionState::when(inputs.open_unread_below),
         select_in_sidebar: ActionState::when(inputs.selected_article.is_some()),
         mark_feed_read: ActionState::when(inputs.open_feed_unread),
+        copy_url: ActionState::when(inputs.article_link_ok),
         remove_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
         move_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
         rename_folder: ActionState::when(
@@ -121,6 +125,7 @@ mod tests {
             starred_unread: 0,
             selected_article: None,
             article_has_link: false,
+            article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
         }
@@ -169,6 +174,7 @@ mod tests {
             starred_unread: _,
             selected_article: _,
             article_has_link: _,
+            article_link_ok: _,
             open_unread_below: _,
             open_feed_unread: _,
         } = inputs();
@@ -229,6 +235,17 @@ mod tests {
         assert_eq!(off.reason, "");
 
         let on = actions(&ActionInputs { selected_article: Some(4), open_feed_unread: true, ..inputs() }).mark_feed_read;
+        assert!(on.enabled);
+        assert_eq!(on.reason, "");
+    }
+
+    #[test]
+    fn copy_url_follows_the_link_check_input_and_gives_no_reason() {
+        let off = actions(&ActionInputs { selected_article: Some(4), article_has_link: true, ..inputs() }).copy_url;
+        assert!(!off.enabled, "a link that fails the check");
+        assert_eq!(off.reason, "");
+
+        let on = actions(&ActionInputs { selected_article: Some(4), article_has_link: true, article_link_ok: true, ..inputs() }).copy_url;
         assert!(on.enabled);
         assert_eq!(on.reason, "");
     }
@@ -399,6 +416,7 @@ mod tests {
             starred_unread: 0,
             selected_article: Some(2),
             article_has_link: true,
+            article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
             ..inputs()

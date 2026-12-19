@@ -33,6 +33,8 @@ export component ArticleList {
     callback mark-below-read(int);
     callback select-feed-in-sidebar(int);
     callback mark-feed-read(int);
+    callback open-article-in-browser(int);
+    callback copy-article-url(int);
     callback mark-all-read();
     callback toggle-filter();
     // A focused header button became disabled.
@@ -189,6 +191,26 @@ export component ArticleList {
                                 enabled: item.feed-has-unread;
                                 activated => {
                                     root.mark-feed-read(item.id);
+                                }
+                            }
+
+                            MenuSeparator {}
+
+                            MenuItem {
+                                title: "Open in Browser";
+                                enabled: item.has-link;
+                                activated => {
+                                    root.open-article-in-browser(item.id);
+                                }
+                            }
+
+                            MenuSeparator {}
+
+                            MenuItem {
+                                title: "Copy Article URL";
+                                enabled: item.link-ok;
+                                activated => {
+                                    root.copy-article-url(item.id);
                                 }
                             }
                         }

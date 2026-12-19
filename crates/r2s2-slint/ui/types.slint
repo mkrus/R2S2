@@ -57,6 +57,10 @@ export struct ArticleItem {
     is-starred: bool,
     // True while the feed of the article has an unread article.
     feed-has-unread: bool,
+    // True while the article has a link.
+    has-link: bool,
+    // True while the link passes the check that opens a link.
+    link-ok: bool,
 }
 
 // Whether an action can run, and why not.

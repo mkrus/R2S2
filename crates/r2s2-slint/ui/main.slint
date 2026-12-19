@@ -207,6 +207,8 @@ export component AppWindow inherits Window {
     callback mark-below-read(int);
     callback select-feed-in-sidebar(int);
     callback mark-feed-read(int);
+    callback open-article-in-browser(int);
+    callback copy-article-url(int);
     callback import-opml();
     callback quit();
     callback refresh-all();
@@ -226,6 +228,7 @@ export component AppWindow inherits Window {
     in property <ActionState> mark-below-action;
     in property <ActionState> select-in-sidebar-action;
     in property <ActionState> mark-feed-read-action;
+    in property <ActionState> copy-url-action;
     // The name of the feed of the open article, or empty with none open.
     in property <string> article-feed-name;
     // The index of the last unread row of the article list, or -1 with none.
@@ -469,6 +472,14 @@ export component AppWindow inherits Window {
                 enabled: root.mark-feed-read-action.enabled;
                 activated => {
                     root.mark-feed-read(root.selected-article-id);
+                }
+            }
+
+            MenuItem {
+                title: "Copy Article URL";
+                enabled: root.copy-url-action.enabled;
+                activated => {
+                    root.copy-article-url(root.selected-article-id);
                 }
             }
         }
@@ -789,6 +800,12 @@ export component AppWindow inherits Window {
                     mark-feed-read(id) => {
                         root.mark-feed-read(id);
                     }
+                    open-article-in-browser(id) => {
+                        root.open-article-in-browser(id);
+                    }
+                    copy-article-url(id) => {
+                        root.copy-article-url(id);
+                    }
                     mark-all-read => {
                         root.mark-all-read();
                     }
@@ -897,5 +914,22 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // ── Clipboard ─────────────────────────────────────────────────────────────
+    // Slint has no clipboard call for an app, so a hidden text input copies the text.
+    in property <string> clipboard-text;
+    @testable out property <bool> clipboard-helper-focused: clipboard-helper.has-focus;
+
+    // Puts `clipboard-text` on the clipboard.
+    public function copy-clipboard-text() {
+        clipboard-helper.select-all();
+        clipboard-helper.copy();
+    }
+
+    clipboard-helper := TextInput {
+        visible: false;
+        read-only: true;
+        text: root.clipboard-text;
     }
 }
