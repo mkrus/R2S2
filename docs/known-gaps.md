@@ -129,7 +129,8 @@ Each gap below is known and open.
 
 ## Menus
 
-- On macOS, the menu bar shows only the r2s2 app menu while the Add Feed, Rename Folder or Remove dialog has focus.
+- On macOS, the menu bar shows only the app menu while the Add Feed, Rename Folder or Remove dialog has focus.
+  The app menu has the title "R2S2" in the bundle, and "r2s2" in the plain binary.
   Slint gives each window its own menu bar, and each dialog is a window with no `MenuBar`.
   A native macOS app keeps its menus while a dialog is open, and disables the items that do not apply.
 - The owner check that N, L, O, S, U and Return do not act on the article from a dialog text field ran on macOS only.
@@ -153,3 +154,15 @@ Each gap below is known and open.
   The window tests read the copy in the testing backend.
   The owner checked Copy Article URL into another app on macOS.
   No check ran on Linux.
+
+## macOS app
+
+- The signature is ad-hoc.
+  A copy of the bundle from a download may not open on another Mac.
+- The bundle names no minimum macOS version.
+- The app has no icon on Linux.
+- No test builds the bundle, because the tests also run on Linux.
+  A change in cargo-bundle shows only in a real build.
+- No test sees a drawing that changed without a new `R2S2.icns`, because `iconutil` is a macOS tool.
+- The edge of the dark tile has a low contrast against a dark background.
+  It is 1.90 to 1 at the top and 1.16 to 1 at the bottom (`docs/design/app-icon/README.md`).

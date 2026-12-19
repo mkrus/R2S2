@@ -56,6 +56,35 @@ The app keeps its data in one SQLite file:
 - macOS: `~/Library/Application Support/R2S2/r2s2.db`
 - Other systems: `$XDG_DATA_HOME/R2S2/r2s2.db`, or `~/.local/share/R2S2/r2s2.db`
 
+### macOS app
+
+The commands above make a plain binary.
+These commands make an app bundle with a name and an icon, `R2S2.app`.
+Install cargo-bundle once.
+Version 0.11.0 is the one that was tested.
+
+```sh
+cargo install cargo-bundle --version 0.11.0
+cargo bundle --release -p r2s2 --format osx
+codesign --force --sign - target/release/bundle/osx/R2S2.app
+```
+
+Run both build commands from the workspace root.
+The icon path in `crates/r2s2-slint/Cargo.toml` starts at the workspace root.
+From another folder, the path does not resolve, and cargo-bundle makes a bundle with no icon and gives no error.
+Without `--format osx`, cargo-bundle also makes a `.dmg` file.
+
+The signature is ad-hoc.
+The bundle is for the Macs of the one who builds it.
+It has no Developer ID signature and no notarization, so a copy from a download or a chat may not open on another Mac.
+Copy the bundle to `/Applications`, or to another place.
+The bundle uses the same database as the plain binary.
+
+The icon is `crates/r2s2-slint/icon/R2S2.icns`.
+The three SVG drawings in that folder are its source.
+To change a drawing, run `crates/r2s2-slint/icon/make-icns.sh`, and commit the new `.icns` file.
+The script needs `rsvg-convert` and `iconutil`.
+
 ## Network use
 
 The app fetches each feed.
@@ -112,4 +141,5 @@ They reach no real host, and they need no display.
 ## License
 
 R2S2 is under the MIT license, in `LICENSE`.
-The app icons come from [Lucide](https://lucide.dev), under the ISC license in `crates/r2s2-slint/ui/icons/lucide/LICENSE`.
+The icons in the window come from [Lucide](https://lucide.dev), under the ISC license in `crates/r2s2-slint/ui/icons/lucide/LICENSE`.
+The app icon of the bundle is drawn for this project.

@@ -9,3 +9,4 @@
 | 5 | Star and mark as unread | Done | [#2](https://github.com/mkrus/R2S2/issues/2), [#3](https://github.com/mkrus/R2S2/issues/3) | [m5-star-unread.md](../../history/milestones/m5-star-unread.md) |
 | 6 | Move a feed to another folder | Done | [#10](https://github.com/mkrus/R2S2/issues/10) | [m6-move-feed.md](../../history/milestones/m6-move-feed.md) |
 | 7 | Article context menu | Done | [#11](https://github.com/mkrus/R2S2/issues/11) | [m7-article-menu.md](../../history/milestones/m7-article-menu.md) |
+| 8 | macOS app bundle and app icon | Planned | [#12](https://github.com/mkrus/R2S2/issues/12) | [m8-macos-app.md](m8-macos-app.md) |

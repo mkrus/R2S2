@@ -29,3 +29,4 @@ Each spec file has these parts, in this order:
 | File | Area |
 |---|---|
 | [main-window.md](main-window.md) | The main window: menus, toolbar, and the three panes |
+| [macos-app.md](macos-app.md) | The macOS app bundle, its signing and its app icon |
