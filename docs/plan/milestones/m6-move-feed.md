@@ -287,7 +287,16 @@ Then the build:
   The coding agent finds the others by searching the window-level code for `reload_sidebar`.
   The `dropped` handler clears them before it calls Rust, because the move rebuilds the rows, and the rebuild destroys the `DragArea` before `drag-finished` can reach it.
   The app never reads the dropped text.
-  The accept test is `dragged-feed-id >= 0`, so a drop from another app is refused, also when its text is a feed URL.
+  The accept test has two parts: `dragged-feed-id >= 0`, and the transfer holds the private mark of the app.
+  `text-to-transfer` sets the mark with `set_user_data`, and a pure callback of `DragApi` reads it from `event.data`.
+  The core restores the mark when a native drag comes back to the window, and a transfer from another app has none.
+  So a drop from another app is refused, also when its text is a feed URL.
+- A scroll during a drag.
+  The list drops a row that scrolls out of view, and its `DragArea` with it.
+  Then `drag-finished` does not run, and the three properties keep their values after a release outside a target.
+  The drag goes on during a scroll, as the spec says, so a scroll does not call `cancel-drag()`.
+  A row gets no hover during an in-window drag.
+  So a row that gets the hover while `dragged-feed-id >= 0` calls `cancel-drag()`, and the tooltip works again.
 - Targets.
   One `DropArea` is a sibling over the `ListView`, in the same rectangle, below the header.
   A `DropArea` on each row would be destroyed inside its own `dropped` call when the sidebar rebuilds, so one area covers the list.
@@ -494,6 +503,9 @@ The order is: the proofs, then the rest.
 | `a_drop_on_a_collapsed_folder_moves_the_feed_and_expands_the_folder` | the folder stays collapsed |
 | `a_drop_that_rebuilds_the_sidebar_runs_without_a_panic_and_leaves_no_drag_state` | the state stays, or a borrow fails |
 | `the_drag_state_clears_on_a_drop_a_release_outside_and_a_pointer_exit` | the state stays |
+| `a_drag_goes_on_after_a_scroll_that_hides_the_dragged_row_and_a_drop_on_a_folder_moves_the_feed` (also with the row still in view) | the scroll ends the drag |
+| `after_a_scroll_that_hides_the_dragged_row_and_a_release_outside_a_foreign_drop_is_refused` (a feed URL as its text) | the accept test reads the state only |
+| `after_a_scroll_that_hides_the_dragged_row_and_a_release_outside_the_next_hover_on_a_row_clears_the_drag_state` | the state stays, and no tooltip shows |
 | `a_drag_does_not_select_the_row_close_the_article_or_move_the_pane_focus` | a click path runs |
 | `no_tooltip_shows_while_a_drag_runs_and_it_shows_again_after_it` (a cut title) | the tooltip shows during the drag |
 | `the_sidebar_does_not_scroll_while_a_drag_runs_to_the_edge` (a guard: no step adds a scroll, so it fails only if a later change does) | the list scrolls |
