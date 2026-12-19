@@ -975,6 +975,18 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The View menu sends them.
 - Add Feed and an OPML import ignore white space around a feed URL.
   The core saves the URL without it, and fetches the new feed at once.
+- Add Feed puts a new feed in the local source (id 1).
+  The folder rules below hold for a selection in that source.
+  A new feed goes to the folder of the selection.
+  That is the selected folder, or the folder of the selected feed.
+  With nothing selected, or with the Starred row, a source or the "Unfiled" folder selected, the feed goes to "Unfiled".
+  It also goes to "Unfiled" when the selected feed is in no folder.
+  Add Feed selects no row.
+- Add Feed refuses an address that does not start with `http://` or `https://`, after it trims the white space.
+  Nothing changes on screen, and the app logs a warning.
+- A feed that the app already has is a feed whose stored URL is the same text as the address, without the white space around it.
+  The feed table has a `UNIQUE` constraint on the URL.
+  Such a feed keeps its folder, and Add Feed fetches it again.
 
 ### Sync status
 
@@ -1181,4 +1193,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-No rule is planned.
+- **Not built:** After Add Feed saves a feed address, the window selects the feed that the address names, as a click on its feed row does.
+  This holds for a new feed and for a feed that the app already has.
+  A feed that the app already has stays in its folder, and no message shows.
+  The Sidebar section states a click on a feed row, and the Article list section states "Select “<feed>” in Sidebar".
+  The selection runs the rules of "Select “<feed>” in Sidebar", and the open article closes first.
+  A new feed opens no article, because its articles arrive after the selection.
+  An address that Add Feed refuses selects nothing and changes nothing on screen.
+  A save that fails selects nothing and changes nothing on screen, and the app logs a warning.
+  An OPML import selects nothing.
+  The line "Add Feed selects no row" in Behavior > Refresh changes when this rule lands.
