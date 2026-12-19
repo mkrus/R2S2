@@ -34,6 +34,7 @@ Each gap below is known and open.
   - The rounded selected row of the article list.
   - The title of the article view with a link.
   - The star in a row, the Starred row and the Star button.
+  - The ring, the tint and the dim of a feed drag.
 - The screenshots in `docs/screenshots/` show the window as it was before the unread filter, the article polish and the stars.
   The old toolbar has a Mark All Read button, and the old headers have one line.
   The old article list has a square selected row, and the old article title has no link look.
@@ -51,10 +52,6 @@ Each gap below is known and open.
 - A click in the article body text makes the view the focused pane only at the next key press.
   Until then, the pane that had the focus keeps its selected row on the accent.
   Slint's `StyledText` takes the keyboard focus, and it gives no focus property or callback to read.
-- After a click in the article body text, the window can lose the keyboard focus.
-  This happens when the article closes, for example after Remove Feed.
-  Slint drops the focus of the hidden body text at the next key, and that key does nothing.
-  The keys work again after a click in a pane.
 - The sidebar slide honors the system reduced-motion setting on Windows only.
   Slint's winit backend reads that setting on Windows only, so on macOS and Linux the sidebar always slides.
 - A small favicon looks soft.
@@ -62,12 +59,16 @@ Each gap below is known and open.
   But the row scales up a stored icon that is smaller than its slot, to fit the slot.
   The slot is 20 pixels in the sidebar and 46 pixels in the article list, so a 16 pixel favicon is scaled up.
   The scaling is the default smooth one.
+  The image at the pointer during a feed drag also scales a small icon up, to fit 32 pixels.
 - A square site icon with a transparent background can vanish, because the row draws it with no backing.
   This happens to a dark icon on the dark pane, and to a white icon on the light pane.
   In Fluent, a dark icon is 1.09:1 on the dark pane, and a white icon is 1.04:1 on the light pane.
   In Cupertino, a dark icon is 1.03:1 on the dark pane, and a white icon is 1.14:1 on the light pane.
   The app builds with the Fluent style, unless `SLINT_STYLE` is set at build time.
   This holds in the sidebar and in the article list.
+  The image at the pointer during a feed drag has no backing either for a feed that has an icon.
+  So it can vanish over a surface of its own color.
+  A feed with no icon has a solid tile there.
 - On a focused selected row, a site icon shown as the site gives it can lose its contrast against the accent.
   A dark icon is 2.5:1 on the Fluent light accent.
   A white icon is about 1.8:1 on the Fluent dark accent.
@@ -97,6 +98,26 @@ Each gap below is known and open.
   A sidebar reload does not drop that map.
   No cap limits the total.
   Each icon is at most 128 by 128 pixels, so its decoded pixels take up to 64 KB for each feed.
+
+## Moving a feed
+
+- On macOS, the native drag has no test: its Escape cancel, its pointer shapes and the look of the image at the pointer.
+  The owner checked them by hand on macOS.
+  No check ran on Linux.
+- On macOS, the image at the pointer is a little soft on a Retina screen.
+  The image must have the size that it shows at, because the toolkit gives macOS no scale for it.
+- In a drag inside the window, the image at the pointer goes away when a scroll hides the dragged row.
+  The row that gives the image is gone.
+- A scroll can hide the dragged row, and the drag can then end outside a target.
+  Then no cut-title tooltip shows until the next press of the left button on a sidebar row.
+  When the row comes back into view during the same drag, it is not dimmed.
+- In a drag inside the window, a wheel scroll ends the mark of the target until the next pointer move.
+  A release still drops on the folder under the pointer.
+- The drag has no keyboard path.
+  The Move to Folder item of the Edit menu and of the context menu is the other way.
+- The drag text is the feed URL.
+  On macOS, a private URL with a token in its query string leaves the window when the user drops the row on another app.
+- Two folders of one name look alike in the Move to Folder menu.
 
 ## Menus
 
