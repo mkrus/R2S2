@@ -51,6 +51,16 @@ Code: `crates/r2s2-slint/Cargo.toml` and `README.md`.
 - **Not built:** The bundle shows the icon in the Dock and in Finder.
   `Info.plist` has `CFBundleIconFile`, and `Contents/Resources` holds the file.
 - **Not built:** The icon art belongs to the project.
+  It shows a white R with a small orange feed symbol at its foot, on a dark slate tile.
+  The drawing is in [the app icon design page](../design/app-icon/README.md), as draft D.
+- **Not built:** The icon has three drawings, one for each range of picture size.
+  Sizes are pixels of the pictures in the `.icns` file, so a 16 point picture for a Retina screen has 32 pixels.
+  The drawing for 16 pixels has a dot as its feed symbol.
+  The drawing for 32 pixels has a dot with one arc.
+  The drawing for 64 pixels and up has a dot with two arcs.
+- **Not built:** The three SVG drawings are next to the `.icns` file in `crates/r2s2-slint/`, and the `.icns` file is made from them.
+  These drawings are the source of the icon.
+  The design page is the record of the choice, and it can differ from them after a later change.
 
 ### Build
 
