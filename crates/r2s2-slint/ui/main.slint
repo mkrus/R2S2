@@ -167,6 +167,9 @@ export component AppWindow inherits Window {
     callback open-in-browser();
     callback toggle-star();
     callback toggle-read();
+    // The article context menu acts on the article of its row, by id.
+    callback toggle-star-of(int);
+    callback toggle-read-of(int);
     callback import-opml();
     callback quit();
     callback refresh-all();
@@ -701,6 +704,12 @@ export component AppWindow inherits Window {
                     article-selected(id) => {
                         root.click-pane(1);
                         root.article-selected(id);
+                    }
+                    toggle-read-of(id) => {
+                        root.toggle-read-of(id);
+                    }
+                    toggle-star-of(id) => {
+                        root.toggle-star-of(id);
                     }
                     mark-all-read => {
                         root.mark-all-read();

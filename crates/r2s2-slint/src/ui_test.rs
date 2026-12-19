@@ -6370,4 +6370,293 @@ mod tests {
             }
         }
     }
+
+    // ── Article context menu ──
+
+    fn right_click(element: &ElementHandle) {
+        element.mock_single_click(PointerEventButton::Right);
+    }
+
+    /// The open menu: each title with its enabled state and its shortcut text.
+    /// The search finds each item more than once, so a repeat is dropped.
+    fn open_entries(window: &AppWindow) -> Vec<(String, bool, String)> {
+        let find = |id: &str| {
+            i_slint_backend_testing::ElementQuery::from_root(window).match_descendants().match_id(id).find_all()
+        };
+        let shortcuts = find("MenuItemBase::shortcut");
+        find("MenuItemBase::label")
+            .into_iter()
+            .map(|label| {
+                let shortcut = shortcuts
+                    .iter()
+                    .find(|s| s.absolute_position().y == label.absolute_position().y)
+                    .and_then(|s| s.accessible_label())
+                    .unwrap_or_default();
+                let title = label.accessible_label().unwrap_or_default();
+                (title.to_string(), label.computed_opacity() > 0.9, shortcut.to_string())
+            })
+            .fold(Vec::new(), |mut unique, entry| {
+                if !unique.contains(&entry) {
+                    unique.push(entry);
+                }
+                unique
+            })
+    }
+
+    /// Moves the pointer onto the row, as a user does before a right click.
+    fn point_at(window: &AppWindow, row: &ElementHandle) {
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: center(row) });
+    }
+
+    fn open_titles(window: &AppWindow) -> Vec<String> {
+        open_entries(window).into_iter().map(|(title, ..)| title).collect()
+    }
+
+    fn starred_article(id: i32, title: &str, read: bool) -> crate::ArticleItem {
+        crate::ArticleItem { is_starred: true, ..article_row(id, title, read) }
+    }
+
+    /// Opens the context menu of the first row with a right click at a point of the row.
+    fn right_click_at(window: &AppWindow, row: &ElementHandle, dx: f32, dy: f32) -> slint::LogicalPosition {
+        let at = row.absolute_position();
+        let position = slint::LogicalPosition::new(at.x + dx, at.y + dy);
+        let button = PointerEventButton::Right;
+        for event in [
+            slint::platform::WindowEvent::PointerMoved { position },
+            slint::platform::WindowEvent::PointerPressed { position, button },
+            slint::platform::WindowEvent::PointerReleased { position, button },
+        ] {
+            window.window().dispatch_event(event);
+        }
+        position
+    }
+
+    #[test]
+    fn a_right_click_on_an_article_row_opens_a_menu_and_the_tooltip_of_a_cut_title_or_name_does_not_take_it() {
+        let long = "A title that is much too long for the three lines of a row ".repeat(30);
+        let window = window_with_row(article_row(1, &long, false));
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        window.on_article_selected({
+            let picked = picked.clone();
+            move |id| picked.borrow_mut().push(id)
+        });
+        let row = row_at(&window, 0);
+        assert!(flag(&row, "title-cut"), "the row has a tooltip");
+
+        right_click(&row);
+        assert_eq!(open_titles(&window), ["Mark as Read", "Star"], "with no tooltip showing");
+        close_menu(&window);
+
+        hover(&window, &row);
+        assert!(shown_tooltip(&window).is_some(), "the tooltip shows");
+        right_click(&row);
+        assert_eq!(open_titles(&window), ["Mark as Read", "Star"], "with the tooltip showing");
+        assert!(picked.borrow().is_empty(), "no press reached the row");
+    }
+
+    #[test]
+    fn the_menu_of_an_unread_row_that_is_not_starred_holds_mark_as_read_then_star() {
+        let window = window_with_row(article_row(1, "One", false));
+        right_click(&row_at(&window, 0));
+        assert_eq!(open_titles(&window), ["Mark as Read", "Star"]);
+    }
+
+    #[test]
+    fn the_menu_of_a_read_starred_row_holds_mark_as_unread_then_unstar() {
+        let window = window_with_row(starred_article(1, "One", true));
+        right_click(&row_at(&window, 0));
+        assert_eq!(open_titles(&window), ["Mark as Unread", "Unstar"]);
+    }
+
+    #[test]
+    fn the_items_are_enabled_for_every_row_and_have_no_shortcut() {
+        let window = new_window();
+        set_articles(
+            &window,
+            vec![
+                article_row(1, "Unread", false),
+                article_row(2, "Read", true),
+                starred_article(3, "Starred", false),
+                starred_article(4, "Both", true),
+            ],
+        );
+        show(&window);
+        for index in 0..4 {
+            close_menu(&window);
+            right_click(&row_at(&window, index));
+            let entries = open_entries(&window);
+            assert_eq!(entries.len(), 2, "row {index}");
+            for (title, enabled, shortcut) in entries {
+                assert!(enabled, "row {index}: {title} is enabled");
+                assert_eq!(shortcut, "", "row {index}: {title} has no key");
+            }
+        }
+    }
+
+    #[test]
+    fn the_menu_opens_at_the_pointer() {
+        let window = window_with_row(article_row(1, "One", false));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        window.on_toggle_read_of({
+            let calls = calls.clone();
+            move |id| calls.borrow_mut().push(("read", id))
+        });
+        window.on_toggle_star_of({
+            let calls = calls.clone();
+            move |id| calls.borrow_mut().push(("star", id))
+        });
+        let row = row_at(&window, 0);
+        let items = |window: &AppWindow| {
+            by_id(window, "MenuItemBase::label")
+                .into_iter()
+                .map(|label| (label.accessible_label().unwrap().to_string(), label.absolute_position(), label.size()))
+                .collect::<Vec<_>>()
+        };
+
+        for wanted in ["Mark as Read", "Star"] {
+            close_menu(&window);
+            let pointer = right_click_at(&window, &row, 12.0, 12.0);
+            let (_, offset, size) = items(&window).into_iter().find(|(title, ..)| title == wanted).unwrap();
+            // The items sit in the menu, which starts at the pointer.
+            let position = slint::LogicalPosition::new(
+                pointer.x + offset.x + size.width / 2.0,
+                pointer.y + offset.y + size.height / 2.0,
+            );
+            let button = PointerEventButton::Left;
+            for event in [
+                slint::platform::WindowEvent::PointerMoved { position },
+                slint::platform::WindowEvent::PointerPressed { position, button },
+                slint::platform::WindowEvent::PointerReleased { position, button },
+            ] {
+                window.window().dispatch_event(event);
+            }
+        }
+
+        assert_eq!(*calls.borrow(), [("read", 1), ("star", 1)]);
+    }
+
+    /// What decides the look of the shown rows: fills, colors, weights, dots and star slots.
+    fn row_looks(window: &AppWindow) -> Vec<String> {
+        let names = ["background-fill", "fill-color", "title-color", "meta-color", "summary-color", "dot-color", "title-weight"];
+        let mut looks: Vec<String> = by_id(window, "ArticleList::row")
+            .iter()
+            .map(|row| names.iter().map(|name| property(row, name)).collect::<Vec<_>>().join(" "))
+            .collect();
+        looks.extend(by_id(window, "ArticleList::selection").iter().map(|s| property(s, "fill")));
+        looks.extend(by_id(window, "ArticleList::star-slot").iter().map(|s| property(s, "glyph-color")));
+        looks.push(format!("dots {}", by_id(window, "ArticleList::dot").len()));
+        looks.push(format!("stars {}", by_id(window, "ArticleList::star-slot").len()));
+        looks
+    }
+
+    #[test]
+    fn the_row_looks_the_same_while_its_menu_is_open() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false), starred_article(2, "Two", true)]);
+        window.set_selected_article_id(2);
+        show(&window);
+        let before = row_looks(&window);
+
+        point_at(&window, &row_at(&window, 0));
+        assert_eq!(row_looks(&window), before, "the pointer on an unselected row");
+        right_click(&row_at(&window, 0));
+        assert!(!open_titles(&window).is_empty(), "the menu is open");
+        assert_eq!(row_looks(&window), before, "on an unselected row");
+        close_menu(&window);
+
+        point_at(&window, &row_at(&window, 1));
+        assert_eq!(row_looks(&window), before, "the pointer on the selected row");
+        right_click(&row_at(&window, 1));
+        assert!(!open_titles(&window).is_empty(), "the menu is open");
+        assert_eq!(row_looks(&window), before, "on the selected row");
+    }
+
+    #[test]
+    fn a_selected_row_keeps_its_fill_while_its_menu_is_open() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(5, "Chosen", false), article_row(6, "Other", false)]);
+        window.set_selected_article_id(5);
+        show(&window);
+        let fill = |window: &AppWindow| {
+            let selection = &by_id(window, "ArticleList::selection")[0];
+            (hex(color_of(selection, "fill")), hex(color_of(&row_at(window, 0), "fill-color")))
+        };
+        for (pane, expected) in [(1, hex(find_accent(&window))), (0, hex(unfocused(&window)))] {
+            window.set_focused_panel(pane);
+            assert_eq!(fill(&window).0, expected, "pane {pane} before");
+
+            point_at(&window, &row_at(&window, 0));
+            assert_eq!(fill(&window), (expected.clone(), expected.clone()), "pane {pane} with the pointer on it");
+            right_click(&row_at(&window, 0));
+
+            assert!(!open_titles(&window).is_empty(), "the menu is open");
+            assert_eq!(fill(&window), (expected.clone(), expected), "pane {pane} while the menu is open");
+            close_menu(&window);
+        }
+    }
+
+    fn find_accent(window: &AppWindow) -> slint::Color {
+        window.set_focused_panel(1);
+        color_of(&by_id(window, "ArticleList::selection")[0], "fill")
+    }
+
+    #[test]
+    fn a_left_click_on_a_row_still_selects_and_opens_it() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false), article_row(2, "Two", false)]);
+        show(&window);
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        window.on_article_selected({
+            let picked = picked.clone();
+            move |id| picked.borrow_mut().push(id)
+        });
+        window.set_focused_panel(0);
+
+        click(&row_at(&window, 1));
+
+        assert_eq!(*picked.borrow(), [2]);
+        assert_eq!(window.get_focused_panel(), 1, "a left click makes the list the focused pane");
+
+        right_click(&row_at(&window, 0));
+        assert_eq!(*picked.borrow(), [2], "a right click selects nothing");
+    }
+
+    #[test]
+    fn a_right_click_keeps_the_focused_pane_for_each_of_the_three_panes_and_the_keyboard_focus() {
+        let window = new_window();
+        set_articles(&window, vec![article_row(1, "One", false)]);
+        show(&window);
+        for pane in 0..3 {
+            window.set_focused_panel(pane);
+            right_click(&row_at(&window, 0));
+            assert_eq!(window.get_focused_panel(), pane, "pane {pane}: right after the click");
+            assert!(!open_titles(&window).is_empty(), "the menu is open");
+            close_menu(&window);
+            assert_eq!(window.get_focused_panel(), pane, "pane {pane}");
+        }
+
+        for holder in ["panes", "Sidebar", "Mark All Read"] {
+            let window = new_window();
+            set_articles(&window, vec![article_row(1, "One", false)]);
+            enable_every_action(&window);
+            show(&window);
+            if holder == "panes" {
+                click(&find_by_type(&window, "ArticleList"));
+            }
+            for _ in 0..12 {
+                if focus_holder(&window) != holder {
+                    tab(&window, false);
+                }
+            }
+            assert_eq!(focus_holder(&window), holder);
+            window.set_focused_panel(2);
+
+            right_click(&row_at(&window, 0));
+            assert!(!open_titles(&window).is_empty(), "the menu is open");
+            close_menu(&window);
+
+            assert_eq!(focus_holder(&window), holder, "{holder}: after the menu closes");
+            assert_eq!(window.get_focused_panel(), 2);
+        }
+    }
 }

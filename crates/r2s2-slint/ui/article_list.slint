@@ -25,6 +25,9 @@ export component ArticleList {
     in property <string> filter-title;
 
     callback article-selected(int);
+    // The context menu of a row: the id of the article of that row.
+    callback toggle-read-of(int);
+    callback toggle-star-of(int);
     callback mark-all-read();
     callback toggle-filter();
     // A focused header button became disabled.
@@ -96,6 +99,7 @@ export component ArticleList {
                     property <bool> focused-sel: is-selected && root.has-focus;
                     // The height of the top line, and of the line that the dot is centered on.
                     property <length> top-height: 16px;
+                    @testable out property <color> background-fill: self.background;
                     @testable out property <color> fill-color: !is-selected ? transparent : root.has-focus ? Palette.accent-background : Sel.unfocused;
                     @testable out property <color> title-color: focused-sel ? Sel.text : Palette.foreground;
                     @testable out property <color> meta-color: focused-sel ? Sel.text : Sel.secondary;
@@ -144,154 +148,171 @@ export component ArticleList {
                         background: row.fill-color;
                     }
 
-                    TouchArea {
-                        clicked => { root.article-selected(item.id); }
-
-                        HorizontalLayout {
-                            padding-left: 6px;
-                            padding-top: 10px;
-                            padding-bottom: 10px;
-                            padding-right: 12px;
-
-                            // The gutter stays on a read row, so the rows line up.
-                            gutter := Rectangle {
-                                width: 20px;
-                                if !item.is-read : dot := Rectangle {
-                                    x: (parent.width - self.width) / 2;
-                                    y: (row.top-height - self.height) / 2;
-                                    width: 8px;
-                                    height: 8px;
-                                    border-radius: 4px;
-                                    background: row.dot-color;
+                    ContextMenuArea {
+                        Menu {
+                            MenuItem {
+                                title: item.is-read ? "Mark as Unread" : "Mark as Read";
+                                activated => {
+                                    root.toggle-read-of(item.id);
                                 }
                             }
-
-                            if root.show-icons : VerticalLayout {
-                                alignment: start;
-                                padding-right: 10px;
-
-                                icon := SiteIcon {
-                                    width: 46px;
-                                    height: 46px;
-                                    radius: 8px;
-                                    has-icon: item.has-icon;
-                                    source: item.icon;
-                                    on-accent: row.focused-sel;
-                                    on-selection: row.is-selected && !root.has-focus;
+                            MenuItem {
+                                title: item.is-starred ? "Unstar" : "Star";
+                                activated => {
+                                    root.toggle-star-of(item.id);
                                 }
                             }
+                        }
 
-                            col := Rectangle {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                // The height of one line of 13 pixel text.
-                                property <length> lh: probe.preferred-height;
+                        TouchArea {
+                            clicked => { root.article-selected(item.id); }
 
-                                probe := Text {
-                                    visible: false;
-                                    text: "Ag";
-                                    font-size: 13px;
-                                    accessible-role: none;
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                padding-right: 12px;
+
+                                // The gutter stays on a read row, so the rows line up.
+                                gutter := Rectangle {
+                                    width: 20px;
+                                    if !item.is-read : dot := Rectangle {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (row.top-height - self.height) / 2;
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: row.dot-color;
+                                    }
                                 }
 
-                                // Only the feed name is cut, so the time stays whole.
-                                top-line := HorizontalLayout {
-                                    y: 0px;
-                                    height: row.top-height;
-                                    spacing: 0px;
+                                if root.show-icons : VerticalLayout {
+                                    alignment: start;
+                                    padding-right: 10px;
 
-                                    // The name gets what is left after the time, the star slot and an 8 pixel gap.
-                                    // With no time and no name, the box has no width and a filler follows the star, so the star starts the line.
-                                    name-box := Rectangle {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        max-width: row.name-gone ? 0px : 100000px;
-                                        clip: true;
+                                    icon := SiteIcon {
+                                        width: 46px;
+                                        height: 46px;
+                                        radius: 8px;
+                                        has-icon: item.has-icon;
+                                        source: item.icon;
+                                        on-accent: row.focused-sel;
+                                        on-selection: row.is-selected && !root.has-focus;
+                                    }
+                                }
 
-                                        name-text := Text {
-                                            x: 0px;
-                                            width: max(0px, parent.width - 8px);
-                                            // Under 14 pixels not even an ellipsis fits.
-                                            visible: row.name-shown;
-                                            text: item.feed-name;
+                                col := Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    // The height of one line of 13 pixel text.
+                                    property <length> lh: probe.preferred-height;
+
+                                    probe := Text {
+                                        visible: false;
+                                        text: "Ag";
+                                        font-size: 13px;
+                                        accessible-role: none;
+                                    }
+
+                                    // Only the feed name is cut, so the time stays whole.
+                                    top-line := HorizontalLayout {
+                                        y: 0px;
+                                        height: row.top-height;
+                                        spacing: 0px;
+
+                                        // The name gets what is left after the time, the star slot and an 8 pixel gap.
+                                        // With no time and no name, the box has no width and a filler follows the star, so the star starts the line.
+                                        name-box := Rectangle {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            max-width: row.name-gone ? 0px : 100000px;
+                                            clip: true;
+
+                                            name-text := Text {
+                                                x: 0px;
+                                                width: max(0px, parent.width - 8px);
+                                                // Under 14 pixels not even an ellipsis fits.
+                                                visible: row.name-shown;
+                                                text: item.feed-name;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                                color: row.meta-color;
+                                                accessible-role: none;
+                                            }
+                                        }
+
+                                        time := Text {
+                                            text: item.published-at;
                                             font-size: 12px;
-                                            font-weight: 600;
-                                            overflow: elide;
+                                            horizontal-stretch: 0;
+                                            min-width: self.preferred-width;
+                                            horizontal-alignment: right;
                                             color: row.meta-color;
                                             accessible-role: none;
                                         }
+
+                                        // The slot exists only on a starred row.
+                                        if item.is-starred : star-slot := Rectangle {
+                                            @testable out property <color> glyph-color: star.colorize;
+                                            @testable out property <bool> glyph-is-star-filled: star.source == @image-url("icons/lucide/star-filled.svg");
+                                            width: 18px;
+
+                                            star := Image {
+                                                x: 4px;
+                                                y: (row.top-height - self.height) / 2;
+                                                width: 14px;
+                                                height: 14px;
+                                                source: @image-url("icons/lucide/star-filled.svg");
+                                                colorize: row.meta-color;
+                                                image-fit: contain;
+                                                accessible-role: none;
+                                            }
+                                        }
+
+                                        if row.name-gone : Rectangle {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                        }
                                     }
 
-                                    time := Text {
-                                        text: item.published-at;
-                                        font-size: 12px;
-                                        horizontal-stretch: 0;
-                                        min-width: self.preferred-width;
-                                        horizontal-alignment: right;
-                                        color: row.meta-color;
-                                        accessible-role: none;
-                                    }
+                                    // The title takes up to 3 lines, and the summary takes what is left.
+                                    title-box := Rectangle {
+                                        y: row.top-height + 2px;
+                                        width: parent.width;
+                                        height: min(title.preferred-height, 3 * col.lh);
+                                        clip: true;
 
-                                    // The slot exists only on a starred row.
-                                    if item.is-starred : star-slot := Rectangle {
-                                        @testable out property <color> glyph-color: star.colorize;
-                                        @testable out property <bool> glyph-is-star-filled: star.source == @image-url("icons/lucide/star-filled.svg");
-                                        width: 18px;
-
-                                        star := Image {
-                                            x: 4px;
-                                            y: (row.top-height - self.height) / 2;
-                                            width: 14px;
-                                            height: 14px;
-                                            source: @image-url("icons/lucide/star-filled.svg");
-                                            colorize: row.meta-color;
-                                            image-fit: contain;
+                                        title := Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: item.title;
+                                            wrap: word-wrap;
+                                            overflow: elide;
+                                            font-size: 13px;
+                                            font-weight: row.title-weight;
+                                            color: row.title-color;
                                             accessible-role: none;
                                         }
                                     }
 
-                                    if row.name-gone : Rectangle {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                    }
-                                }
-
-                                // The title takes up to 3 lines, and the summary takes what is left.
-                                title-box := Rectangle {
-                                    y: row.top-height + 2px;
-                                    width: parent.width;
-                                    height: min(title.preferred-height, 3 * col.lh);
-                                    clip: true;
-
-                                    title := Text {
+                                    summary-box := Rectangle {
+                                        y: title-box.y + title-box.height;
                                         width: parent.width;
-                                        height: parent.height;
-                                        text: item.title;
-                                        wrap: word-wrap;
-                                        overflow: elide;
-                                        font-size: 13px;
-                                        font-weight: row.title-weight;
-                                        color: row.title-color;
-                                        accessible-role: none;
-                                    }
-                                }
+                                        height: 3 * col.lh - title-box.height;
+                                        clip: true;
+                                        visible: row.summary-shown;
 
-                                summary-box := Rectangle {
-                                    y: title-box.y + title-box.height;
-                                    width: parent.width;
-                                    height: 3 * col.lh - title-box.height;
-                                    clip: true;
-                                    visible: row.summary-shown;
-
-                                    summary := Text {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        text: item.summary;
-                                        wrap: word-wrap;
-                                        overflow: elide;
-                                        font-size: 13px;
-                                        color: row.summary-color;
-                                        accessible-role: none;
+                                        summary := Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: item.summary;
+                                            wrap: word-wrap;
+                                            overflow: elide;
+                                            font-size: 13px;
+                                            color: row.summary-color;
+                                            accessible-role: none;
+                                        }
                                     }
                                 }
                             }

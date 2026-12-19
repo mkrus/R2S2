@@ -14,6 +14,7 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
 - Moves a feed to another folder of its source, by dragging its row onto a folder, or with Move to Folder in the Edit menu and in the context menu of a feed.
 - Shows three panes: the sidebar with folders and feeds, the article list, and the article view.
 - Stars the open article with the Star button in the article view, the Article menu, or S.
+- Opens a context menu on a right-click of an article row, to mark that article read or unread, or to star or unstar it.
 - Lists the starred articles of all feeds under the Starred row at the top of the sidebar.
   An article that you unstar there keeps its row until the next filter use or sidebar selection.
 - Refreshes all feeds every 15 minutes, and on demand.

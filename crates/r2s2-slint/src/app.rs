@@ -196,7 +196,12 @@ impl AppState {
     /// Star the open article, or unstar it when it is starred.
     /// Returns the new state, or `None` with no open article or when the store fails.
     pub(crate) fn toggle_star(&mut self) -> Option<bool> {
-        let id = self.selected_article?;
+        self.toggle_star_of(self.selected_article?)
+    }
+
+    /// Star an article of the list, or unstar it when it is starred.
+    /// Returns the new state, or `None` when the article is not in the list or the store fails.
+    pub(crate) fn toggle_star_of(&mut self, id: i64) -> Option<bool> {
         let article = self.current_articles.iter_mut().find(|a| a.id == id)?;
         let starred = !article.is_starred;
         if let Err(e) = self.store.set_starred(id, starred) {
@@ -781,7 +786,12 @@ impl AppState {
     /// Mark the open article unread, or read when it is unread.
     /// Returns the new read state, or `None` with no open article or when the store fails.
     pub(crate) fn toggle_read(&mut self) -> Option<bool> {
-        let id = self.selected_article?;
+        self.toggle_read_of(self.selected_article?)
+    }
+
+    /// Mark an article of the list unread, or read when it is unread.
+    /// Returns the new read state, or `None` when the article is not in the list or the store fails.
+    pub(crate) fn toggle_read_of(&mut self, id: i64) -> Option<bool> {
         let read = !self.current_articles.iter().find(|a| a.id == id)?.is_read;
         self.set_read_and_update(id, read).then_some(read)
     }
@@ -1561,35 +1571,57 @@ fn connect_open_in_browser(
     });
 }
 
-/// Connect Star: star the open article, or unstar it.
+/// Runs a change of an article, and refreshes the window after a change.
+fn change_article(
+    state: &Rc<RefCell<AppState>>,
+    window: &AppWindow,
+    change: impl FnOnce(&mut AppState) -> Option<bool>,
+) {
+    let mut s = state.borrow_mut();
+    if change(&mut s).is_some() {
+        ui_state::refresh(window, &s);
+    }
+}
+
+/// Connect Star and the context menu item of a row: star an article, or unstar it.
 fn connect_toggle_star(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.on_toggle_star({
         let state = state.clone();
         let window_weak = window.as_weak();
         move || {
-            let mut s = state.borrow_mut();
-            if s.toggle_star().is_none() {
-                return;
-            }
             if let Some(win) = window_weak.upgrade() {
-                ui_state::refresh(&win, &s);
+                change_article(&state, &win, |s| s.toggle_star());
+            }
+        }
+    });
+    window.on_toggle_star_of({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |id| {
+            if let Some(win) = window_weak.upgrade() {
+                change_article(&state, &win, |s| s.toggle_star_of(i64::from(id)));
             }
         }
     });
 }
 
-/// Connect Mark as Unread: mark the open article unread, or read.
+/// Connect Mark as Unread and the context menu item of a row: mark an article unread, or read.
 fn connect_toggle_read(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.on_toggle_read({
         let state = state.clone();
         let window_weak = window.as_weak();
         move || {
-            let mut s = state.borrow_mut();
-            if s.toggle_read().is_none() {
-                return;
-            }
             if let Some(win) = window_weak.upgrade() {
-                ui_state::refresh(&win, &s);
+                change_article(&state, &win, |s| s.toggle_read());
+            }
+        }
+    });
+    window.on_toggle_read_of({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |id| {
+            if let Some(win) = window_weak.upgrade() {
+                change_article(&state, &win, |s| s.toggle_read_of(i64::from(id)));
             }
         }
     });
@@ -12802,5 +12834,444 @@ mod tests {
         assert!(close(opacities(&f.window, u).1, 0.7), "the row is dimmed");
         assert_eq!(state(&f), before);
         assert_eq!(before[u].1.as_deref(), Some("1 unread"), "the description holds the count");
+    }
+
+    // ── Article context menu ──
+
+    fn article_row_element(window: &AppWindow, title: &str) -> i_slint_backend_testing::ElementHandle {
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_id("ArticleList::row")
+            .match_accessible_label(title)
+            .find_first()
+            .unwrap_or_else(|| panic!("no row {title}"))
+    }
+
+    /// Right-clicks the row of the article with this title.
+    fn open_article_menu(window: &AppWindow, title: &str) {
+        crate::ui_test::close_menu(window);
+        article_row_element(window, title).mock_single_click(slint::platform::PointerEventButton::Right);
+    }
+
+    /// Right-clicks a row, and chooses an item of its menu.
+    fn choose_for_row(window: &AppWindow, title: &str, item: &str) {
+        open_article_menu(window, title);
+        crate::ui_test::click(&menu_item(window, item));
+        crate::ui_test::close_menu(window);
+    }
+
+    fn click_row(window: &AppWindow, title: &str) {
+        crate::ui_test::click(&article_row_element(window, title));
+    }
+
+    /// The stored article, from the feeds `a` and `b` of the world.
+    fn stored_article(f: &StarredFixture, id: i64) -> Article {
+        let s = f.state.borrow();
+        [f.w.a, f.w.b]
+            .into_iter()
+            .flat_map(|feed| s.store.get_articles_for_feed(feed).unwrap())
+            .find(|a| a.id == id)
+            .unwrap()
+    }
+
+    /// The stored read and starred flags of every article of the world.
+    fn world_flags(f: &StarredFixture) -> Vec<(i64, bool, bool)> {
+        let w = &f.w;
+        [w.a1, w.a2, w.a3, w.b1, w.b2]
+            .into_iter()
+            .map(|id| {
+                let a = stored_article(f, id);
+                (id, a.is_read, a.is_starred)
+            })
+            .collect()
+    }
+
+    fn feed_a_fixture() -> StarredFixture {
+        let f = starred_fixture();
+        f.window.invoke_feed_selected(f.w.a as i32);
+        f
+    }
+
+    #[test]
+    fn an_item_acts_on_the_row_that_the_menu_opened_on_and_not_on_the_open_article() {
+        let f = feed_a_fixture();
+        click_row(&f.window, "a1");
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a1));
+        let before = world_flags(&f);
+
+        choose_for_row(&f.window, "a2", "Star");
+        choose_for_row(&f.window, "a2", "Mark as Read");
+
+        let after = world_flags(&f);
+        let changed: Vec<_> = before.iter().zip(&after).filter(|(b, a)| b != a).map(|(_, a)| *a).collect();
+        assert_eq!(changed, [(f.w.a2, true, true)], "only the row of the menu changed");
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a1), "a1 stays open");
+    }
+
+    #[test]
+    fn mark_as_unread_on_the_open_row_leaves_it_open_and_unread_and_the_view_and_pane_stay() {
+        let f = feed_a_fixture();
+        click_row(&f.window, "a1");
+        assert!(f.window.get_article_is_read());
+        f.window.set_focused_panel(0);
+
+        choose_for_row(&f.window, "a1", "Mark as Unread");
+
+        assert!(!stored_article(&f, f.w.a1).is_read);
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a1), "the article stays open");
+        assert_eq!(f.window.get_selected_article_id(), f.w.a1 as i32);
+        assert!(!f.window.get_article_is_read(), "the view follows");
+        assert_eq!(f.window.get_article_title().as_str(), "a1", "the view shows it");
+        assert_eq!(f.window.get_focused_panel(), 0, "the pane stays");
+    }
+
+    #[test]
+    fn mark_as_read_on_the_open_row_leaves_it_open_and_read() {
+        let f = feed_a_fixture();
+        click_row(&f.window, "a1");
+        choose_for_row(&f.window, "a1", "Mark as Unread");
+
+        choose_for_row(&f.window, "a1", "Mark as Read");
+
+        assert!(stored_article(&f, f.w.a1).is_read);
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a1));
+        assert!(f.window.get_article_is_read());
+    }
+
+    #[test]
+    fn mark_as_read_on_the_row_marks_an_article_read_that_mark_as_unread_set_unread() {
+        let f = feed_a_fixture();
+        click_row(&f.window, "a1");
+        click_row(&f.window, "a2");
+        assert!(stored_article(&f, f.w.a1).is_read, "the click read it");
+        choose_for_row(&f.window, "a1", "Mark as Unread");
+        assert!(!stored_article(&f, f.w.a1).is_read);
+
+        choose_for_row(&f.window, "a1", "Mark as Read");
+
+        assert!(stored_article(&f, f.w.a1).is_read);
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a2), "a2 stays open");
+    }
+
+    #[test]
+    fn star_and_unstar_on_the_open_row_change_the_view_star_at_once() {
+        let f = feed_a_fixture();
+        click_row(&f.window, "a2");
+        assert!(!f.window.get_article_starred());
+
+        choose_for_row(&f.window, "a2", "Star");
+        assert!(f.window.get_article_starred(), "the view shows the star");
+        assert!(stored_article(&f, f.w.a2).is_starred);
+
+        choose_for_row(&f.window, "a1", "Unstar");
+        assert!(f.window.get_article_starred(), "another row does not change the view");
+
+        choose_for_row(&f.window, "a2", "Unstar");
+        assert!(!f.window.get_article_starred());
+        assert!(!stored_article(&f, f.w.a2).is_starred);
+    }
+
+    #[test]
+    fn the_change_is_saved_at_once() {
+        let f = feed_a_fixture();
+
+        choose_for_row(&f.window, "a2", "Mark as Read");
+        assert!(stored_article(&f, f.w.a2).is_read);
+        choose_for_row(&f.window, "a2", "Star");
+        assert!(stored_article(&f, f.w.a2).is_starred);
+        choose_for_row(&f.window, "a2", "Mark as Unread");
+        assert!(!stored_article(&f, f.w.a2).is_read);
+        choose_for_row(&f.window, "a2", "Unstar");
+        assert!(!stored_article(&f, f.w.a2).is_starred);
+    }
+
+    #[test]
+    fn a_right_click_selects_no_row_opens_no_article_marks_nothing_read_and_changes_no_saved_key() {
+        let f = feed_a_fixture();
+        let keys = saved_keys(&f.state.borrow());
+        let flags = world_flags(&f);
+
+        for title in ["a1", "a2", "a3"] {
+            open_article_menu(&f.window, title);
+            crate::ui_test::close_menu(&f.window);
+        }
+
+        assert_eq!(f.state.borrow().selected_article, None);
+        assert_eq!(f.window.get_selected_article_id(), -1);
+        assert_eq!(world_flags(&f), flags);
+        assert_eq!(saved_keys(&f.state.borrow()), keys);
+        assert_eq!(f.state.borrow().selected, Selection::Feed(f.w.a));
+    }
+
+    #[test]
+    fn the_row_the_feed_count_the_folder_the_source_the_total_and_the_header_change_at_once() {
+        let f = feed_a_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            second_source(&s);
+            s.reload_sidebar();
+        }
+        ui_state::refresh(&f.window, &f.state.borrow());
+        let counts = |f: &StarredFixture| {
+            let s = f.state.borrow();
+            (
+                shown_unread(&s, SidebarKind::Feed, f.w.a),
+                shown_unread(&s, SidebarKind::Folder, f.w.folder),
+                shown_unread(&s, SidebarKind::Source, 1),
+                f.window.get_sidebar_header_detail().to_string(),
+                f.window.get_list_header_detail().to_string(),
+            )
+        };
+        assert_eq!(counts(&f), (2, 2, 4, "4 unread".into(), "2 unread".into()));
+
+        choose_for_row(&f.window, "a2", "Mark as Read");
+
+        assert!(shown_row(&f, f.w.a2).is_read, "the row");
+        assert_eq!(counts(&f), (1, 1, 3, "3 unread".into(), "1 unread".into()));
+
+        choose_for_row(&f.window, "a2", "Mark as Unread");
+
+        assert!(!shown_row(&f, f.w.a2).is_read);
+        assert_eq!(counts(&f), (2, 2, 4, "4 unread".into(), "2 unread".into()));
+    }
+
+    #[test]
+    fn the_starred_count_changes_only_for_a_starred_article_that_changes_its_read_state() {
+        let f = feed_a_fixture();
+        let starred = |f: &StarredFixture| {
+            let (shown, stored) = f.counts();
+            assert_eq!(shown, stored, "the row follows the store");
+            shown
+        };
+        assert_eq!(starred(&f), 2, "a1 and b1");
+
+        choose_for_row(&f.window, "a2", "Mark as Read");
+        assert_eq!(starred(&f), 2, "a2 is not starred");
+
+        choose_for_row(&f.window, "a1", "Mark as Read");
+        assert_eq!(starred(&f), 1, "a1 is starred");
+
+        choose_for_row(&f.window, "a3", "Mark as Unread");
+        assert_eq!(starred(&f), 2, "a3 is starred and was read");
+
+        choose_for_row(&f.window, "a2", "Mark as Unread");
+        assert_eq!(starred(&f), 2, "a2 is not starred");
+
+        choose_for_row(&f.window, "a2", "Star");
+        assert_eq!(starred(&f), 3, "a2 is unread");
+
+        choose_for_row(&f.window, "a1", "Mark as Unread");
+        assert_eq!(starred(&f), 4, "a1 is starred and was read");
+
+        choose_for_row(&f.window, "a1", "Unstar");
+        assert_eq!(starred(&f), 3, "an unstarred unread row leaves the count");
+    }
+
+    #[test]
+    fn a_read_row_stays_in_a_list_that_shows_unread_articles_only() {
+        let f = starred_fixture();
+        f.window.invoke_folder_selected(1, f.w.folder as i32);
+        assert!(f.state.borrow().unread_only);
+        assert_eq!(f.guids(), ["a1", "a2"], "a3 is read and hidden");
+
+        choose_for_row(&f.window, "a1", "Mark as Read");
+
+        assert_eq!(f.guids(), ["a1", "a2"], "the read row stays");
+        assert!(shown_row(&f, f.w.a1).is_read);
+        assert!(stored_article(&f, f.w.a1).is_read);
+    }
+
+    #[test]
+    fn an_unstarred_row_stays_in_the_starred_list() {
+        let f = starred_fixture();
+        f.window.invoke_starred_selected();
+        assert_eq!(f.guids(), ["b1", "a1", "a3"]);
+
+        choose_for_row(&f.window, "a1", "Unstar");
+
+        assert_eq!(f.guids(), ["b1", "a1", "a3"], "the row stays");
+        assert!(!shown_row(&f, f.w.a1).is_starred);
+        assert!(!stored_article(&f, f.w.a1).is_starred);
+    }
+
+    #[test]
+    fn the_menu_works_in_a_feed_a_folder_a_source_and_the_starred_list() {
+        let f = starred_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            let second = second_source(&s);
+            let other = s.store.insert_feed_in_source("https://o.example/feed", None, second).unwrap();
+            s.store.upsert_articles(&[article(other, "o1")]).unwrap();
+            s.reload_sidebar();
+        }
+        let names = ["a feed", "a folder", "a source", "the Starred list"];
+        for (index, name) in names.into_iter().enumerate() {
+            match index {
+                0 => f.window.invoke_feed_selected(f.w.a as i32),
+                1 => f.window.invoke_folder_selected(1, f.w.folder as i32),
+                2 => f.window.invoke_source_selected(1),
+                _ => f.window.invoke_starred_selected(),
+            }
+            let first = f.state.borrow().current_articles[0].clone();
+            let title = first.guid.clone();
+
+            open_article_menu(&f.window, &title);
+            let entries = open_menu_entries(&f.window);
+            let entries: Vec<_> = entries.iter().map(|(t, e)| (t.as_str(), *e)).fold(Vec::new(), |mut u, e| {
+                if !u.contains(&e) {
+                    u.push(e);
+                }
+                u
+            });
+            let read = if first.is_read { "Mark as Unread" } else { "Mark as Read" };
+            let star = if first.is_starred { "Unstar" } else { "Star" };
+            assert_eq!(entries, [(read, true), (star, true)], "{name}");
+            crate::ui_test::close_menu(&f.window);
+
+            choose_for_row(&f.window, &title, read);
+            choose_for_row(&f.window, &title, star);
+
+            let after = f.state.borrow().current_articles[0].clone();
+            assert_eq!((after.is_read, after.is_starred), (!first.is_read, !first.is_starred), "{name}");
+            let stored = f.state.borrow().store.get_articles_for_feed(first.feed_id).unwrap();
+            let stored = stored.iter().find(|a| a.id == first.id).unwrap();
+            assert_eq!((stored.is_read, stored.is_starred), (!first.is_read, !first.is_starred), "{name}: saved");
+        }
+    }
+
+    #[test]
+    fn a_menu_on_a_row_after_a_scroll_acts_on_that_row() {
+        let f = starred_fixture();
+        let dated = |i: u32| Article {
+            published_at: Some(utc(2026, 7 + i / 28, 1 + i % 28, 9, 0)),
+            ..article(f.w.a, &format!("g{i:02}"))
+        };
+        f.state.borrow().store.upsert_articles(&(0..40).map(dated).collect::<Vec<_>>()).unwrap();
+        f.window.invoke_feed_selected(f.w.a as i32);
+        assert_eq!(f.guids()[35], "g04");
+        f.window.invoke_show_article_row(35);
+        let starred_before: Vec<_> = f.state.borrow().store.get_articles_for_feed(f.w.a).unwrap().into_iter().filter(|a| a.is_starred).map(|a| a.guid).collect();
+
+        choose_for_row(&f.window, "g04", "Star");
+
+        let starred_after: Vec<_> = f.state.borrow().store.get_articles_for_feed(f.w.a).unwrap().into_iter().filter(|a| a.is_starred).map(|a| a.guid).collect();
+        let added: Vec<_> = starred_after.iter().filter(|g| !starred_before.contains(g)).collect();
+        assert_eq!(added, ["g04"]);
+        assert_eq!(starred_after.len(), starred_before.len() + 1);
+    }
+
+    #[test]
+    fn choosing_an_item_on_a_row_that_is_not_open_keeps_the_focused_pane_for_each_item() {
+        let f = feed_a_fixture();
+        click_row(&f.window, "a1");
+        for pane in [0, 2] {
+            for item in ["Star", "Unstar", "Mark as Read", "Mark as Unread"] {
+                f.window.set_focused_panel(pane);
+                choose_for_row(&f.window, "a2", item);
+                assert_eq!(f.window.get_focused_panel(), pane, "{item} in pane {pane}");
+            }
+        }
+        assert_eq!(f.state.borrow().selected_article, Some(f.w.a1));
+    }
+
+    #[test]
+    fn an_item_for_an_article_that_is_not_in_the_list_does_nothing_and_does_not_panic() {
+        let f = feed_a_fixture();
+        let flags = world_flags(&f);
+        let counts = f.counts();
+
+        for id in [999_999, f.w.b1 as i32] {
+            f.window.invoke_toggle_star_of(id);
+            f.window.invoke_toggle_read_of(id);
+        }
+
+        assert_eq!(world_flags(&f), flags);
+        assert_eq!(f.counts(), counts);
+    }
+
+    #[test]
+    fn a_failed_write_of_an_article_item_changes_nothing_on_screen() {
+        let db = TempDb(std::env::temp_dir().join(format!("r2s2-app-test-article-menu-{}.db", std::process::id())));
+        let mut s = test_state();
+        s.store = SqliteStore::open(&db.0).unwrap();
+        let feed = s.store.insert_feed("https://a.example/feed", None).unwrap();
+        s.store.upsert_articles(&[article(feed, "x1"), article(feed, "x2")]).unwrap();
+        s.reload_sidebar();
+        let window = crate::ui_test::new_window();
+        window.set_feed_items(ModelRc::from(s.feed_model.clone()));
+        window.set_article_items(ModelRc::from(s.article_model.clone()));
+        let state = Rc::new(RefCell::new(s));
+        connect_selection(&window, &state);
+        connect_toggle_star(&window, &state);
+        connect_toggle_read(&window, &state);
+        ui_state::refresh(&window, &state.borrow());
+        crate::ui_test::show(&window);
+        window.invoke_feed_selected(feed as i32);
+        let shown = |state: &Rc<RefCell<AppState>>| {
+            let s = state.borrow();
+            let rows: Vec<_> = (0..s.article_model.row_count()).filter_map(|r| s.article_model.row_data(r)).map(|r| (r.is_read, r.is_starred)).collect();
+            (rows, shown_unread(&s, SidebarKind::Feed, feed), s.current_articles.iter().map(|a| (a.is_read, a.is_starred)).collect::<Vec<_>>())
+        };
+        let before = shown(&state);
+        assert_eq!(before.1, 2);
+        rusqlite::Connection::open(&db.0).unwrap().execute("DROP TABLE articles", []).unwrap();
+
+        for item in ["Mark as Read", "Star"] {
+            choose_for_row(&window, "x1", item);
+        }
+
+        assert_eq!(shown(&state), before);
+    }
+
+    #[test]
+    fn the_context_menu_and_the_article_menu_run_one_code_path_for_star_and_mark_as_unread() {
+        let snapshot = |f: &StarredFixture| {
+            let s = f.state.borrow();
+            let rows: Vec<_> = (0..s.article_model.row_count()).filter_map(|r| s.article_model.row_data(r)).map(|r| (r.id, r.is_read, r.is_starred)).collect();
+            let sidebar: Vec<_> = s.feed_model.iter().map(|i| (i.title.to_string(), i.unread_count)).collect();
+            (
+                world_flags(f),
+                rows,
+                sidebar,
+                f.window.get_article_starred(),
+                f.window.get_article_is_read(),
+                f.window.get_list_header_detail().to_string(),
+                f.window.get_star_action().enabled,
+            )
+        };
+        let through_the_article_menu = feed_a_fixture();
+        click_row(&through_the_article_menu.window, "a2");
+        crate::ui_test::click_menu_item(&through_the_article_menu.window, "Article", "Star");
+        crate::ui_test::click_menu_item(&through_the_article_menu.window, "Article", "Mark as Unread");
+
+        let through_the_context_menu = feed_a_fixture();
+        click_row(&through_the_context_menu.window, "a2");
+        choose_for_row(&through_the_context_menu.window, "a2", "Star");
+        choose_for_row(&through_the_context_menu.window, "a2", "Mark as Unread");
+
+        let (article, context) = (snapshot(&through_the_article_menu), snapshot(&through_the_context_menu));
+        assert_eq!(article, context);
+        assert!(article.0.contains(&(through_the_article_menu.w.a2, false, true)), "the change happened");
+    }
+
+    #[test]
+    fn the_context_menus_of_the_sidebar_rows_are_as_they_were() {
+        let f = starred_fixture();
+        let entries_of = |kind: SidebarKind, id: i64| {
+            crate::ui_test::close_menu(&f.window);
+            let row = f.state.borrow().feed_model.iter().position(|i| i.kind == kind && i64::from(i.id) == id).unwrap();
+            feed_row_area(&f.window, row).mock_single_click(slint::platform::PointerEventButton::Right);
+            let mut titles: Vec<String> = Vec::new();
+            for (title, _) in open_menu_entries(&f.window) {
+                if !titles.contains(&title) {
+                    titles.push(title);
+                }
+            }
+            crate::ui_test::close_menu(&f.window);
+            titles
+        };
+
+        assert_eq!(entries_of(SidebarKind::Feed, f.w.a), ["Remove Feed", "Move to Folder"]);
+        assert_eq!(entries_of(SidebarKind::Folder, f.w.folder), ["Rename Folder…"]);
+        assert!(entries_of(SidebarKind::Starred, 0).is_empty(), "the Starred row has no menu");
     }
 }

@@ -81,6 +81,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A click anywhere in the sidebar or the article list makes that pane the focused pane.
   That covers a row, a chevron, a header and empty space.
   It takes the keyboard focus from a toolbar button or a splitter, too.
+  A right-click on an article row does not make the list the focused pane.
   The two header buttons and the Star button are the exception: a click on one does not change the focused pane, also while a header button is disabled.
   The focus mark is the accent mixed half and half with the text color.
   It meets 3:1 on the pane colors.
@@ -151,6 +152,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   N, L, O, S and U are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
   N, L, O, S and U do not fire while a text field of a dialog has focus.
 - Each action appears in one menu.
+  Star and Mark as Unread also appear in the context menu of an article row.
 - The sidebar item is one item with no check mark.
   Its title is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
 - The Star item has no check mark.
@@ -178,7 +180,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   They are Sidebar, Add Feed, Refresh All, Refresh Feed, Next Unread and Open in Browser.
   Mark All Read is a header button of the article list, as the Layout section says.
   Import OPML, Quit, Rename Folder, Remove Feed, Move to Folder and Remove Source are in the menus only.
-  The context menu keeps the removal, rename and Move to Folder items.
+  The context menu of a sidebar row keeps the removal, rename and Move to Folder items.
+  The context menu of an article row has its own items.
 - Open in Browser is in the toolbar, in the Article menu and in the title of the article view only.
 - The Sidebar button is a normal button that toggles the sidebar.
   Its accessible name is always "Sidebar", with a checked state.
@@ -221,7 +224,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Actions
 
-- The menus, the toolbar and the list header offer only these actions.
+- The menus, the toolbar, the list header and the context menu of an article row offer only these actions.
   Add Feed, Import OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
   Search is not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
@@ -273,9 +276,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Star is disabled when no article is open.
   It has no reason text, and no tooltip gives one.
   Closing the article, by any path, disables it.
+  The context menu item of an article row is always enabled.
 - Mark as Unread is disabled when no article is open.
   It has no button, no reason text, and no tooltip that gives one.
   Closing the article, by any path, disables it.
+  The context menu item of an article row is always enabled.
 - Refresh All sends `SyncCommand::RefreshAll`.
   Refresh Feed sends `SyncCommand::RefreshFeed` for the selected feed.
 - Refresh Feed is disabled when no feed is selected.
@@ -601,6 +606,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The row and the view show or lose the star at once.
   Star and Unstar change the unread count of the Starred row at once, when the article is unread.
   It does not change `is_read`.
+  The same holds for the article of a context menu row.
 - Mark as Unread on the open article sets it unread, and Mark as Read sets it read.
   Both are saved at once, as Star is.
   The article stays open, and the article view does not change.
@@ -613,11 +619,31 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The rule for an unstarred row that stays in the Starred list is in the Starred list lines.
   The line "While the list shows unread articles only, an article that becomes read stays in the list." holds for an article that Mark as Read sets read.
   Mark as Unread has no button, and no tooltip gives a reason for it.
+  The same holds for the article of a context menu row.
 - An article that Mark as Unread sets unread stays unread while it is open.
   Being open does not mark it read, and it stays unread when another article opens.
   A click on its own row, a key step from another row onto it, or Mark All Read marks it read.
   Mark All Read selects no article on the Starred row.
   It marks the open article read.
+  Mark as Read on the row also marks an article read that Mark as Unread set unread.
+- A right-click on an article row opens a context menu at the pointer.
+  It holds "Mark as Unread" or "Mark as Read", then "Star" or "Unstar".
+  "Mark as Unread" shows on a read row, and "Mark as Read" on an unread row.
+  "Star" shows on a row that is not starred, and "Unstar" on a starred row.
+  The menu has no shortcut keys.
+  The row looks the same while its menu is open, and a selected row keeps its fill.
+  The menu acts on the row that it opened on, and does not change the selection.
+  A right-click does not select the row, open its article, mark it read, or change the focused pane.
+  An item acts on the article of that row, and not on the open article.
+  When the row is the open row, the same rules hold, and the article stays open.
+  So "Mark as Unread" on the open row leaves it open and unread, as the lines above say.
+- "Mark as Unread", "Mark as Read", "Star" and "Unstar" in the context menu do what the Article menu items do, on the article of the row.
+  The change is saved at once.
+  The row, the view when the article is open, and every unread count change at once.
+  The rules of the Article list section hold.
+  A read row stays in a list that shows unread articles only.
+  An unstarred row stays in the Starred list.
+  These items are always enabled.
 - The Starred row acts as a feed row.
   The list shows all starred articles by default, and the filter button and the filter item work on its list.
   Each selection of the row sets the default again.
@@ -1080,13 +1106,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   An item that acts on an article acts on the article of that row, and not on the open article.
   When the row is the open row, the same rules hold, and the article stays open.
   So "Mark as Unread" on the open row leaves it open and unread, as the Article list section says.
-- **Not built**: "Mark as Unread", "Mark as Read", "Star" and "Unstar" in the context menu do what the Article menu items do, on the article of the row (issue #11).
-  The change is saved at once.
-  The row, the view when the article is open, and every unread count change at once.
-  The rules of the Article list section hold.
-  A read row stays in a list that shows unread articles only.
-  An unstarred row stays in the Starred list.
-  These items are always enabled.
 - **Not built**: "Mark Below as Read" marks every article after the clicked row as read, in the order that the list shows (issue #11).
   That is the order of the rows on screen, kept read rows included.
   The clicked row stays as it is.
