@@ -20,6 +20,12 @@ Each gap below is known and open.
   WCAG 2.5.8 asks for 24 pixels.
   The keys and Reset Pane Widths are the other ways to set a width.
 
+## Add Feed
+
+- With a folder of a second source selected, or a feed in one, Add Feed saves the feed in the local source with the folder id of the other source.
+  The sidebar shows no row for it, and Add Feed selects nothing.
+  The app makes no second source.
+
 ## Appearance
 
 - The std `Spinner` in the toolbar cannot be recolored.
