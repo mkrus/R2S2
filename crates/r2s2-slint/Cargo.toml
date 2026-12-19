@@ -24,3 +24,9 @@ slint-build = "1.19"
 [dev-dependencies]
 i-slint-backend-testing = { version = "1.19", features = ["internal"] }
 rusqlite = "0.44"
+
+[package.metadata.bundle]
+name = "R2S2"
+identifier = "com.hupahup.r2s2"
+icon = ["crates/r2s2-slint/icon/R2S2.icns"]
+category = "News"
