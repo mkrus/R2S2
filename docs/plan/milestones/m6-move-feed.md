@@ -7,7 +7,8 @@ Spec commits: `aecda2c` (the rules), `bbda425` (the chosen drag look).
 Design: `docs/design/move-feed/README.md`, commit `52d61f3`.
 The owner chose design B, a ring around the folder block.
 The dragged row dims its icon and title to 70%, and not on a selected row.
-There is no drag image, and the menus are as drawn (its "Chosen" section).
+The menus are as drawn (its "Chosen" section).
+The pointer carries the feed icon during a drag, which the owner chose after a check on the screen.
 Issue: [#10](https://github.com/mkrus/R2S2/issues/10).
 Decision record: none (the project has none).
 Branch: `feature/move-feed`, from `master` once `spec/m6-move-feed`, milestone 4 and milestone 5 are merged into it.
@@ -21,7 +22,7 @@ The menu is the way that needs no drag.
 The owner's decisions are in the 4 rules and in the "Chosen" section of the design record.
 Four answers of the owner sit in the rules.
 They are the ring look, the menu order (Remove Feed first), and the dim.
-The fourth is a set of design rules: no-drop pointer, no drag image, no separator, no tooltip during a drag, when the mark ends, and own-sidebar drags only.
+The fourth is a set of design rules: no-drop pointer, no separator, no tooltip during a drag, when the mark ends, and own-sidebar drags only.
 The drag text is the feed URL.
 
 ## The problem
@@ -62,12 +63,13 @@ All 4 rules, in 4 code steps and a docs step:
 - The context menu item (step 2).
 - The drag and the drop, with the target rules (step 3).
 - The ring, the tint and the dim (step 4).
+- The feed icon at the pointer (after step 4).
 
 ## Not in this milestone
 
 - A New Folder action, a folder reorder, a feed reorder, a drag of a folder, or a move across sources.
   The spec says the app has none.
-- An undo, a confirmation, a keyboard shortcut for the move, or a drag image.
+- An undo, a confirmation, a keyboard shortcut for the move, or a picture of the whole row at the pointer.
 - A tooltip or a reason for a disabled Move to Folder.
 - Auto scroll while a drag runs.
 - Screen reader support (AccessKit is off, see `docs/known-gaps.md`).
@@ -256,7 +258,7 @@ Then the build:
   The row's `DragArea` is `enabled: item.kind == SidebarKind.feed`, `allow-move: true`, `allow-copy` and `allow-link` false, and `data: DragApi.text-to-transfer(item.url)`.
   The text is the full stored URL, unchanged, and the model copy is never logged.
   The `DragArea` wraps the row content inside the `ContextMenuArea`, and the `TouchArea` and the chevron stay inside it.
-  No `drag-image`.
+  The `drag-image` comes in Part 5.
 - State.
   `FeedList` has three `out` properties for the dragged row: `dragged-feed-id: -1`, `dragged-source-id` and `dragged-folder-id`.
   Rust cannot write an `out` property, so a function clears them.
@@ -351,6 +353,46 @@ Files: `ui/types.slint`, `ui/feed_list.slint`, `ui/site_icon.slint`, `ui/main.sl
   A selected row, with the accent or the gray fill, keeps its look.
   The accessible label, description and state do not change.
 - The dragged row is not a target, so the ring never covers the dragged row's own folder.
+
+### Part 5: the feed icon at the pointer (after step 4)
+
+Files: `ui/common.slint`, `ui/feed_list.slint`, `src/app.rs`, `crates/r2s2-core/src/feed/icon.rs`, `docs/spec/main-window.md`.
+
+The rule, which replaces "There is no drag image." in Behavior:
+
+> While a drag runs, the pointer carries the icon of the dragged feed, 12 pixels below and to the right of it.
+> The longest side of the icon is 32 pixels, and the icon keeps its aspect.
+> A feed with no icon shows the feed glyph on a solid tile, in the colors of a plain sidebar row.
+> The icon goes away when the drag ends, also on Escape.
+
+Facts, read in the source and not run:
+
+- `DragArea.drag-image` is an `image`.
+  A native drag reads it once, before `dragging` is true (`offer_native_drag` in `internal/core/input.rs`).
+  A drag inside the window reads it again on each pointer move (`drag_image_at_pointer` in `internal/core/window.rs`).
+- `drag-image-offset-x` and `-y` name the point of the image that is under the pointer.
+  So -12 puts the image 12 pixels right of or below it.
+- On macOS, winit draws one image pixel as one point, with no scale factor.
+  So the image must have the size that it shows at, and a Retina screen shows it a little soft.
+- A stored icon has sides of up to 128 pixels, so it needs a scale to 32.
+- `Image::to_rgba8` gives the pixels of a decoded PNG.
+
+The build:
+
+- `DragApi` gets a pure callback that takes `has-icon`, the icon, a tile color and a glyph color, and returns an image.
+  Rust implements it in `connect_drag`.
+- With an icon, the image is the icon scaled to fit 32 by 32, up or down, with its aspect kept.
+  The scale is the one of `shrink` in `feed/icon.rs`, which runs on premultiplied colors.
+  It gets the side as a parameter, and the app reaches it through a public function of the core crate.
+  The icon is drawn as the site gives it, with no tile, as in the row.
+- With no icon, or with an icon that gives no pixels, the image is a 32 pixel tile with a radius of 8 and an 18 pixel glyph in the center.
+  These are the proportions of `SiteIcon`.
+  The tile is `Sel.unfocused`, which is opaque, and the glyph is `Sel.secondary`.
+  The glyph comes from `ui/icons/lucide/rss.svg`, with no copy of its paths.
+- The image is empty while the row's `DragArea` is `dragging` and `dragged-feed-id` is not the id of the row.
+  `cancel-drag()` ends only the state of the app, and the toolkit's drag inside the window goes on until the release.
+  Without this test, the icon would stay at the pointer after Escape.
+- The dim and the mark do not change.
 
 ## Schema
 
@@ -492,7 +534,6 @@ The order is: the proofs, then the rest.
 | `a_test_can_reach_the_testing_window_with_access_testing_window_for_the_cursor_and_a_native_drag` (proof 3) | the handle is not reachable |
 | `the_row_under_the_pointer_is_right_at_a_scroll_offset_that_is_not_a_multiple_of_32` | the padding or `viewport-y` is not in the mapping |
 | `a_sidebar_reload_in_the_middle_of_a_drag_leaves_no_drag_state_and_a_release_moves_nothing` (one case for each caller named in "State": the Mark All Read key, a folder toggle, a source toggle, a feed removal, a source removal, a rename, Add Feed and an OPML import; the move path is covered by `a_drop_that_rebuilds_the_sidebar_runs_without_a_panic_and_leaves_no_drag_state`) | a path misses `cancel-drag()` and the state is stale |
-| `the_drag_image_stays_unset` | an image is set |
 | `the_pointer_over_a_refused_row_is_the_no_drop_cursor` (proof 4, or owner check 3) | the cursor is not read |
 | `only_a_feed_row_starts_a_drag` (source, folder, unfiled, Starred m5) | another row drags |
 | `a_folder_other_than_unfiled_is_a_target` | the folder refuses |
@@ -544,6 +585,21 @@ The order is: the proofs, then the rest.
 | `no_other_row_is_dimmed_and_the_dragged_row_is_back_after_a_drop_a_release_outside_and_a_pointer_exit` | a dim stays |
 | `the_dim_changes_no_accessible_label_description_or_state` | an accessible value changes |
 
+### After step 4: the feed icon at the pointer
+
+`the_drag_image_stays_unset` and the words "and sets no image" in a second test name go, because the owner changed the rule.
+The tests below replace them.
+
+| Test | Fails when |
+|---|---|
+| `a_dragged_feed_with_an_icon_carries_it_with_its_longest_side_at_32_pixels` (a 128 pixel icon, a 16 pixel icon, and one that is not square) | the stored size is used, or the aspect changes |
+| `a_dragged_feed_with_no_icon_carries_the_glyph_on_an_opaque_tile_in_light_and_in_dark` (the tile pixels and the glyph pixels) | there is no image, the tile is transparent, or a color ignores the theme |
+| `an_icon_that_gives_no_pixels_falls_back_to_the_glyph_tile` | the image is empty |
+| `the_icon_sits_12_pixels_below_and_to_the_right_of_the_pointer` | an offset or its sign differs |
+| `escape_and_a_sidebar_reload_remove_the_icon_of_a_drag_inside_the_window` | the icon stays until the release |
+| `a_new_icon_of_the_feed_shows_at_the_next_drag` | the image is stale |
+| the rim test of `shrink` in `feed/icon.rs`, also for the side of 32 | the scale runs on straight colors |
+
 ### Checks that only the owner can do
 
 The window tests read the element tree and the cursor, not pixels (profile "Tests").
@@ -561,7 +617,10 @@ The coding agent does not run `cargo run`, so each check below is for the owner 
    Click in the body text, then remove that article's feed from the Edit menu: J still steps.
    A release outside a target cancels.
    The system no-drop pointer shows over refused rows, the article pane and the toolbar.
-   What the OS draws under the pointer with no drag image.
+   The feed icon follows the pointer, inside and outside the window, in light and in dark.
+   Check a feed with an icon and a feed with the glyph.
+   The icon hides neither the pointer nor the target, and it is sharp enough.
+   Report what the icon does after a refused drop and after Escape.
    A drop into a text editor gives the feed URL.
    A text dragged from another app onto the sidebar is refused, also when it is a feed URL.
    The sidebar does not scroll during the drag, and a drag changes no selection and no pane focus.
@@ -582,6 +641,7 @@ The coding agent does not run `cargo run`, so each check below is for the owner 
 
 Create these tasks, one set for each step `s1` to `s5`.
 The focus fix before step 3 has one build task and its review task, with `metadata.step` `s3`.
+The feed icon at the pointer has a build, a review and a verify task, with `metadata.step` `s4`.
 The build, verify and report tasks carry `metadata.stage` and `metadata.step`.
 
 | Task | `metadata.stage` | `metadata.step` |
@@ -687,6 +747,16 @@ The owner chose this fix when proof 5 failed with no focused item.
 - Owner check: 4.
 - First caller: the same drag.
 
+### After step 4: `feat(slint): Show the feed icon at the pointer during a drag`
+
+The owner asked for it after a check on the screen: the dim alone is hard to see, and a selected row has none.
+
+- Files: Part 5.
+- Tests: the table "After step 4".
+- Done when, the spec: the rule of Part 5 replaces the line "There is no drag image." in Behavior.
+- Owner check: 3.
+- First caller: the `DragArea` of a feed row.
+
 ### Step 5: docs
 
 For the documentation agent.
@@ -697,7 +767,9 @@ Files: `README.md`, `docs/known-gaps.md`, and any page that names the menus or t
   The Keyboard table does not change, because the move has no key.
 - `docs/known-gaps.md`:
   - The look of the ring, the tint and the dim is not tested in the real renderer, until the owner checks 4.
-  - The Escape cancel, the no-drop pointer, and the native drag image are checked by hand only (owner check 3).
+  - The Escape cancel, the no-drop pointer, and the look of the icon at the pointer are checked by hand only (owner check 3).
+  - On a Retina screen the icon at the pointer is a little soft, because the toolkit gives macOS no scale for it.
+  - In a drag inside the window, the icon goes away when a scroll hides the dragged row.
   - The drag has no keyboard path in the drag itself, and the Move to Folder menu is the other way.
   - The drag text is the feed URL, and a private URL with a token leaves the window if the user drops the row on another app.
   - The two folders of one name look alike in the menu and in the mark.
