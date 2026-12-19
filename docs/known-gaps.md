@@ -14,9 +14,6 @@ Each gap below is known and open.
   The menus show the disabled state, with no reason.
 - A click on the article title, or Open in Browser, with a link that fails the link check shows no change.
   The action stays enabled and shows no reason, so the user cannot tell why nothing opened.
-- Links in the article body have no underline, so they fail WCAG 1.4.1 at rest.
-  The title link has one.
-  The owner may underline the body links later.
 - The splitter drag target is 5 pixels wide (`SplitterSize` in `crates/r2s2-slint/ui/splitter.slint`).
   WCAG 2.5.8 asks for 24 pixels.
   The keys and Reset Pane Widths are the other ways to set a width.
@@ -31,8 +28,14 @@ Each gap below is known and open.
 - The look of the two header buttons of the article list is not tested in the real renderer.
   That covers the capsule, the disc, the glyphs, the dim disabled glyph and the focus ring.
   The window tests read the element tree, not pixels.
-- The screenshots in `docs/screenshots/` show the toolbar and the headers as they were before the unread filter.
+- No test reads the pixels of the real renderer for some looks.
+  The owner checked them by hand on macOS.
+  No check ran on Linux.
+  - The rounded selected row of the article list.
+  - The title of the article view with a link.
+- The screenshots in `docs/screenshots/` show the window as it was before the unread filter and the article polish.
   The old toolbar has a Mark All Read button, and the old headers have one line.
+  The old article list has a square selected row, and the old article title has no link look.
 - Tooltip colors come from the style.
   The contrast of the rendered tooltip is not checked.
   `docs/design/main-window-cleanup/README.md` measured a drawing of it.
@@ -98,6 +101,6 @@ Each gap below is known and open.
 - On macOS, the menu bar shows only the r2s2 app menu while the Add Feed or Rename Folder dialog has focus.
   Slint gives each window its own menu bar, and each dialog is a window with no `MenuBar`.
   A native macOS app keeps its menus while a dialog is open, and disables the items that do not apply.
-- The owner check that N and L do not fire in a dialog text field ran on macOS only.
+- The owner check that N, L, O and Return do not act on the article from a dialog text field ran on macOS only.
   It passes because the Article menu is gone while a dialog has focus.
   If Slint keeps the main menu while a dialog has focus, the check must run again.
