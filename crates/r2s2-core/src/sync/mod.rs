@@ -17,6 +17,7 @@ use crate::store::{FeedFetcher, FeedMetaUpdate, FetchResult, IconError, IconFetc
 /// Commands the UI sends to the sync loop.
 pub enum SyncCommand {
     /// A feed has just been inserted in the DB; fetch it immediately.
+    /// The URL can have white space around it, which the stored URL does not have.
     AddFeed(String),
     /// Refresh a single feed by its DB id.
     RefreshFeed(i64),
@@ -142,7 +143,7 @@ async fn run_sync<F: FeedFetcher + 'static, I: IconFetcher>(
                             icons.forget_settled();
                             match store.get_feeds() {
                                 Ok(feeds) => {
-                                    if let Some(feed) = feeds.into_iter().find(|f| f.url == url) {
+                                    if let Some(feed) = feeds.into_iter().find(|f| f.url == url.trim()) {
                                         refresh_feed(&feed, &store, &*fetcher, &mut icons, false, &tx_ui).await;
                                     } else {
                                         log::warn!("{}", missing_feed_message(&url));
@@ -496,6 +497,7 @@ mod tests {
 
     use super::*;
     use crate::feed::parser::ParsedFeed;
+    use crate::logic::feeds::add_feed;
 
     /// An icon fetcher that finds nothing.
     struct NoIcons;
@@ -721,6 +723,17 @@ mod tests {
         let commands = vec![SyncCommand::AddFeed("https://0.example/feed".into())];
         let seen = seen_with(store_with_feeds(1), CountingFetcher::default(), commands, 1).await;
         assert_eq!(runs(&seen).len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn add_feed_fetches_a_url_with_white_space_around_it() {
+        for typed in ["https://new.example/feed ", " https://new.example/feed", "\thttps://new.example/feed\r\n"] {
+            let store = SqliteStore::open_in_memory().unwrap();
+            add_feed(typed, None, &store).unwrap();
+            let commands = vec![SyncCommand::AddFeed(typed.into())];
+            let seen = seen_with(store, CountingFetcher::default(), commands, 1).await;
+            assert_eq!(runs(&seen), [2, 2], "{typed:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
