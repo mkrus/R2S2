@@ -35,10 +35,6 @@ Each gap below is known and open.
   - The title of the article view with a link.
   - The star in a row, the Starred row and the Star button.
   - The ring, the tint and the dim of a feed drag.
-- The screenshots in `docs/screenshots/` show the window as it was before the unread filter, the article polish and the stars.
-  The old toolbar has a Mark All Read button, and the old headers have one line.
-  The old article list has a square selected row, and the old article title has no link look.
-  The old sidebar has no Starred row, the old rows have no star, and the old article view has no Star button.
 - Tooltip colors come from the style.
   The contrast of the rendered tooltip is not checked.
   `docs/design/main-window-cleanup/README.md` measured a drawing of it.
