@@ -11,7 +11,7 @@ thread_local! {
 }
 
 /// Builds the real window under the testing backend, with no event loop.
-/// The pane width model and the colors are connected, as in the app.
+/// The pane width model, the colors and the drag text are connected, as in the app.
 /// A test can build more than one window.
 pub fn new_window() -> AppWindow {
     if !BACKEND_READY.replace(true) {
@@ -20,6 +20,7 @@ pub fn new_window() -> AppWindow {
     let window = AppWindow::new().expect("the window builds");
     crate::app::connect_layout(&window);
     crate::app::connect_colors(&window);
+    crate::app::connect_drag(&window);
     window
 }
 
@@ -117,6 +118,37 @@ pub fn count_steps(window: &AppWindow) -> std::rc::Rc<std::cell::Cell<u32>> {
         move |_| steps.set(steps.get() + 1)
     });
     steps
+}
+
+/// The pointer shape that the window shows, as the name of the built-in cursor.
+pub fn cursor_name(window: &AppWindow) -> String {
+    i_slint_backend_testing::access_testing_window(window.window(), |w| format!("{:?}", w.mouse_cursor()))
+}
+
+/// Moves the pointer with the left button held, as the next step of a drag.
+pub fn pointer_move(window: &AppWindow, x: f32, y: f32) {
+    window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+    i_slint_backend_testing::mock_elapsed_time(20);
+}
+
+/// Releases the left button.
+pub fn pointer_release(window: &AppWindow, x: f32, y: f32) {
+    window.window().dispatch_event(slint::platform::WindowEvent::PointerReleased {
+        position: slint::LogicalPosition::new(x, y),
+        button: PointerEventButton::Left,
+    });
+    i_slint_backend_testing::mock_elapsed_time(20);
+}
+
+/// Presses the left button, and moves 20 pixels down past the drag threshold.
+/// An in-window drag starts, with the pointer at the end of that move.
+pub fn start_drag(window: &AppWindow, x: f32, y: f32) {
+    window.window().dispatch_event(slint::platform::WindowEvent::PointerPressed {
+        position: slint::LogicalPosition::new(x, y),
+        button: PointerEventButton::Left,
+    });
+    i_slint_backend_testing::mock_elapsed_time(20);
+    pointer_move(window, x, y + 20.0);
 }
 
 /// Closes the menu that is open, if there is one.
@@ -6216,5 +6248,36 @@ mod tests {
         press_key(&window, "j");
 
         assert_eq!(steps.get(), 1);
+    }
+
+    #[test]
+    fn no_tooltip_shows_while_a_drag_runs_and_it_shows_again_after_it() {
+        let window = new_window();
+        window.set_sidebar_width(180.0);
+        let long = FeedListItem {
+            title: "A feed title that is much too long for the sidebar".into(),
+            url: "https://long.example/feed".into(),
+            ..feed_row(3, 5, &[(5, "News"), (-1, "Unfiled")])
+        };
+        window.set_feed_items(ModelRc::new(VecModel::from(vec![long, row_of(SidebarKind::Folder, 5, "News", 0)])));
+        show(&window);
+        let row = by_id(&window, "FeedList::main-area").remove(0);
+        let at = center(&row);
+        hover(&window, &row);
+        assert!(tooltip_texts(&window).is_some(), "the cut title has a tooltip");
+        unhover(&window);
+
+        crate::ui_test::start_drag(&window, at.x, at.y);
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: at,
+            delta_x: 0.0,
+            delta_y: 0.0,
+        });
+        i_slint_backend_testing::mock_elapsed_time(3_000);
+        assert!(tooltip_texts(&window).is_none(), "no tooltip during the drag");
+
+        crate::ui_test::pointer_release(&window, 700.0, 400.0);
+        hover(&window, &row);
+        assert!(tooltip_texts(&window).is_some(), "the tooltip is back after the drag");
     }
 }

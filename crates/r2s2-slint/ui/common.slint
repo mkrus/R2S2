@@ -17,6 +17,13 @@ export global Sel {
     out property <color> link: Palette.accent-background.mix(Palette.foreground, 0.7);
 }
 
+export global DragApi {
+    // Rust implements it in `app.rs`: a transfer that holds the text.
+    pure callback text-to-transfer(string) -> data-transfer;
+    // Rust implements it in `app.rs`: true when the transfer comes from `text-to-transfer`.
+    pure callback is-own-transfer(data-transfer) -> bool;
+}
+
 // The centered text over a list that has no rows.
 export component Placeholder inherits Text {
     wrap: word-wrap;

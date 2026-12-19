@@ -7,7 +7,7 @@ import { Toolbar } from "toolbar.slint";
 export { AddFeedDialog } from "add_feed_dialog.slint";
 export { RenameFolderDialog } from "rename_folder_dialog.slint";
 export { ConfirmRemoveDialog } from "confirm_remove_dialog.slint";
-export { Sel } from "common.slint";
+export { DragApi, Sel } from "common.slint";
 
 export component AppWindow inherits Window {
     title: "R2S2";
@@ -129,6 +129,11 @@ export component AppWindow inherits Window {
     // Scrolls the sidebar so that the row is fully visible.
     public function show-sidebar-row(row: int) {
         feed-list.show-row(row);
+    }
+
+    // Ends a drag of a feed row, so that a drop moves nothing.
+    public function cancel-drag() {
+        feed-list.cancel-drag();
     }
 
     // ── Article list ──────────────────────────────────────────────────────────
@@ -420,6 +425,15 @@ export component AppWindow inherits Window {
     scope := FocusScope {
         focus-on-tab-navigation: false;
 
+        // Takes Escape only while a feed row is dragged, so a menu or a dialog keeps it otherwise.
+        KeyBinding {
+            keys: @keys(Escape);
+            enabled: feed-list.dragged-feed-id >= 0;
+            activated => {
+                root.cancel-drag();
+            }
+        }
+
         KeyBinding {
             keys: @keys(N);
             activated => {
@@ -654,6 +668,9 @@ export component AppWindow inherits Window {
                             root.remove-feed(id);
                         }
                         move-feed(id, folder) => {
+                            root.move-feed(id, folder);
+                        }
+                        feed-moved(id, folder) => {
                             root.move-feed(id, folder);
                         }
                     }

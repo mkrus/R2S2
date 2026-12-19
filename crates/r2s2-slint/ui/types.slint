@@ -30,6 +30,9 @@ export struct FeedListItem {
     folder-id: int,
     // The folders that a feed row can move to, as the Edit menu lists them.
     move-targets: [MoveTarget],
+    // The stored URL of a feed row, which the drag carries as text.
+    // It is empty for the other rows.
+    url: string,
 }
 
 // Article row in the article list.

@@ -1,6 +1,6 @@
 import { FeedListItem, SidebarKind } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
-import { Sel, Placeholder } from "common.slint";
+import { DragApi, Sel, Placeholder } from "common.slint";
 import { PaneHeader } from "pane_header.slint";
 import { SiteIcon } from "site_icon.slint";
 
@@ -27,9 +27,45 @@ export component FeedList {
     callback rename-folder(int, string);
     callback remove-feed(int);
     callback move-feed(int, int);
+    // A feed row dropped on a folder: the feed id and the folder id.
+    callback feed-moved(int, int);
+
+    // The feed row that a drag started on, or -1 while no drag runs.
+    // The drop uses these, never the dropped text.
+    @testable out property <int> dragged-feed-id: -1;
+    @testable out property <int> dragged-source-id: -1;
+    @testable out property <int> dragged-folder-id: -2;
+
+    // Forgets the drag, so that no row accepts a drop until the next drag starts.
+    public function cancel-drag() {
+        root.dragged-feed-id = -1;
+        root.dragged-source-id = -1;
+        root.dragged-folder-id = -2;
+    }
 
     public function show-row(row: int) {
         list.ensure-row-visible(row, ScrollBehavior.instant);
+    }
+
+    // The row under a y of the list area, or -1.
+    // The 6 pixels above the first row and the scroll offset of the list are part of the mapping.
+    function row-at(y: length) -> int {
+        if (y < 6px) {
+            return -1;
+        }
+        let row = Math.floor((y - 6px - list.content-y) / 32px);
+        return row >= 0 && row < root.items.length ? row : -1;
+    }
+
+    // A folder row, or a feed row, of the source of the dragged feed, other than the folder that holds it.
+    function accepts(row: int) -> bool {
+        if (row < 0 || root.dragged-feed-id < 0) {
+            return false;
+        }
+        let target = root.items[row];
+        return (target.kind == SidebarKind.folder || target.kind == SidebarKind.feed) &&
+               target.source-id == root.dragged-source-id &&
+               target.folder-id != root.dragged-folder-id;
     }
 
     function toggle(item: FeedListItem) {
@@ -74,6 +110,8 @@ export component FeedList {
                         // The local source (id 1) can't be removed, and the Starred row has no menu.
                         @testable out property <bool> has-context-menu: !(item.kind == SidebarKind.source && item.id == 1) && item.kind != SidebarKind.starred;
                         @testable out property <int> title-weight: item.kind == SidebarKind.source ? 800 : 400;
+                        @testable out property <bool> drag-moves-only: drag-area.allow-move && !drag-area.allow-copy && !drag-area.allow-link;
+                        @testable out property <bool> drag-has-image: drag-area.drag-image.width > 0;
                         @testable out property <length> title-size: item.kind == SidebarKind.source ? 14px : 13px;
 
                         // A source or a folder row has a chevron.
@@ -142,125 +180,167 @@ export component FeedList {
                                 }
                             }
 
-                            Rectangle {
-                                // Selects a feed, folder or source, and also toggles a source.
-                                // It covers the whole row, the strip left of the chevron included.
-                                main-area := TouchArea {
-                                    clicked => {
-                                        if (item.kind == SidebarKind.source) {
-                                            root.source-selected(item.id);
-                                            root.source-toggled(item.id);
-                                        }
-                                        else if (item.kind == SidebarKind.folder) { root.folder-selected(item.source-id, item.id); }
-                                        else if (item.kind == SidebarKind.starred) { root.starred-selected(); }
-                                        else { root.feed-selected(item.id); }
+                            // Only a feed row drags, and a click or a right click still reaches the row.
+                            drag-area := DragArea {
+                                enabled: item.kind == SidebarKind.feed;
+                                allow-move: true;
+                                data: DragApi.text-to-transfer(item.url);
+                                changed dragging => {
+                                    if (self.dragging) {
+                                        root.dragged-feed-id = item.id;
+                                        root.dragged-source-id = item.source-id;
+                                        root.dragged-folder-id = item.folder-id;
                                     }
                                 }
+                                drag-finished(action) => {
+                                    root.cancel-drag();
+                                }
+                                Rectangle {
+                                    // Selects a feed, folder or source, and also toggles a source.
+                                    // It covers the whole row, the strip left of the chevron included.
+                                    main-area := TouchArea {
+                                        // A scroll can drop the dragged row and its drag state with it.
+                                        // The left button is down during a drag, so a new left press means that the drag is over.
+                                        pointer-event(event) => {
+                                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.dragged-feed-id >= 0) {
+                                                root.cancel-drag();
+                                            }
+                                        }
+                                        clicked => {
+                                            if (item.kind == SidebarKind.source) {
+                                                root.source-selected(item.id);
+                                                root.source-toggled(item.id);
+                                            }
+                                            else if (item.kind == SidebarKind.folder) { root.folder-selected(item.source-id, item.id); }
+                                            else if (item.kind == SidebarKind.starred) { root.starred-selected(); }
+                                            else { root.feed-selected(item.id); }
+                                        }
+                                    }
 
-                                HorizontalLayout {
-                                    padding-left: row.content-x;
-                                    padding-right: 12px;
-                                    spacing: 0px;
+                                    HorizontalLayout {
+                                        padding-left: row.content-x;
+                                        padding-right: 12px;
+                                        spacing: 0px;
 
-                                    // The chevron slot and the 4 pixel gap after it. The chevron is drawn below.
-                                    // The Starred row keeps the slot empty.
-                                    if item.kind != SidebarKind.feed : Rectangle {
-                                        width: 28px;
-                                    }
-                                    if item.kind == SidebarKind.starred : Rectangle {
-                                        width: 24px;
-                                        starred-tile := SiteIcon {
-                                            x: 0px;
-                                            y: (parent.height - self.height) / 2;
-                                            width: 20px;
-                                            height: 20px;
-                                            radius: 5px;
-                                            glyph: @image-url("icons/lucide/star-filled.svg");
-                                            glyph-ratio: 0.7;
-                                            on-accent: row.is-selected && root.has-focus;
-                                            on-selection: row.is-selected && !root.has-focus;
+                                        // The chevron slot and the 4 pixel gap after it. The chevron is drawn below.
+                                        // The Starred row keeps the slot empty.
+                                        if item.kind != SidebarKind.feed : Rectangle {
+                                            width: 28px;
                                         }
-                                    }
-                                    if item.kind == SidebarKind.folder : Rectangle {
-                                        width: 24px;
-                                        folder-icon := Image {
+                                        if item.kind == SidebarKind.starred : Rectangle {
+                                            width: 24px;
+                                            starred-tile := SiteIcon {
+                                                x: 0px;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 20px;
+                                                height: 20px;
+                                                radius: 5px;
+                                                glyph: @image-url("icons/lucide/star-filled.svg");
+                                                glyph-ratio: 0.7;
+                                                on-accent: row.is-selected && root.has-focus;
+                                                on-selection: row.is-selected && !root.has-focus;
+                                            }
+                                        }
+                                        if item.kind == SidebarKind.folder : Rectangle {
+                                            width: 24px;
+                                            folder-icon := Image {
+                                                accessible-role: none;
+                                                source: @image-url("icons/lucide/folder.svg");
+                                                colorize: row.folder-icon-color;
+                                                image-fit: contain;
+                                                width: 20px;
+                                                height: 20px;
+                                                x: 0px;
+                                                y: (parent.height - self.height) / 2;
+                                            }
+                                        }
+                                        // The icon and its 4 pixel gap to the title.
+                                        if item.kind == SidebarKind.feed : Rectangle {
+                                            width: 24px;
+                                            feed-icon := SiteIcon {
+                                                x: 0px;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 20px;
+                                                height: 20px;
+                                                radius: 5px;
+                                                has-icon: item.has-icon;
+                                                source: item.icon;
+                                                on-accent: row.is-selected && root.has-focus;
+                                                on-selection: row.is-selected && !root.has-focus;
+                                            }
+                                        }
+                                        title := Text {
                                             accessible-role: none;
-                                            source: @image-url("icons/lucide/folder.svg");
-                                            colorize: row.folder-icon-color;
-                                            image-fit: contain;
-                                            width: 20px;
-                                            height: 20px;
-                                            x: 0px;
-                                            y: (parent.height - self.height) / 2;
-                                        }
-                                    }
-                                    // The icon and its 4 pixel gap to the title.
-                                    if item.kind == SidebarKind.feed : Rectangle {
-                                        width: 24px;
-                                        feed-icon := SiteIcon {
-                                            x: 0px;
-                                            y: (parent.height - self.height) / 2;
-                                            width: 20px;
-                                            height: 20px;
-                                            radius: 5px;
-                                            has-icon: item.has-icon;
-                                            source: item.icon;
-                                            on-accent: row.is-selected && root.has-focus;
-                                            on-selection: row.is-selected && !root.has-focus;
-                                        }
-                                    }
-                                    title := Text {
-                                        accessible-role: none;
-                                        text: item.title;
-                                        font-weight: row.title-weight;
-                                        font-size: row.title-size;
-                                        horizontal-stretch: 1;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        color: row.title-color;
-                                    }
-                                    // The count keeps its width and an 8 pixel gap, and only the title is cut.
-                                    count-box := Rectangle {
-                                        width: item.unread-count > 0 ? count.preferred-width + 8px : 0px;
-                                        count := Text {
-                                            accessible-role: none;
-                                            x: 8px;
-                                            visible: item.unread-count > 0;
-                                            text: "\{item.unread-count}";
-                                            font-size: 12px;
+                                            text: item.title;
+                                            font-weight: row.title-weight;
+                                            font-size: row.title-size;
+                                            horizontal-stretch: 1;
                                             vertical-alignment: center;
-                                            color: row.count-color;
+                                            overflow: elide;
+                                            color: row.title-color;
+                                        }
+                                        // The count keeps its width and an 8 pixel gap, and only the title is cut.
+                                        count-box := Rectangle {
+                                            width: item.unread-count > 0 ? count.preferred-width + 8px : 0px;
+                                            count := Text {
+                                                accessible-role: none;
+                                                x: 8px;
+                                                visible: item.unread-count > 0;
+                                                text: "\{item.unread-count}";
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                color: row.count-color;
+                                            }
                                         }
                                     }
-                                }
 
-                                // A source or folder row only. A feed row and the Starred row have no chevron.
-                                if row.has-chevron : chevron := TouchArea {
-                                    x: row.content-x;
-                                    width: 24px;
-                                    clicked => {
-                                        root.toggle(item);
-                                    }
-                                    chevron-icon := Image {
-                                        accessible-role: none;
-                                        source: item.is-expanded ? @image-url("icons/lucide/chevron-down.svg") : @image-url("icons/lucide/chevron-right.svg");
-                                        colorize: row.chevron-color;
-                                        image-fit: contain;
-                                        width: 14px;
-                                        height: 14px;
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
+                                    // A source or folder row only. A feed row and the Starred row have no chevron.
+                                    if row.has-chevron : chevron := TouchArea {
+                                        x: row.content-x;
+                                        width: 24px;
+                                        clicked => {
+                                            root.toggle(item);
+                                        }
+                                        chevron-icon := Image {
+                                            accessible-role: none;
+                                            source: item.is-expanded ? @image-url("icons/lucide/chevron-down.svg") : @image-url("icons/lucide/chevron-right.svg");
+                                            colorize: row.chevron-color;
+                                            image-fit: contain;
+                                            width: 14px;
+                                            height: 14px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                        }
                                     }
                                 }
                             }
                         }
 
                         // The last child, so that it sees the pointer before the touch areas.
-                        // It shows the full title when the row is too narrow for it.
-                        if title.preferred-width > title.width : Tooltip {
+                        // It shows the full title when the row is too narrow for it, and not during a drag.
+                        if title.preferred-width > title.width && root.dragged-feed-id < 0 : Tooltip {
                             text: @markdown("\{item.title}");
                         }
                     }
+                }
+            }
+
+            // Over the list, so that one area serves every row, and a rebuild of the rows cannot destroy it during a drop.
+            // It takes no click: only a drag reaches it.
+            DropArea {
+                can-drop(event) => {
+                    DragApi.is-own-transfer(event.data) && root.accepts(root.row-at(event.position.y)) ? DragAction.move : DragAction.none
+                }
+                dropped(event) => {
+                    let row = root.row-at(event.position.y);
+                    if (!DragApi.is-own-transfer(event.data) || !root.accepts(row)) {
+                        return DragAction.none;
+                    }
+                    let feed = root.dragged-feed-id;
+                    let folder = root.items[row].folder-id;
+                    root.cancel-drag();
+                    root.feed-moved(feed, folder);
+                    return DragAction.move;
                 }
             }
         }

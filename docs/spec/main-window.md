@@ -368,7 +368,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   If that source itself is selected, the selection clears.
   A selected folder or feed of that source stays selected.
 - A move sets the folder of the feed, and the store keeps it.
-  The Move to Folder menus, in the Edit menu and in the context menu of a feed row, move a feed to a folder of its own source, or to the "Unfiled" folder.
+  A drop on a folder row, and the Move to Folder menus in the Edit menu and in the context menu of a feed row, move a feed to a folder of its own source, or to the "Unfiled" folder.
   A move to a folder other than "Unfiled" sets `folder_id` to that folder.
   A move to the "Unfiled" folder sets `folder_id` to none.
   A move across sources is refused.
@@ -382,7 +382,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The sidebar shows the "Unfiled" folder while it has feeds.
   So its row appears when a feed moves into it, and disappears when the last feed leaves it.
   A folder other than "Unfiled" that loses its last feed keeps its row.
-  A move to a collapsed folder expands it, by the Move to Folder menus.
+  A move to a collapsed folder expands it, by a drop and by the Move to Folder menus.
   The app saves the expanded state as a click on the chevron does.
   The "Unfiled" folder never collapses, because the sidebar builds it expanded every time.
   So a move to it needs no expand rule.
@@ -474,6 +474,29 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The icon of a feed row keeps its own colors.
 - While another pane is the focused pane, the selected row shows on gray.
   Its title is in the text color, and its unread count, chevron and folder icon are in the secondary text color.
+- A feed row can be dragged onto a folder to move the feed there.
+  Only a feed row starts a drag.
+  A source row, a folder row, the row of the "Unfiled" folder and the Starred row do not.
+  The drag allows move only, and has no image.
+  The drag carries the full stored URL of the feed as text, unchanged, query string included.
+  The targets are a folder row of the source of the feed, the "Unfiled" row of that source while it shows, and a feed row inside such a folder.
+  A drop on a feed row counts as a drop on its folder.
+  The folder that holds the feed, its feed rows and the dragged row are not targets.
+  A source row, the Starred row and any row of another source are not targets.
+  A drop on a refused row, outside a target, or after Escape, changes nothing.
+  The toolkit shows its no-drop pointer over a refused row and outside an accepting row.
+  The app accepts a drop only while a drag of its own sidebar runs, and only when the dropped data carries the mark of the app.
+  So a drop from another app is refused, also when its text is a feed URL.
+  The move uses the row where the drag started, and never the dropped text.
+  A drop on a collapsed folder expands it.
+  A drag does not select the row, does not close the open article and does not move the pane focus.
+  No tooltip shows while a drag runs.
+  The sidebar does not scroll by itself while a drag runs.
+  A scroll that the user makes does not end the drag, also when it scrolls the dragged row out of view.
+  Escape ends the drag, also with the body text of the article view having had the focus.
+  The drag also ends when a sidebar action reloads the rows: Mark All Read, a toggle of a folder or a source, a removal, a rename, Add Feed and an OPML import.
+  After a scroll hid the dragged row and the drag ended outside a target, a press of the left button on a sidebar row ends the old drag state.
+  Until then, no cut-title tooltip shows.
 
 ### Article list
 
