@@ -16,6 +16,8 @@ pub struct ActionInputs {
     pub article_has_link: bool,
     /// True when the open article has a row in the list, and an unread row follows it.
     pub open_unread_below: bool,
+    /// True when the open article has a feed with an unread article.
+    pub open_feed_unread: bool,
 }
 
 /// Whether an action can run, and why not.
@@ -51,6 +53,7 @@ pub struct Actions {
     pub mark_unread: ActionState,
     pub mark_below: ActionState,
     pub select_in_sidebar: ActionState,
+    pub mark_feed_read: ActionState,
     pub remove_feed: ActionState,
     pub move_feed: ActionState,
     pub rename_folder: ActionState,
@@ -88,6 +91,7 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
         mark_unread: ActionState::when(inputs.selected_article.is_some()),
         mark_below: ActionState::when(inputs.open_unread_below),
         select_in_sidebar: ActionState::when(inputs.selected_article.is_some()),
+        mark_feed_read: ActionState::when(inputs.open_feed_unread),
         remove_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
         move_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
         rename_folder: ActionState::when(
@@ -118,6 +122,7 @@ mod tests {
             selected_article: None,
             article_has_link: false,
             open_unread_below: false,
+            open_feed_unread: false,
         }
     }
 
@@ -165,6 +170,7 @@ mod tests {
             selected_article: _,
             article_has_link: _,
             open_unread_below: _,
+            open_feed_unread: _,
         } = inputs();
         let on = actions(&with_selection(Selection::Feed(1)));
         assert!(on.remove_feed.enabled);
@@ -212,6 +218,17 @@ mod tests {
         assert_eq!(off.reason, "");
 
         let on = actions(&ActionInputs { selected_article: Some(4), ..inputs() }).select_in_sidebar;
+        assert!(on.enabled);
+        assert_eq!(on.reason, "");
+    }
+
+    #[test]
+    fn mark_feed_read_follows_the_unread_feed_input_and_gives_no_reason() {
+        let off = actions(&ActionInputs { selected_article: Some(4), ..inputs() }).mark_feed_read;
+        assert!(!off.enabled);
+        assert_eq!(off.reason, "");
+
+        let on = actions(&ActionInputs { selected_article: Some(4), open_feed_unread: true, ..inputs() }).mark_feed_read;
         assert!(on.enabled);
         assert_eq!(on.reason, "");
     }
@@ -383,6 +400,7 @@ mod tests {
             selected_article: Some(2),
             article_has_link: true,
             open_unread_below: false,
+            open_feed_unread: false,
             ..inputs()
         };
         let a = actions(&all_on);

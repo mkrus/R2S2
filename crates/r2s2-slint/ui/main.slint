@@ -206,6 +206,7 @@ export component AppWindow inherits Window {
     callback toggle-read-of(int);
     callback mark-below-read(int);
     callback select-feed-in-sidebar(int);
+    callback mark-feed-read(int);
     callback import-opml();
     callback quit();
     callback refresh-all();
@@ -224,6 +225,7 @@ export component AppWindow inherits Window {
     in property <ActionState> mark-unread-action;
     in property <ActionState> mark-below-action;
     in property <ActionState> select-in-sidebar-action;
+    in property <ActionState> mark-feed-read-action;
     // The name of the feed of the open article, or empty with none open.
     in property <string> article-feed-name;
     // The index of the last unread row of the article list, or -1 with none.
@@ -459,6 +461,14 @@ export component AppWindow inherits Window {
                 enabled: root.select-in-sidebar-action.enabled;
                 activated => {
                     root.select-feed-in-sidebar(root.selected-article-id);
+                }
+            }
+
+            MenuItem {
+                title: root.article-feed-name == "" ? "Mark All Read in Feed" : "Mark All Read in “\{root.article-feed-name}”";
+                enabled: root.mark-feed-read-action.enabled;
+                activated => {
+                    root.mark-feed-read(root.selected-article-id);
                 }
             }
         }
@@ -775,6 +785,9 @@ export component AppWindow inherits Window {
                     }
                     select-feed-in-sidebar(id) => {
                         root.select-feed-in-sidebar(id);
+                    }
+                    mark-feed-read(id) => {
+                        root.mark-feed-read(id);
                     }
                     mark-all-read => {
                         root.mark-all-read();

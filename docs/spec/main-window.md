@@ -151,13 +151,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It lists the folders of the source of its own row.
   Choosing an entry moves the feed of that row, with the rules of a move in the Sidebar section.
 - View holds the sidebar item (Control+Alt+S), the filter item (Control+Shift+H), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
-- Article holds Next Unread (N), Mark All Read (L), Open in Browser (O), Star (S) and Mark as Unread (U), then a separator, Mark Below as Read and Select “<feed>” in Sidebar.
+- Article holds Next Unread (N), Mark All Read (L), Open in Browser (O), Star (S) and Mark as Unread (U), then a separator, Mark Below as Read, Select “<feed>” in Sidebar and Mark All Read in “<feed>”.
   N, L, O, S and U are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
   N, L, O, S and U do not fire while a text field of a dialog has focus.
-  Mark Below as Read and Select “<feed>” in Sidebar have no key.
+  Mark Below as Read, Select “<feed>” in Sidebar and Mark All Read in “<feed>” have no key.
 - Each action appears in one menu.
   Star and Mark as Unread also appear in the context menu of an article row.
-  Mark Below as Read and Select “<feed>” in Sidebar appear in the Article menu and in the context menu of an article row, as Move to Folder does.
+  Mark Below as Read, Select “<feed>” in Sidebar and Mark All Read in “<feed>” appear in the Article menu and in the context menu of an article row, as Move to Folder does.
 - The sidebar item is one item with no check mark.
   Its title is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
 - The Star item has no check mark.
@@ -230,7 +230,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Actions
 
 - The menus, the toolbar, the list header and the context menu of an article row offer only these actions.
-  Add Feed, Import OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
+  Add Feed, Import OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
   Search is not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
@@ -262,6 +262,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   In the context menu it acts on the row that the menu opened on, and does not change the selection.
   A disabled item shows no reason, as the line "No menu item and no status line shows the reason" says for every menu item.
 - Mark All Read is disabled only when nothing is selected.
+  That line is about the Mark All Read item.
+  "Mark All Read in “<feed>”" is a separate action with its own rules.
 - Mark All Read marks the articles of the selection as read.
   Its articles for the Starred row are every article that the list shows, as the Article list section says.
   It then selects the next sidebar row of the same kind with unread articles: a folder after a folder, a source after a source, a feed after a feed.
@@ -634,9 +636,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It marks the open article read.
   Mark as Read on the row also marks an article read that Mark as Unread set unread.
   Mark Below as Read does the same for an article below the clicked row.
+  "Mark All Read in “<feed>”" does the same for an article of that feed.
 - A right-click on an article row opens a context menu at the pointer.
   It holds "Mark as Unread" or "Mark as Read", then "Star" or "Unstar", then "Mark Below as Read".
-  A separator follows, and then "Select “<feed>” in Sidebar".
+  A separator follows, and then "Select “<feed>” in Sidebar", then "Mark All Read in “<feed>”".
   "<feed>" is the feed name of the row: the feed title, or the feed URL while the feed has no title.
   "Mark as Unread" shows on a read row, and "Mark as Read" on an unread row.
   "Star" shows on a row that is not starred, and "Unstar" on a starred row.
@@ -687,6 +690,20 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The Article menu has the same item, and it acts on the open article.
   Its title is "Select Feed in Sidebar" while no article is open, and it is disabled then.
   With an article open, it holds the quoted feed name of that article, and it is enabled.
+- "Mark All Read in “<feed>”" marks every article of that feed as read, also those that the list does not show.
+  It never jumps.
+  It changes no selection, no open article, no filter state and no focused pane, also when that feed is the selected row.
+  Its rows stay in the list, shown as read.
+  The open article becomes read when it belongs to that feed.
+  The unread counts change at once: the feed, its folder, its source, the total, the Starred row, and the header count of the list.
+  The Starred count and the header count change only for the articles that count there.
+  An unstarred row that stays in the Starred list is not counted.
+  The item is disabled when the unread count of the feed is zero.
+  The Mark All Read item of the Article menu, its header button and L keep the rules of the Actions section.
+  The Article menu has the same item, and it acts on the open article.
+  Its title is "Mark All Read in Feed" while no article is open, and it is disabled then.
+  With an article open, it holds the quoted feed name of that article.
+  It is disabled when the unread count of that feed is zero.
 - The Starred row acts as a feed row.
   The list shows all starred articles by default, and the filter button and the filter item work on its list.
   Each selection of the row sets the default again.
@@ -1149,16 +1166,6 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   An item that acts on an article acts on the article of that row, and not on the open article.
   When the row is the open row, the same rules hold, and the article stays open.
   So "Mark as Unread" on the open row leaves it open and unread, as the Article list section says.
-- **Not built**: "Mark All Read in “<feed>”" marks every article of that feed as read, also those that the list does not show (issue #11).
-  It never jumps.
-  It changes no selection, no open article, no filter state and no focused pane, also when that feed is the selected row.
-  Its rows stay in the list, shown as read.
-  The open article becomes read when it belongs to that feed.
-  The unread counts change at once: the feed, its folder, its source, the total, the Starred row, and the header count of the list.
-  The Starred count and the header count change only for the articles that count there.
-  An unstarred row that stays in the Starred list is not counted.
-  The item is disabled when the unread count of the feed is zero.
-  The Mark All Read item of the Article menu, its header button and L keep the rules of the Actions section.
 - **Not built**: "Open in Browser" in the context menu does what the Article menu item does, on the article of the row (issue #11).
   It uses the same link check as a click on a link in the body.
   It stays enabled for a link that fails the check.

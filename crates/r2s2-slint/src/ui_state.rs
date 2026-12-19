@@ -103,6 +103,7 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_mark_unread_action(window_action(a.mark_unread));
     window.set_mark_below_action(window_action(a.mark_below));
     window.set_select_in_sidebar_action(window_action(a.select_in_sidebar));
+    window.set_mark_feed_read_action(window_action(a.mark_feed_read));
     window.set_remove_feed_action(window_action(a.remove_feed));
     window.set_move_feed_action(window_action(a.move_feed));
     window.set_rename_folder_action(window_action(a.rename_folder));
@@ -146,6 +147,7 @@ fn set_move_targets(window: &AppWindow, targets: Vec<MoveTarget>) {
 /// Call it after every change that can alter what an action depends on,
 /// or what a header or a placeholder shows.
 pub fn refresh(window: &AppWindow, state: &AppState) {
+    state.sync_unread_feeds();
     apply(window, &ui_state(state));
     apply_pane_texts(window, &state.pane_texts());
     window.set_list_show_icons(shows_feed_icons(&state.action_inputs().selection));
@@ -188,6 +190,7 @@ mod tests {
             selected_article: None,
             article_has_link: false,
             open_unread_below: false,
+            open_feed_unread: false,
         };
         apply(&window, &ui(inputs.clone()));
         assert!(window.get_sync_running());
@@ -212,6 +215,7 @@ mod tests {
                 selected_article: Some(3),
                 article_has_link: false,
                 open_unread_below: false,
+                open_feed_unread: false,
             }),
         );
 
@@ -239,6 +243,7 @@ mod tests {
             selected_article: Some(3),
             article_has_link: false,
             open_unread_below,
+            open_feed_unread: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -261,6 +266,7 @@ mod tests {
             selected_article,
             article_has_link: false,
             open_unread_below: false,
+            open_feed_unread: false,
         };
 
         apply(&window, &ui(inputs(Some(3))));
@@ -269,6 +275,29 @@ mod tests {
 
         apply(&window, &ui(inputs(None)));
         let action = window.get_select_in_sidebar_action();
+        assert_eq!((action.enabled, action.reason.to_string()), (false, String::new()));
+    }
+
+    #[test]
+    fn apply_copies_the_mark_feed_read_action_to_its_property() {
+        let window = ui_test::new_window();
+        let inputs = |open_feed_unread| ActionInputs {
+            selection: Selection::Feed(1),
+            sync_running: false,
+            any_unread: true,
+            starred_unread: 0,
+            selected_article: Some(3),
+            article_has_link: false,
+            open_unread_below: false,
+            open_feed_unread,
+        };
+
+        apply(&window, &ui(inputs(true)));
+        let action = window.get_mark_feed_read_action();
+        assert_eq!((action.enabled, action.reason.to_string()), (true, String::new()));
+
+        apply(&window, &ui(inputs(false)));
+        let action = window.get_mark_feed_read_action();
         assert_eq!((action.enabled, action.reason.to_string()), (false, String::new()));
     }
 
@@ -283,6 +312,7 @@ mod tests {
             selected_article: None,
             article_has_link: false,
             open_unread_below: false,
+            open_feed_unread: false,
         };
         assert!(!window.get_unread_only());
 
@@ -328,6 +358,7 @@ mod tests {
             selected_article: Some(3),
             article_has_link: false,
             open_unread_below: false,
+            open_feed_unread: false,
         };
 
         assert_eq!(
@@ -353,6 +384,7 @@ mod tests {
             selected_article: Some(3),
             article_has_link: true,
             open_unread_below: false,
+            open_feed_unread: false,
         };
 
         apply(&window, &ui(inputs));

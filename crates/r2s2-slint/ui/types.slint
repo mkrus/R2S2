@@ -55,6 +55,8 @@ export struct ArticleItem {
     has-icon: bool,
     is-read: bool,
     is-starred: bool,
+    // True while the feed of the article has an unread article.
+    feed-has-unread: bool,
 }
 
 // Whether an action can run, and why not.
