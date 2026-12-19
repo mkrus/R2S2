@@ -17,6 +17,13 @@ export global Sel {
     out property <color> link: Palette.accent-background.mix(Palette.foreground, 0.7);
 }
 
+export global ListBar {
+    // How far a list is wider than its pane, so that the scrollbar sits in the gap left of the pane line.
+    // The Fluent bar puts its 2 pixel thumb 4 pixels in from the list edge.
+    // That puts the thumb 3 pixels from the selection and 3 pixels from the line.
+    out property <length> overhang: 3px;
+}
+
 export global DragApi {
     // Rust implements it in `app.rs`: a transfer that holds the text.
     pure callback text-to-transfer(string) -> data-transfer;

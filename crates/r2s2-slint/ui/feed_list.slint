@@ -1,6 +1,6 @@
 import { FeedListItem, SidebarKind } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
-import { DragApi, Sel, Placeholder } from "common.slint";
+import { DragApi, ListBar, Sel, Placeholder } from "common.slint";
 import { PaneHeader } from "pane_header.slint";
 import { SiteIcon } from "site_icon.slint";
 
@@ -90,7 +90,11 @@ export component FeedList {
             detail: root.header-detail;
         }
 
-        Rectangle {
+        list-area := Rectangle {
+            @testable out property <bool> clips: self.clip;
+            // The list is wider than the pane, and the clip cuts it at the pane edge.
+            clip: true;
+
             // The ring and the tint of the target block, under the rows and cut at the list.
             // The list starts below the 6 pixels that do not scroll.
             mark-area := Rectangle {
@@ -135,6 +139,7 @@ export component FeedList {
                 padding-top: 6px;
 
                 list := ListView {
+                    width: parent.width + ListBar.overhang;
                     accessible-item-count: root.items.length;
 
                     for item[index] in root.items : row := Rectangle {
@@ -179,6 +184,7 @@ export component FeedList {
                         // A source or a folder row has a chevron.
                         property <bool> has-chevron: item.kind == SidebarKind.source || item.kind == SidebarKind.folder;
 
+                        width: root.width;
                         height: 32px;
 
                         accessible-role: list-item;

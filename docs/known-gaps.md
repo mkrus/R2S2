@@ -71,6 +71,13 @@ Each gap below is known and open.
 - On a focused selected row, a site icon shown as the site gives it can lose its contrast against the accent.
   A dark icon is 2.5:1 on the Fluent light accent.
   A white icon is about 1.8:1 on the Fluent dark accent.
+- The place of the list scrollbars rests on the Fluent style: a 14 pixel bar with a 2 pixel thumb, 4 pixels from the bar edge.
+  The tests read the place of the thumb at rest, in both lists.
+  No test reaches the hover look or the cut of the bar at the pane edge on the screen.
+  In another style the bar can be cut at the pane edge, and the position tests fail.
+  With `SLINT_STYLE=cupertino`, the 8 pixel thumb covers 3 pixels of the selection, and the clip cuts 1 pixel of it.
+  With `cosmic`, the clip cuts 3 pixels of the 8 pixel thumb.
+  The `material` style has no `ScrollBar::thumb` element, so the tests find no thumb.
 
 ## Layout
 
@@ -112,6 +119,8 @@ Each gap below is known and open.
   When the row comes back into view during the same drag, it is not dimmed.
 - In a drag inside the window, a wheel scroll ends the mark of the target until the next pointer move.
   A release still drops on the folder under the pointer.
+- During a drag, the scrollbar thumb, drawn over the mark, can cross the 2 pixel ring at the right edge of the pane.
+  At rest the thumb covers 1 pixel of the ring, and a hovered thumb covers more.
 - The drag has no keyboard path.
   The Move to Folder item of the Edit menu and of the context menu is the other way.
 - The drag text is the feed URL.

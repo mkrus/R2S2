@@ -1,6 +1,6 @@
 import { ActionState, ArticleItem, TipText } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
-import { Sel, Placeholder } from "common.slint";
+import { ListBar, Sel, Placeholder } from "common.slint";
 import { PaneHeader } from "pane_header.slint";
 import { HeaderButton, HeaderGroup } from "header_button.slint";
 import { SiteIcon } from "site_icon.slint";
@@ -91,7 +91,11 @@ export component ArticleList {
             }
         }
 
-        Rectangle {
+        list-area := Rectangle {
+            @testable out property <bool> clips: self.clip;
+            // The list is wider than the pane, and the clip cuts it at the pane edge.
+            clip: true;
+
             if root.placeholder != "" : placeholder-text := Placeholder {
                 text: root.placeholder;
                 x: 16px;
@@ -99,6 +103,8 @@ export component ArticleList {
             }
 
             list := ListView {
+                x: 0px;
+                width: parent.width + ListBar.overhang;
                 accessible-item-count: root.items.length;
 
                 for item[index] in root.items : row := Rectangle {
@@ -131,6 +137,7 @@ export component ArticleList {
                     // A starred row with no time and no feed name.
                     property <bool> name-gone: item.is-starred && item.published-at == "" && item.feed-name == "";
 
+                    width: root.width;
                     height: 90px;
 
                     accessible-role: list-item;

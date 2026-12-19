@@ -6785,4 +6785,126 @@ mod tests {
             assert_eq!(window.get_focused_panel(), 2);
         }
     }
+
+    /// The pane, its thumb and its first selection fill.
+    fn pane_bar(window: &AppWindow, pane: &str) -> (ElementHandle, ElementHandle, ElementHandle) {
+        let element = find_by_type(window, pane);
+        let thumb = element.query_descendants().match_id("ScrollBar::thumb").find_first().expect("a thumb");
+        let selection = element.query_descendants().match_id(format!("{pane}::selection")).find_first().expect("a selection");
+        (element, thumb, selection)
+    }
+
+    /// The gaps from the selection to the thumb, and from the thumb to the line of the splitter.
+    fn bar_gaps(window: &AppWindow, pane: &str) -> (f32, f32) {
+        let (pane, thumb, selection) = pane_bar(window, pane);
+        let thumb_left = thumb.absolute_position().x;
+        let thumb_right = thumb_left + thumb.size().width;
+        let selection_right = selection.absolute_position().x + selection.size().width;
+        let line = pane.absolute_position().x + pane.size().width + 2.0;
+        (thumb_left - selection_right, line - thumb_right)
+    }
+
+    #[test]
+    fn the_sidebar_scrollbar_is_centered_between_the_selection_and_the_pane_line() {
+        let window = new_window();
+        let rows: Vec<_> = (0..40).map(|id| row_of(SidebarKind::Feed, id, "Feed", 0)).collect();
+        window.set_feed_items(ModelRc::new(VecModel::from(rows)));
+        window.set_selected_feed_id(1);
+        show(&window);
+        assert_eq!(bar_gaps(&window, "FeedList"), (3.0, 3.0));
+
+        window.set_sidebar_width(400.0);
+        assert_eq!(bar_gaps(&window, "FeedList"), (3.0, 3.0), "at another width");
+    }
+
+    #[test]
+    fn the_article_scrollbar_is_centered_between_the_selection_and_the_pane_line() {
+        let window = new_window();
+        set_articles(&window, (0..40).map(|id| article_row(id, "One", false)).collect());
+        window.set_selected_article_id(1);
+        show(&window);
+        assert_eq!(bar_gaps(&window, "ArticleList"), (3.0, 3.0));
+
+        window.set_article_list_width(400.0);
+        assert_eq!(bar_gaps(&window, "ArticleList"), (3.0, 3.0), "at another width");
+    }
+
+    #[test]
+    fn the_rows_and_selections_keep_the_pane_width_with_a_scrollbar() {
+        let window = new_window();
+        let rows: Vec<_> = (0..40).map(|id| row_of(SidebarKind::Feed, id, "Feed", 0)).collect();
+        window.set_feed_items(ModelRc::new(VecModel::from(rows)));
+        set_articles(&window, (0..40).map(|id| article_row(id, "One", false)).collect());
+        show(&window);
+        for (pane, row_id) in [("FeedList", "FeedList::row"), ("ArticleList", "ArticleList::row")] {
+            let width = find_by_type(&window, pane).size().width;
+            let rows = by_id(&window, row_id);
+            assert!(!rows.is_empty());
+            for row in rows {
+                assert_eq!(row.size().width, width, "{pane} row");
+            }
+            for selection in by_id(&window, &format!("{pane}::selection")) {
+                assert_eq!(selection.size().width, width - 12.0, "{pane} selection");
+            }
+        }
+    }
+
+    #[test]
+    fn each_list_is_3_pixels_wider_than_its_pane_and_is_cut_at_the_pane_edge() {
+        let window = new_window();
+        show(&window);
+        for pane in ["FeedList", "ArticleList"] {
+            let width = find_by_type(&window, pane).size().width;
+            let area = by_id(&window, &format!("{pane}::list-area")).remove(0);
+            assert!(flag(&area, "clips"), "{pane} clips at the pane edge");
+            assert_eq!(area.size().width, width, "{pane} clip");
+        }
+        let lists = by_type(&window, "ListView");
+        let widths: Vec<f32> = lists.iter().map(|list| list.size().width).collect();
+        let panes: Vec<f32> = ["FeedList", "ArticleList"].iter().map(|pane| find_by_type(&window, pane).size().width + 3.0).collect();
+        assert_eq!(widths, panes);
+    }
+
+    #[test]
+    fn dragging_the_thumb_scrolls_each_list() {
+        use slint::platform::{PointerEventButton::Left, WindowEvent};
+        let window = new_window();
+        let rows: Vec<_> = (0..40).map(|id| row_of(SidebarKind::Feed, id, "Feed", 0)).collect();
+        window.set_feed_items(ModelRc::new(VecModel::from(rows)));
+        set_articles(&window, (0..40).map(|id| article_row(id, "One", false)).collect());
+        show(&window);
+        for (pane, row_id) in [("FeedList", "FeedList::row"), ("ArticleList", "ArticleList::row")] {
+            let (_, thumb, _) = pane_bar(&window, pane);
+            let first = || by_id(&window, row_id).remove(0).absolute_position().y;
+            let before = first();
+            let at = slint::LogicalPosition::new(thumb.absolute_position().x + 1.0, thumb.absolute_position().y + 10.0);
+            let w = window.window();
+            w.dispatch_event(WindowEvent::PointerMoved { position: at });
+            w.dispatch_event(WindowEvent::PointerPressed { position: at, button: Left });
+            let to = slint::LogicalPosition::new(at.x, at.y + 60.0);
+            w.dispatch_event(WindowEvent::PointerMoved { position: to });
+            w.dispatch_event(WindowEvent::PointerReleased { position: to, button: Left });
+            assert!(first() < before, "{pane} scrolled");
+        }
+    }
+
+    #[test]
+    fn the_wheel_scrolls_each_list_over_the_thumb() {
+        use slint::platform::WindowEvent;
+        let window = new_window();
+        let rows: Vec<_> = (0..40).map(|id| row_of(SidebarKind::Feed, id, "Feed", 0)).collect();
+        window.set_feed_items(ModelRc::new(VecModel::from(rows)));
+        set_articles(&window, (0..40).map(|id| article_row(id, "One", false)).collect());
+        show(&window);
+        for (pane, row_id) in [("FeedList", "FeedList::row"), ("ArticleList", "ArticleList::row")] {
+            let (_, thumb, _) = pane_bar(&window, pane);
+            let first = || by_id(&window, row_id).remove(0).absolute_position().y;
+            let before = first();
+            let position = slint::LogicalPosition::new(thumb.absolute_position().x + 1.0, thumb.absolute_position().y + 10.0);
+            let w = window.window();
+            w.dispatch_event(WindowEvent::PointerMoved { position });
+            w.dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -40.0 });
+            assert!(first() < before, "{pane} scrolled");
+        }
+    }
 }

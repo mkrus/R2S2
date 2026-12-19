@@ -453,6 +453,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The 6 pixels do not scroll.
   The selected row is a rounded rectangle, 30 pixels high with a radius of 6, inset 6 pixels from the left and right edges of the pane.
   So the selected rows of two neighbours are 2 pixels apart.
+  The scrollbar is centered between the selected row and the line of the splitter on the right of the pane.
+  The 8 pixels between the right edge of the rectangle and that line hold the 2 pixel thumb, with 3 pixels on each side.
+  While the splitter has the focus, its line is 3 pixels wide, and the gap on the right is 2 pixels.
+  The row, the rectangle and the row content keep the width of the pane.
+  The list is 3 pixels wider than the pane and is cut at the pane edge, so the bar sits 3 pixels further right than the Fluent style puts it.
+  While the pointer is on the bar, the Fluent thumb widens to 6 pixels and keeps its right edge, and the bar gets a background, so both cover part of the rectangle.
+  The numbers are those of the Fluent style, which the app builds with.
   Folder rows and feed rows have one font weight.
   The icon sizes are in the "Sizes" table, column A, of `docs/design/feed-icons/README.md`.
 - The Starred row looks as a feed with a star on a tile.
@@ -536,6 +543,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It is one 2 pixel accent ring with a 9 pixel radius, and a 10% accent tint inside, under the rows.
   At the sides, the ring is in the 6 pixel inset, with a 2 pixel gap to the rows.
   At the top and bottom, it is in the 2 pixel gap between two rows, with no gap to the rows.
+  The scrollbar thumb at rest covers 1 pixel of the ring on the right.
   The ring follows the rows as the list scrolls.
   A scroll from the keyboard or from the app moves the mark to the folder under a still pointer, or ends it over a refused row.
   In a drag inside the window, a wheel scroll ends the mark until the next pointer move.
@@ -807,8 +815,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The row content has a left padding of 6 pixels from the row edge.
   The right padding is 12 pixels from the row edge, and the top and bottom padding are 10 pixels.
   The scrollbar has no strip of its own.
-  At rest it sits in the 6 pixel right margin.
-  While the pointer is on the Fluent bar, the bar widens and covers part of the rectangle.
+  It is centered in the 8 pixels between the right edge of the rectangle and the line of the splitter, as in the rule for the selected row of the sidebar.
 - The unread dot sits in a narrow gutter that starts 6 pixels right of the row edge, at the left edge of the rectangle.
   The icon follows the gutter, or the text follows it when the row has no icon.
   A read row keeps the gutter, so the rows line up.
