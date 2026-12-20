@@ -3903,6 +3903,18 @@ mod tests {
         assert_eq!(property(&find_by_type(&window, "ArticleView"), "title-size"), "20");
     }
 
+    #[test]
+    fn the_article_body_is_18_pixels_with_a_line_height_of_1_6() {
+        let window = new_window();
+        window.set_article_has_content(true);
+        // Three paragraphs and the two blank lines between them.
+        window.set_article_body(crate::rich_text::article_body("One\n\nTwo\n\nThree"));
+        show(&window);
+
+        assert_eq!(property(&find_by_type(&window, "ArticleView"), "body-size"), "18");
+        assert_eq!(find_by_id(&window, "ArticleView::body-text").size().height, 5.0 * 1.6 * 18.0);
+    }
+
     /// The column of the article view, at a window width, with the sidebar hidden or not.
     /// Returns the view width, the column width and the space left of the column.
     fn body_column(width: u32, sidebar_visible: bool) -> (f32, f32, f32) {

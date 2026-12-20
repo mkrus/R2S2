@@ -871,6 +871,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The keys of the key scope work while it has focus, as they do for a header button: N, L, O, S, U, J, K and the arrow keys.
   Left Arrow and Right Arrow move the pane focus, and J and K act on the pane that last had focus.
   When the article closes while the button has focus, the keyboard focus goes back to the key scope.
+- The body text is 18 pixels.
+  Its line height is 1.6 times its size, in any font.
 - The body text can be selected.
   A click on a link in the body opens it in the browser, only when the link starts with `https://`, `http://` or `mailto:`, in lower case.
   Any other link opens nothing, and the app logs it.

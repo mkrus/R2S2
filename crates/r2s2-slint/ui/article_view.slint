@@ -14,6 +14,9 @@ export component ArticleView {
     in property <bool> starred: false;
 
     @testable out property <length> title-size: 20px;
+    @testable out property <length> body-size: 18px;
+    // The line height of the body, as a factor of its size.
+    property <float> body-line-height: 1.6;
 
     // The scroll offset, and the farthest it goes down, as positive lengths.
     // The scroll area keeps the offset within them.
@@ -53,6 +56,18 @@ export component ArticleView {
                 font-size: 14px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+            }
+
+            // `line-height-factor` scales the natural line height of the font.
+            // A large size keeps the rounding of `preferred-height` out of that height.
+            // The probe and the body must have the same font family.
+            font-probe := Text {
+                // With a set position, the probe does not count in the size of the view.
+                x: 0px;
+                visible: false;
+                text: "Ag";
+                font-size: 1000px;
+                accessible-role: none;
             }
 
             // Article content
@@ -141,7 +156,8 @@ export component ArticleView {
                         // Body
                         body-text := StyledText {
                             text: root.body;
-                            default-font-size: 15px;
+                            default-font-size: root.body-size;
+                            default-style: { line-height-factor: root.body-line-height * font-probe.font-size / font-probe.preferred-height };
                             default-color: Palette.foreground;
                             link-color: Sel.link;
                             @testable out property <color> shown-link-color: self.link-color;

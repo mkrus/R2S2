@@ -16,7 +16,7 @@ open      = "5"
 tokio     = "1"
 
 # Use the local Slint checkout/build instead of the crates.io release.
-# Remove this section to go back to the published "slint" / "slint-build" crates.
+# The article view needs `StyledText.default-style`, which no published release has.
 [patch.crates-io]
 slint       = { path = "/Users/Shared/Developer/slint/api/rs/slint" }
 slint-build = { path = "/Users/Shared/Developer/slint/api/rs/build" }
