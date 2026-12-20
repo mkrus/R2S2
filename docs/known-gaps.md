@@ -28,6 +28,10 @@ Each gap below is known and open.
 
 ## Appearance
 
+- On macOS, the text is tighter than the same text in a native app.
+  Slint uses the system font without its optical size for small text, and without its letter spacing.
+  At 18 pixels, a line that is 610 pixels wide in a native app is 530 pixels wide in Slint.
+  `StyledText` has no letter spacing property, so the article body cannot correct it.
 - The std `Spinner` in the toolbar cannot be recolored.
   In cupertino dark, its arc is 2.8:1 on the toolbar.
   The text "Syncing…" carries the state.
@@ -44,6 +48,7 @@ Each gap below is known and open.
   - The star in a row, the Starred row and the Star button.
   - The ring, the tint and the dim of a feed drag.
   - The context menu of an article row, in light and dark, and the look of the row while the menu is open.
+- The screenshots in `docs/screenshots/` show the article body at 15 pixels, with the natural line height of the font.
 - Tooltip colors come from the style.
   The contrast of the rendered tooltip is not checked.
   `docs/design/main-window-cleanup/README.md` measured a drawing of it.
