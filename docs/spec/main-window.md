@@ -885,6 +885,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Until an image arrives, it stays in that form.
 - An image shows at the pixel size of its file.
   An image wider than the text shrinks to the width of the text, with its aspect kept.
+- With images on, an image whose alt text holds only emoji, one or more, shows them as plain text.
+  The app does not fetch that image.
+  The text has no link of its own, and inside a link it is part of that link.
+- An image at most 2 pixels wide and at most 2 pixels high is fetched, and then shows nothing.
+  Its link goes too when nothing else is in it, and so does a paragraph, a list item or a quote.
+  The app has no list of trackers.
 - A click on a shown image outside a link opens the image address in the browser.
   A click on an image inside a link opens that link.
   The link check of a click on a link in the body holds for both.
@@ -935,6 +941,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - The app downloads the images of an article when it opens, not during a sync.
   An image that is in the cache is not downloaded again.
+- An image download is at most 10 MiB, takes at most 30 seconds, and follows at most 5 redirects.
+  At most 4 image downloads run at once in the whole app.
+  The app downloads the images of the first 50 different addresses of an article, in body order.
+  A repeated address counts once.
+  An emoji image does not count, because the app does not fetch it.
+  The images past the first 50 addresses stay in their alt text form.
 - A relative image address resolves against a usable article link.
   A usable article link is a stored article link that is an absolute `http` or `https` address.
   Outside a link, the alt text form links to the resolved address, so a click can open the image.
@@ -1277,19 +1289,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built:** With images off, each image of the body is in its alt text form.
   The app then downloads no image, and shows no image from disk.
   When images go off, the running downloads stop.
-- **Not built:** With images on, an image whose alt text holds only emoji, one or more, shows them as plain text.
-  The app does not fetch that image.
-  The text has no link of its own, and inside a link it is part of that link.
-- **Not built:** An image at most 2 pixels wide and at most 2 pixels high is fetched, and then shows nothing.
-  The app has no list of trackers.
 
 ### Article images
 
 - **Not built:** With images off too, a relative image address resolves against a usable article link.
   The line "A relative image address resolves against a usable article link." in Behavior > Article images changes when this rule lands.
-- **Not built:** An image download is at most 10 MiB, takes at most 30 seconds, and follows at most 5 redirects.
-  At most 4 image downloads run at once in the whole app.
-  The app downloads the images of the first 50 different addresses of an article, in body order.
-  A repeated address counts once.
-  An emoji image does not count, because the app does not fetch it.
-  The images past the first 50 addresses stay in their alt text form.

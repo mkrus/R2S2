@@ -4016,6 +4016,123 @@ mod tests {
         assert_eq!(*opened.borrow(), ["https://a.example/1.png"]);
     }
 
+    slint::slint! {
+        #[edition = "1.19"]
+        export component PasteTarget inherits Window {
+            out property <string> pasted <=> input.text;
+            forward-focus: input;
+            input := TextInput {
+                single-line: false;
+            }
+        }
+    }
+
+    /// The text that a copy in `window` gives.
+    fn copied(window: &AppWindow) -> String {
+        press_chord(window, "c", false);
+        let target = PasteTarget::new().expect("the window builds");
+        target.show().unwrap();
+        target.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        let control = slint::SharedString::from(slint::platform::Key::Control);
+        for (pressed, text) in [(true, control.clone()), (true, "v".into()), (false, "v".into()), (false, control)] {
+            target.window().dispatch_event(if pressed {
+                slint::platform::WindowEvent::KeyPressed { text }
+            } else {
+                slint::platform::WindowEvent::KeyReleased { text }
+            });
+        }
+        target.get_pasted().into()
+    }
+
+    /// Selects one line of the body text by a drag from its start to its end.
+    fn select_body_line(window: &AppWindow, line: u16) {
+        let body = find_by_id(window, "ArticleView::body-text");
+        let at = body.absolute_position();
+        let y = at.y + (f32::from(line) + 0.5) * 1.6 * 18.0;
+        let position = slint::LogicalPosition::new(at.x + 1.0, y);
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        pointer_move(window, at.x + body.size().width - 1.0, y);
+        pointer_release(window, at.x + body.size().width - 1.0, y);
+    }
+
+    /// A window that shows `markdown` in its alt text form, with line `line` selected,
+    /// and what a copy gives before and after an image of this size arrives.
+    fn copies_around_an_arrival(markdown: &str, line: u16, width: u32, height: u32) -> (String, String) {
+        let (_dir, cache) = cache_with(&["https://a.example/1.png"], width, height);
+        let window = new_window();
+        window.set_article_has_content(true);
+        window.set_article_body(crate::rich_text::article_body_with_images(markdown, None, None));
+        show(&window);
+        select_body_line(&window, line);
+        let before = copied(&window);
+        window.set_article_body(crate::rich_text::article_body_with_images(markdown, None, Some(&cache)));
+        (before, copied(&window))
+    }
+
+    #[test]
+    fn a_selection_copies_the_same_text_after_an_image_arrives() {
+        let markdown = "![A photo](https://a.example/1.png) first\n\nsecond line\n\nthe end";
+
+        let (before, after) = copies_around_an_arrival(markdown, 2, 100, 100);
+
+        assert_eq!((before.as_str(), after.as_str()), ("second line", "second line"));
+    }
+
+    #[test]
+    fn a_selection_after_a_tiny_image_moves_by_the_length_of_what_goes() {
+        let markdown = "![pixel](https://a.example/1.png) first\n\nsecond line\n\nthe end";
+
+        let (before, after) = copies_around_an_arrival(markdown, 2, 1, 1);
+
+        // The 5 bytes of "pixel" give way to 3 invisible ones, so the selection starts 2 bytes later.
+        assert_eq!((before.as_str(), after.as_str()), ("second line", "cond line\n\u{a0}"));
+    }
+
+    #[test]
+    fn a_copy_across_a_tiny_image_gives_one_invisible_character() {
+        let markdown = "![pixel](https://a.example/1.png) first";
+        let (_dir, cache) = cache_with(&["https://a.example/1.png"], 1, 1);
+        let window = new_window();
+        window.set_article_has_content(true);
+        window.set_article_body(crate::rich_text::article_body_with_images(markdown, None, Some(&cache)));
+        show(&window);
+
+        click_body_text(&window);
+        press_chord(&window, "a", false);
+
+        // U+2063 stands for the image. The owner's text is the rest.
+        assert_eq!(copied(&window), "\u{2063} first");
+    }
+
+    slint::slint! {
+        #[edition = "1.19"]
+        export component MeasureTarget inherits Window {
+            in property <styled-text> body <=> text.text;
+            out property <length> body-width: text.preferred-width;
+            text := StyledText {}
+        }
+    }
+
+    #[test]
+    fn the_character_that_stands_for_a_tiny_image_takes_no_width() {
+        let _window = new_window();
+        let target = MeasureTarget::new().expect("the window builds");
+        let width = |markdown: &str| {
+            target.set_body(slint::StyledText::from_markdown(markdown).expect("Slint takes it"));
+            target.get_body_width()
+        };
+
+        let without = width("ab");
+
+        assert!(without > 0.0);
+        assert_eq!(width("a![\u{2063}](tiny:)b"), without);
+        assert!(width("a.b") > without);
+    }
+
     /// A window with an open article whose body is long enough to scroll.
     fn window_with_a_long_article() -> AppWindow {
         let window = new_window();

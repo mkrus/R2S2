@@ -2,6 +2,7 @@ use pulldown_cmark::{CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use r2s2_core::article_images::{ImageCache, download_address};
 use r2s2_core::feed::parser::resolve_http;
 use slint::StyledText;
+use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 
 // The same options that Slint uses to parse styled text.
@@ -16,7 +17,10 @@ const SUMMARY_LIMIT: usize = 1000;
 /// The most different images of one article that are downloaded and shown.
 const MAX_IMAGES: usize = 50;
 
-/// Builds the body of an article from its Markdown, with each image as a link.
+/// An image of at most this width and height shows nothing, as a tracking pixel does.
+const TINY_SIDE: u32 = 2;
+
+/// Builds the body of an article from its Markdown, with no image from disk.
 #[cfg(test)]
 pub fn article_body(markdown: &str) -> StyledText {
     article_body_with_images(markdown, None, None)
@@ -32,13 +36,27 @@ pub fn article_body_with_images(
     link: Option<&str>,
     cache: Option<&ImageCache>,
 ) -> StyledText {
-    let parsed = rewrite(markdown, link, cache).and_then(|out| {
-        Ok(match cache {
-            Some(cache) => StyledText::from_markdown_with_images(&out.markdown, cache.dir())?,
-            None => StyledText::from_markdown(&out.markdown)?,
-        })
+    let parsed = styled(markdown, link, cache).or_else(|e| {
+        if cache.is_none() {
+            return Err(e);
+        }
+        // A fault with a shown or removed image still leaves the alt text form.
+        log::warn!("article_body: {e}");
+        styled(markdown, link, None)
     });
     or_plain_text(parsed, markdown)
+}
+
+fn styled(
+    markdown: &str,
+    link: Option<&str>,
+    cache: Option<&ImageCache>,
+) -> anyhow::Result<StyledText> {
+    let out = rewrite(markdown, link, cache)?;
+    Ok(match cache {
+        Some(cache) => StyledText::from_markdown_with_images(&out.markdown, cache.dir())?,
+        None => StyledText::from_markdown(&out.markdown)?,
+    })
 }
 
 /// The addresses of the images to download for an article, in body order.
@@ -54,7 +72,7 @@ fn or_plain_text(parsed: anyhow::Result<StyledText>, markdown: &str) -> StyledTe
     })
 }
 
-/// The Markdown of a body with each image as a link.
+/// The Markdown of a body with no image from disk.
 #[cfg(test)]
 fn simplify(markdown: &str) -> anyhow::Result<String> {
     Ok(rewrite(markdown, None, None)?.markdown)
@@ -118,23 +136,298 @@ struct Rewritten {
     addresses: Vec<Url>,
 }
 
-/// What the end of an image has to close.
-struct OpenImage {
-    in_own_link: bool,
-    shown: bool,
+/// What stands for a tiny image: an image of a file that cannot load, so Slint shows its alt text.
+/// No cache file has this name, and Slint reads no file for a name with a scheme.
+const NO_FILE: &str = "tiny:";
+/// The alt text of that image, which shows nothing and takes no width.
+const UNSEEN: &str = "\u{2063}";
+
+/// The start of the image of `NO_FILE`.
+const PLACEHOLDER: Event<'static> = Event::Start(Tag::Image {
+    link_type: LinkType::Inline,
+    dest_url: CowStr::Borrowed(NO_FILE),
+    title: CowStr::Borrowed(""),
+    id: CowStr::Borrowed(""),
+});
+
+fn placeholder() -> [Event<'static>; 3] {
+    [PLACEHOLDER, Event::Text(UNSEEN.into()), Event::End(TagEnd::Image)]
+}
+
+/// A link, style or block that is open around the next event of `replace_images`.
+struct Wrapper {
+    start: usize,
+    lost_image: bool,
+}
+
+/// An image whose alt text `replace_images` is reading.
+struct OpenImage<'a> {
+    dest_url: CowStr<'a>,
+    title: CowStr<'a>,
+    id: CowStr<'a>,
     alt_start: usize,
+    /// The images inside the alt text, which add only their own alt text.
+    depth: usize,
+}
+
+/// The alt text of an image, when it holds only emoji.
+fn emoji_text(alt: &[Event<'_>]) -> Option<String> {
+    let text: String = alt
+        .iter()
+        .filter_map(|event| match event {
+            Event::Text(text) | Event::Code(text) => Some(text.as_ref()),
+            event => is_break(event).then_some(" "),
+        })
+        .collect();
+    let mut graphemes = text.split_whitespace().flat_map(|word| word.graphemes(true)).peekable();
+    let only_emoji =
+        graphemes.peek().is_some() && graphemes.all(|grapheme| emojis::get(grapheme).is_some());
+    only_emoji.then(|| text.trim().to_owned())
+}
+
+fn shows_something(event: &Event<'_>) -> bool {
+    match event {
+        Event::Text(text) => !text.trim().is_empty() && text.as_ref() != UNSEEN,
+        Event::Start(Tag::Image { .. }) => *event != PLACEHOLDER,
+        event => matches!(event, Event::Code(_)),
+    }
+}
+
+/// Drops the breaks around each line that holds only tiny images, which would be blank.
+/// Such a line takes the next one with it, and at the end of a block the breaks before it go.
+fn drop_unseen_lines(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
+    let mut out: Vec<Event<'_>> = Vec::with_capacity(events.len());
+    // Where the first break after the last event that shows is in `out`.
+    let mut first_break = None;
+    // Whether the current line holds a tiny image, and something that shows.
+    let (mut tiny, mut shows) = (false, false);
+    for event in events {
+        if is_break(&event) {
+            if tiny && !shows {
+                continue;
+            }
+            first_break.get_or_insert(out.len());
+            (tiny, shows) = (false, false);
+        } else if let Event::Start(
+            Tag::Paragraph | Tag::Heading { .. } | Tag::Item | Tag::List(_) | Tag::BlockQuote(_),
+        )
+        | Event::End(
+            TagEnd::Paragraph
+            | TagEnd::Heading(_)
+            | TagEnd::Item
+            | TagEnd::List(_)
+            | TagEnd::BlockQuote(_),
+        ) = event
+        {
+            if let Some(first) = first_break.take()
+                && tiny
+                && !shows
+            {
+                let tail = out.split_off(first);
+                out.extend(tail.into_iter().filter(|event| !is_break(event)));
+            }
+            (tiny, shows) = (false, false);
+        } else if event == PLACEHOLDER {
+            tiny = true;
+        } else if shows_something(&event) {
+            first_break = None;
+            shows = true;
+        }
+        out.push(event);
+    }
+    out
+}
+
+/// Ends a link, style or block.
+/// A link or a block that lost an image and shows nothing else goes.
+/// The content of such a link stays, between two placeholders,
+/// because Markdown cannot spell a style that starts or ends with a space.
+fn close_wrapper<'a>(events: &mut Vec<Event<'a>>, open: &mut Vec<Wrapper>, end: TagEnd) {
+    let Some(wrapper) = open.pop() else { return };
+    if wrapper.lost_image {
+        if let Some(parent) = open.last_mut() {
+            parent.lost_image = true;
+        }
+        let shows = events[wrapper.start..].iter().any(shows_something);
+        match end {
+            TagEnd::Link if !shows => {
+                if events[wrapper.start + 1] == PLACEHOLDER {
+                    events.remove(wrapper.start);
+                } else {
+                    events.splice(wrapper.start..=wrapper.start, placeholder());
+                }
+                if events.last() != Some(&Event::End(TagEnd::Image)) {
+                    events.extend(placeholder());
+                }
+                return;
+            }
+            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link => {}
+            _ if !shows => {
+                events.truncate(wrapper.start);
+                // In a tight list, the text on both sides of a block would join.
+                if matches!(
+                    events.last(),
+                    Some(Event::Text(_) | Event::Code(_) | Event::End(
+                        TagEnd::Emphasis
+                            | TagEnd::Strong
+                            | TagEnd::Strikethrough
+                            | TagEnd::Link
+                            | TagEnd::Image
+                    ))
+                ) {
+                    events.push(Event::HardBreak);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    events.push(Event::End(end));
+}
+
+/// Parses Markdown, drops its HTML and rules, and puts in place of each image what shows there.
+/// Also gives the addresses of the images to download.
+///
+/// An emoji image is its alt text, and a tiny image is the image of `NO_FILE`.
+/// An image that `cache` holds stays an image, inside a link to its address.
+/// Each other image is a link.
+fn replace_images<'a>(
+    markdown: &'a str,
+    link: Option<&str>,
+    cache: Option<&ImageCache>,
+) -> (Vec<Event<'a>>, Vec<Url>) {
+    let link = link
+        .and_then(|link| Url::parse(link).ok())
+        .filter(|link| matches!(link.scheme(), "http" | "https"));
+    let mut addresses = Vec::new();
+    let mut events = Vec::new();
+    let mut open: Vec<Wrapper> = Vec::new();
+    let mut link_depth = 0;
+    let mut image: Option<OpenImage<'a>> = None;
+
+    for event in Parser::new_ext(markdown, PARSER_OPTIONS) {
+        match event {
+            Event::Start(Tag::HtmlBlock)
+            | Event::End(TagEnd::HtmlBlock)
+            | Event::Html(_)
+            | Event::InlineHtml(_)
+            | Event::Rule => {}
+            Event::Start(Tag::Image { dest_url, title, id, .. }) => match &mut image {
+                Some(image) => image.depth += 1,
+                None => {
+                    let alt_start = events.len();
+                    image = Some(OpenImage { dest_url, title, id, alt_start, depth: 0 });
+                }
+            },
+            Event::End(TagEnd::Image) => {
+                if let Some(image) = image.as_mut().filter(|image| image.depth > 0) {
+                    image.depth -= 1;
+                    continue;
+                }
+                let Some(image) = image.take() else { continue };
+                let mut alt = events.split_off(image.alt_start);
+                if let Some(text) = emoji_text(&alt) {
+                    events.push(Event::Text(text.into()));
+                    continue;
+                }
+                let target = resolve(link.as_ref(), &image.dest_url);
+                let cached = target.as_ref().and_then(|target| {
+                    let address = download_address(target);
+                    if !addresses.contains(&address) {
+                        if addresses.len() == MAX_IMAGES {
+                            return None;
+                        }
+                        addresses.push(address.clone());
+                    }
+                    cache?.lookup(&address)
+                });
+                if cached.as_ref().is_some_and(|c| c.width <= TINY_SIDE && c.height <= TINY_SIDE) {
+                    if let Some(wrapper) = open.last_mut() {
+                        wrapper.lost_image = true;
+                    }
+                    events.extend(placeholder());
+                    continue;
+                }
+                let relative =
+                    Url::parse(&image.dest_url) == Err(url::ParseError::RelativeUrlWithoutBase);
+                let href: CowStr<'_> = match target {
+                    Some(target) if cached.is_some() || relative => String::from(target).into(),
+                    _ => image.dest_url,
+                };
+                if alt.is_empty() {
+                    alt.push(Event::Text("image".into()));
+                }
+                // A link inside a link is not valid, so an image in a link gets none of its own.
+                let in_own_link = link_depth == 0;
+                if in_own_link {
+                    events.push(Event::Start(Tag::Link {
+                        link_type: LinkType::Inline,
+                        dest_url: href,
+                        title: image.title,
+                        id: image.id,
+                    }));
+                }
+                let shown = cached.is_some();
+                if let Some(cached) = cached {
+                    events.push(Event::Start(Tag::Image {
+                        link_type: LinkType::Inline,
+                        dest_url: cached.name.into(),
+                        title: "".into(),
+                        id: "".into(),
+                    }));
+                }
+                events.append(&mut alt);
+                if shown {
+                    events.push(Event::End(TagEnd::Image));
+                }
+                if in_own_link {
+                    events.push(Event::End(TagEnd::Link));
+                }
+            }
+            event if image.is_some() => events.push(event),
+            Event::Start(
+                Tag::Paragraph
+                | Tag::Heading { .. }
+                | Tag::BlockQuote(_)
+                | Tag::List(_)
+                | Tag::Item
+                | Tag::Emphasis
+                | Tag::Strong
+                | Tag::Strikethrough
+                | Tag::Link { .. },
+            ) => {
+                link_depth += usize::from(matches!(event, Event::Start(Tag::Link { .. })));
+                open.push(Wrapper { start: events.len(), lost_image: false });
+                events.push(event);
+            }
+            Event::End(
+                end @ (TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::BlockQuote(_)
+                | TagEnd::List(_)
+                | TagEnd::Item
+                | TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link),
+            ) => {
+                link_depth -= usize::from(end == TagEnd::Link);
+                close_wrapper(&mut events, &mut open, end);
+            }
+            event => events.push(event),
+        }
+    }
+    (drop_unseen_lines(events), addresses)
 }
 
 /// Rewrites Markdown into the subset that `StyledText::from_markdown_with_images` accepts.
-/// The only image sources that stay are names of files in `cache`.
+/// The only image sources that stay are names of files in `cache`, and `NO_FILE`.
 ///
 /// Slint rejects headings, code blocks, rules and most HTML.
+/// `replace_images` handles the images, the rules and the HTML.
 /// Headings become bold paragraphs.
-/// An image that `cache` holds stays an image, inside a link to its address.
-/// Each other image becomes a link.
 /// A heading with no text is dropped.
 /// Code blocks become one inline code paragraph per line.
-/// Rules and HTML are dropped.
 ///
 /// `StyledText` puts no gap between paragraphs (slint-ui/slint#14586).
 /// So a paragraph with only a non-breaking space separates two blocks,
@@ -144,20 +437,14 @@ fn rewrite(
     link: Option<&str>,
     cache: Option<&ImageCache>,
 ) -> anyhow::Result<Rewritten> {
-    let link = link
-        .and_then(|link| Url::parse(link).ok())
-        .filter(|link| matches!(link.scheme(), "http" | "https"));
-    let mut addresses = Vec::new();
+    let (source, addresses) = replace_images(markdown, link, cache);
     let mut events = Vec::new();
-    let mut link_depth = 0;
     let mut heading_start = 0;
-    // What to close for each open image. `None` marks an image inside the alt text of another one.
-    let mut images: Vec<Option<OpenImage>> = Vec::new();
     // Inside a code block: whether it has emitted a line yet.
     let mut code_block_begun = None;
     let mut containers = vec![Container::Blocks { has_block: false }];
 
-    for event in Parser::new_ext(markdown, PARSER_OPTIONS) {
+    for event in source {
         match event {
             Event::Start(Tag::Paragraph) => {
                 begin_block(&mut events, &mut containers);
@@ -188,72 +475,6 @@ fn rewrite(
                     events.extend([Event::End(TagEnd::Strong), Event::End(TagEnd::Paragraph)]);
                 }
             }
-            Event::Start(Tag::Link { .. }) => {
-                link_depth += 1;
-                events.push(event);
-            }
-            Event::End(TagEnd::Link) => {
-                link_depth -= 1;
-                events.push(event);
-            }
-            // The alt text of an image can hold an image, which adds only its own alt text.
-            Event::Start(Tag::Image { .. }) if !images.is_empty() => images.push(None),
-            Event::Start(Tag::Image {
-                dest_url,
-                title,
-                id,
-                ..
-            }) => {
-                let target = resolve(link.as_ref(), &dest_url);
-                let cached = target.as_ref().and_then(|target| {
-                    let address = download_address(target);
-                    if !addresses.contains(&address) {
-                        if addresses.len() == MAX_IMAGES {
-                            return None;
-                        }
-                        addresses.push(address.clone());
-                    }
-                    cache?.lookup(&address)
-                });
-                let relative = Url::parse(&dest_url) == Err(url::ParseError::RelativeUrlWithoutBase);
-                let href: CowStr<'_> = match target {
-                    Some(target) if cached.is_some() || relative => String::from(target).into(),
-                    _ => dest_url,
-                };
-                // A link inside a link is not valid, so an image in a link gets none of its own.
-                let in_own_link = link_depth == 0;
-                if in_own_link {
-                    events.push(Event::Start(Tag::Link {
-                        link_type: LinkType::Inline,
-                        dest_url: href,
-                        title,
-                        id,
-                    }));
-                }
-                let shown = cached.is_some();
-                if let Some(cached) = cached {
-                    events.push(Event::Start(Tag::Image {
-                        link_type: LinkType::Inline,
-                        dest_url: cached.name.into(),
-                        title: "".into(),
-                        id: "".into(),
-                    }));
-                }
-                images.push(Some(OpenImage { in_own_link, shown, alt_start: events.len() }));
-            }
-            Event::End(TagEnd::Image) => {
-                if let Some(Some(image)) = images.pop() {
-                    if events.len() == image.alt_start {
-                        events.push(Event::Text("image".into()));
-                    }
-                    if image.shown {
-                        events.push(Event::End(TagEnd::Image));
-                    }
-                    if image.in_own_link {
-                        events.push(Event::End(TagEnd::Link));
-                    }
-                }
-            }
             Event::Start(Tag::CodeBlock(_)) => code_block_begun = Some(false),
             Event::End(TagEnd::CodeBlock) => code_block_begun = None,
             Event::Text(text) if code_block_begun.is_some() => {
@@ -269,11 +490,6 @@ fn rewrite(
                     ]);
                 }
             }
-            Event::Start(Tag::HtmlBlock)
-            | Event::End(TagEnd::HtmlBlock)
-            | Event::Html(_)
-            | Event::InlineHtml(_)
-            | Event::Rule => {}
             event => events.push(event),
         }
     }
@@ -993,7 +1209,7 @@ After",
     #[test]
     fn the_51st_image_stays_alt_text_even_when_cached() {
         let all: Vec<String> = (0..51).map(|i| format!("https://a.example/{i}.png")).collect();
-        let (_dir, cache) = cache_with(&all.iter().map(String::as_str).collect::<Vec<_>>(), 1, 1);
+        let (_dir, cache) = cache_with(&all.iter().map(String::as_str).collect::<Vec<_>>(), 3, 3);
         let markdown: String = all.iter().map(|a| format!("![]({a}) ")).collect();
 
         let (sources, targets) = sources_and_targets(&rewritten(&markdown, LINK, Some(&cache)));
@@ -1055,7 +1271,7 @@ After",
 
     #[test]
     fn the_images_of_converted_feed_html_load() {
-        let cases: [(&str, &[&str]); 9] = [
+        let cases: [(&str, &[&str]); 8] = [
             (r#"<p><img src="https://a.example/1.png" alt="One"></p>"#, &["https://a.example/1.png"]),
             (r#"<p><img src="https://a.example/1.png"></p>"#, &["https://a.example/1.png"]),
             (
@@ -1070,10 +1286,6 @@ After",
             (
                 r#"<ul><li><img src="https://a.example/1.png" alt="One"></li><li>two</li></ul>"#,
                 &["https://a.example/1.png"],
-            ),
-            (
-                r#"<p>Hi <img src="https://s.w.org/images/core/emoji/15/72x72/1f642.png" alt="🙂" class="wp-smiley" style="height: 1em;"></p>"#,
-                &["https://s.w.org/images/core/emoji/15/72x72/1f642.png"],
             ),
             (
                 r#"<img src="https://t.example/p.gif?id=1&amp;r=2" width="1" height="1" alt="">"#,
@@ -1097,5 +1309,284 @@ After",
                 "{markdown}"
             );
         }
+    }
+
+    const IMAGE: &str = "https://e.example/1.png";
+
+    #[test]
+    fn an_image_whose_alt_text_is_only_emoji_is_plain_text() {
+        let (_dir, cache) = cache_with(&[IMAGE], 72, 72);
+        for alt in [
+            "🙂",
+            "👍🏽",
+            "👨\u{200d}👩\u{200d}👧\u{200d}👦",
+            "🇫🇷",
+            "1\u{fe0f}\u{20e3}",
+            "#\u{fe0f}\u{20e3}",
+            "*\u{fe0f}\u{20e3}",
+            "🙂🙂 🎉",
+            "\u{2764}",
+            "\u{263a}",
+            "\u{2764}\u{fe0f}",
+        ] {
+            let markdown = format!("![{alt}]({IMAGE})");
+            let plain = StyledText::from_plain_text(alt);
+            for cache in [None, Some(&cache)] {
+                assert_eq!(article_body_with_images(&markdown, LINK, cache), plain, "{alt:?}");
+            }
+            assert_eq!(addresses(&markdown, LINK), Vec::<String>::new(), "{alt:?}");
+        }
+    }
+
+    #[test]
+    fn an_image_with_other_alt_text_stays_an_image() {
+        for alt in ["", " ", "1", "#", "*", "a", "Hi 🙂", "🙂!", ":)", "\u{a0}"] {
+            let markdown = format!("![{alt}]({IMAGE})");
+            assert_eq!(addresses(&markdown, LINK), [IMAGE], "{alt:?}");
+        }
+    }
+
+    #[test]
+    fn an_emoji_image_in_a_link_is_part_of_that_link() {
+        let out = rewritten("[![🙂](pic.png) hi](https://x.example)", LINK, None);
+        assert_eq!(out, "[🙂 hi](https://x.example)");
+        let out = rewritten("a ![🙂](data:image/png;base64,AAAA) b", LINK, None);
+        assert_eq!(out, "a 🙂 b");
+    }
+
+    #[test]
+    fn an_emoji_image_does_not_count_toward_the_50_addresses() {
+        let emoji: String = (0..50).map(|i| format!("![🙂](https://e.example/{i}.png) ")).collect();
+        let others: String = (0..50).map(|i| format!("![](https://a.example/{i}.png) ")).collect();
+        let found = addresses(&format!("{emoji}{others}"), LINK);
+        assert_eq!(found.len(), 50);
+        assert_eq!(found[49], "https://a.example/49.png");
+    }
+
+    #[test]
+    fn a_wordpress_emoji_of_converted_feed_html_is_text() {
+        let html = r#"<p>Hi <img src="https://s.w.org/images/core/emoji/15/72x72/1f642.png" alt="🙂" class="wp-smiley" style="height: 1em;"></p>"#;
+        let markdown = r2s2_core::feed::html::html_to_display_text(html);
+        assert_eq!(addresses(&markdown, LINK), Vec::<String>::new(), "{markdown}");
+        assert_eq!(rewritten(&markdown, LINK, None), "Hi 🙂");
+    }
+
+    const TINY: &str = "https://t.example/p.gif";
+
+    #[test]
+    fn an_image_of_2_by_2_pixels_or_less_shows_nothing() {
+        let markdown = format!("A\n\n![a pixel]({TINY})\n\nB");
+        let gone = article_body("A\n\nB");
+        for (width, height, shown) in [
+            (1, 1, false),
+            (2, 2, false),
+            (2, 1, false),
+            (3, 2, true),
+            (2, 3, true),
+            (2, 8000, true),
+            (1360, 1, true),
+        ] {
+            let (_dir, cache) = cache_with(&[TINY], width, height);
+            let body = article_body_with_images(&markdown, LINK, Some(&cache));
+            assert_eq!(body != gone, shown, "{width} by {height}");
+            assert_eq!(addresses(&markdown, LINK), [TINY], "it is fetched");
+        }
+    }
+
+    #[test]
+    fn a_tiny_image_leaves_nothing_empty_behind() {
+        let (_dir, cache) = cache_with(&[TINY], 1, 1);
+        let paragraphs = [
+            "![](T)",
+            "[![](T)](https://x.example)",
+            "**![](T)**",
+            "*[~~![a](T)~~](https://x.example)*",
+            "![](T)![](T) ![](T)",
+            "![](T)\n![](T)",
+            "&nbsp;![](T)&nbsp;",
+            "## ![](T)",
+            "## **![](T)**",
+            "> ![](T)",
+            "> > ![](T)\n>\n> ![](T)",
+            "- ![](T)",
+            "- ![](T)\n- [![](T)](https://x.example)",
+            "1. ![](T)",
+        ];
+        let around = paragraphs.map(|p| (format!("A\n\n{p}\n\nB"), "A\n\nB"));
+        let alone = paragraphs.map(|p| (p.to_owned(), ""));
+        let within = [
+            ("- one\n- ![](T)\n- two", "* one\n* two"),
+            ("- one\n\n  ![](T)\n\n- two", "* one\n* two"),
+            ("- ![](T)\n\n  text\n- two", "* text\n* two"),
+            ("- ![](T)\n\n  - inner\n- two", "* - inner\n* two"),
+            ("> ![](T)\n>\n> A", "\n > \n > A"),
+            ("> A\n>\n> ![](T)", "\n > \n > A"),
+        ];
+        let within = within.map(|(markdown, expected)| (markdown.to_owned(), expected));
+
+        for (markdown, expected) in around.into_iter().chain(alone) {
+            let markdown = markdown.replace("(T)", &format!("({TINY})"));
+            let out = rewritten(&markdown, LINK, Some(&cache));
+            assert_eq!(
+                article_body_with_images(&markdown, LINK, Some(&cache)),
+                article_body(expected),
+                "{markdown:?} gives {out:?}"
+            );
+        }
+        for (markdown, expected) in within {
+            let markdown = markdown.replace("(T)", &format!("({TINY})"));
+            assert_eq!(rewritten(&markdown, LINK, Some(&cache)), expected, "{markdown:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_holds_only_tiny_images_takes_no_line() {
+        assert_placeholders(&[
+            ("one\n![](T)\ntwo", "one\n@two"),
+            ("one\n![](T)\n![](T)\ntwo", "one\n@@two"),
+            ("one\n![](T)  \ntwo", "one\n@two"),
+            ("one\n**![](T)**\ntwo", "one\n**@**&#116;wo"),
+            ("**one\n![](T)\ntwo**", "**one\n@two**"),
+            ("[one\n![](T)\ntwo](https://x.example)", "[one\n@two](https://x.example)"),
+            ("- one\n  ![](T)\n  two\n- three", "* one\n  @two\n* three"),
+            ("![](T)\ntext", "@text"),
+            ("text\n![](T)", "text@"),
+            ("text  \n![](T)", "text@"),
+            ("text\\\n\\\n![](T)", "text@"),
+            ("- ![](T)  \n  text", "* @text"),
+            ("- a\n  ![](T)\n  - b", "* a@\n  * b"),
+            ("a  \nb  \n![](T)", "a  \nb@"),
+        ]);
+    }
+
+    #[test]
+    fn a_removed_block_in_a_list_item_keeps_the_text_around_it_apart() {
+        assert_placeholders(&[
+            ("- word\n  ## ![](T)\n  more", "* word  \n  more"),
+            ("- **word**\n  ## ![](T)\n  more", "* **word**  \n  more"),
+            ("- word\n  ## ![](T)\n- two", "* word\n* two"),
+            ("- ![](T)\n  ## ![](T)\n  more", "* @more"),
+        ]);
+        let html = format!(
+            r#"<ul><li><code>a</code><ul><li><img src="{TINY}"></li><li></li></ul><code>b</code></li></ul>"#
+        );
+        let markdown = r2s2_core::feed::html::html_to_display_text(&html);
+        assert_placeholders(&[(&markdown, "* `a`  \n  `b`")]);
+    }
+
+    #[test]
+    fn text_after_a_tiny_image_stays_text() {
+        assert_placeholders(&[
+            ("![](T) - no list", "@ - no list"),
+            ("![](T)+ no list", "@+ no list"),
+            ("![](T) 1. no list", "@ 1. no list"),
+            ("![](T)# no heading", "@\\# no heading"),
+            ("![](T)> no quote", "@\\> no quote"),
+            ("one\n![](T)- two", "one\n@- two"),
+            ("one\n![](T)===", "one\n@==="),
+            ("a ![](T)", "a @"),
+            ("**![](T) bold**", "**@ bold**"),
+            ("## Title ![](T)", "**Title @**"),
+            ("[![](T) read](https://x.example)", "[@ read](https://x.example)"),
+        ]);
+    }
+
+    #[test]
+    fn a_tracker_of_converted_feed_html_goes() {
+        let address = "https://t.example/p.gif?id=1&r=2";
+        let (_dir, cache) = cache_with(&[address], 1, 1);
+        let html = r#"<p>Text</p><a href="https://x.example"><img src="https://t.example/p.gif?id=1&amp;r=2" width="1" height="1" alt=""></a>"#;
+        let markdown = r2s2_core::feed::html::html_to_display_text(html);
+        assert_eq!(rewritten(&markdown, LINK, Some(&cache)), "Text");
+    }
+
+    /// Checks the Markdown of each body with a tiny image at `T`.
+    /// `@` in the expected Markdown is the image that stands for it.
+    fn assert_placeholders(cases: &[(&str, &str)]) {
+        let (_dir, cache) = cache_with(&[TINY], 1, 1);
+        for (markdown, expected) in cases {
+            let markdown = markdown.replace("(T)", &format!("({TINY})"));
+            let expected = expected.replace('@', "![\u{2063}](tiny:)");
+            assert_eq!(rewritten(&markdown, LINK, Some(&cache)), expected, "{markdown:?}");
+        }
+    }
+
+    #[test]
+    fn a_tiny_image_before_a_line_break_in_a_style_keeps_the_style() {
+        assert_placeholders(&[
+            ("*a ![](T)\nb*", "*a @\nb*"),
+            ("**a ![](T)\nb**", "**a @\nb**"),
+            ("**a\n![](T) b**", "**a\n@ b**"),
+            ("- **a ![](T)\n  b**", "* **a @\n  b**"),
+            ("> *a ![](T)\n> b*", "\n > \n > *a @\n > b*"),
+        ]);
+        let html = format!(r#"<p><em>Total <img src="{TINY}"><br>1. first</em></p>"#);
+        let markdown = r2s2_core::feed::html::html_to_display_text(&html);
+        assert_placeholders(&[(&markdown, "*Total @  \n1\\. first*")]);
+    }
+
+    #[test]
+    fn the_neighbors_of_a_tiny_image_stay_apart() {
+        assert_placeholders(&[
+            ("*a*![](T)*b*", "*a*@*b*"),
+            ("**a**![](T)**b**", "**a**@**b**"),
+            ("~~a~~![](T)~~b~~", "~~a~~@~~b~~"),
+            ("***a***![](T)***b***", "***a***@***b***"),
+            ("a ![](T) b", "a @ b"),
+            ("**Note:**![](T)text", "**Note:**@text"),
+            ("text![](T)**(a)**", "text@**(a)**"),
+        ]);
+        let html = format!(r#"<p><code>a</code><img src="{TINY}"><code>b</code></p>"#);
+        let markdown = r2s2_core::feed::html::html_to_display_text(&html);
+        assert_placeholders(&[(&markdown, "`a`@`b`")]);
+    }
+
+    #[test]
+    fn code_text_around_a_tiny_image_stays_code() {
+        let (_dir, cache) = cache_with(&[TINY], 1, 1);
+        let markdown = format!("`a`![]({TINY})`![x](https://e.example/x.png)`![]({TINY})`b`");
+
+        let out = rewritten(&markdown, LINK, Some(&cache));
+
+        let sources = vec!["tiny:".to_owned(); 2];
+        assert_eq!(sources_and_targets(&out), (sources, Vec::new()), "{out:?}");
+    }
+
+    #[test]
+    fn a_removed_link_keeps_its_space_beside_a_style() {
+        assert_placeholders(&[
+            ("Hello[ ![](T) ](https://x.example)world", "Hello@ @ @world"),
+            ("Hello **[ ![](T) ](https://x.example)** world", "Hello **@ @ @** world"),
+            ("*a [![](T) ](https://x.example)\nb*", "*a @ @\nb*"),
+        ]);
+        let html = format!(r#"<p>Hello<a href="https://x.example"> <img src="{TINY}"> </a>world</p>"#);
+        let markdown = r2s2_core::feed::html::html_to_display_text(&html);
+        assert_placeholders(&[(&markdown, "Hello@ @ @world")]);
+    }
+
+    #[test]
+    fn a_blank_line_away_from_a_tiny_image_stays() {
+        // Slint shows the same for one break, so the Markdown is what can tell.
+        assert_placeholders(&[("![](T)a\\\n\\\nb", "@a  \n  \nb")]);
+    }
+
+    #[test]
+    fn a_backslash_before_a_tiny_image_keeps_the_line_break_after_it() {
+        assert_placeholders(&[(
+            "[\\\\![](T)&#10;&#10;a](https://x.example)",
+            "[\\\\@&#10;&#10;a](https://x.example)",
+        )]);
+    }
+
+    #[test]
+    fn a_body_that_fails_with_its_images_shows_the_alt_text_form() {
+        let (_dir, cache) = cache_with(&[TINY], 1, 1);
+        // The serializer cannot spell this once the image gives way to its placeholder.
+        let markdown = format!("~~![]({TINY})~~\\\nwww.a.example");
+        assert!(rewrite(&markdown, LINK, Some(&cache)).is_err());
+
+        let body = article_body_with_images(&markdown, LINK, Some(&cache));
+
+        assert_eq!(body, article_body(&markdown));
     }
 }

@@ -128,6 +128,15 @@ Each gap below is known and open.
   A crafted image can also show, in some cases with wrong pixels.
 - A WebP image over about 22 million pixels stays in its alt text form, and an animated one over about 16 million.
   The decoder of WebP needs more memory for each pixel than the other decoders.
+- An image of at most 2 by 2 pixels shows its alt text form until it arrives, and then nothing.
+  A text selection after it then moves, because the length of the text changes.
+  Copied text can hold an invisible character in its place.
+  The spaces on both sides of it stay.
+- In a list item, an empty line can stay for such an image.
+  This happens when a nested list or quote follows the image, or when the image follows a heading or a code block.
+- In rare cases, the text around such an image cannot be written as Markdown again.
+  Then the whole article shows its images in their alt text form.
+- A list item that holds only such an image goes too, so the later numbers of an ordered list move down by one.
 
 ## Moving a feed
 
