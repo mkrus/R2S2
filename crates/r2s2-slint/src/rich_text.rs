@@ -20,13 +20,30 @@ const MAX_IMAGES: usize = 50;
 /// An image of at most this width and height shows nothing, as a tracking pixel does.
 const TINY_SIDE: u32 = 2;
 
-/// Builds the body of an article from its Markdown, with no image from disk.
-#[cfg(test)]
-pub fn article_body(markdown: &str) -> StyledText {
-    article_body_with_images(markdown, None, None)
+/// What a body does with its images.
+#[derive(Clone, Copy)]
+enum Images<'a> {
+    /// Images are off: each one keeps its alt text form, an emoji image too.
+    Off,
+    /// Images are on, and `None` reads no file.
+    On(Option<&'a ImageCache>),
 }
 
-/// Builds the body of an article, with each image that `cache` holds in place of its alt text.
+/// Builds the body of an article with images off, from its Markdown and with no article link.
+#[cfg(test)]
+pub fn article_body(markdown: &str) -> StyledText {
+    article_body_with_link(markdown, None)
+}
+
+/// Builds the body of an article with images off.
+/// It reads no file.
+/// A relative image address resolves against `link`, the article link.
+pub fn article_body_with_link(markdown: &str, link: Option<&str>) -> StyledText {
+    or_plain_text(styled(markdown, link, Images::Off), markdown)
+}
+
+/// Builds the body of an article with images on.
+/// Each image that `cache` holds is in place of its alt text.
 /// With no cache, it reads no file.
 /// A relative image address resolves against `link`, the article link.
 ///
@@ -36,32 +53,30 @@ pub fn article_body_with_images(
     link: Option<&str>,
     cache: Option<&ImageCache>,
 ) -> StyledText {
-    let parsed = styled(markdown, link, cache).or_else(|e| {
+    let parsed = styled(markdown, link, Images::On(cache)).or_else(|e| {
         if cache.is_none() {
             return Err(e);
         }
         // A fault with a shown or removed image still leaves the alt text form.
         log::warn!("article_body: {e}");
-        styled(markdown, link, None)
+        styled(markdown, link, Images::On(None))
     });
     or_plain_text(parsed, markdown)
 }
 
-fn styled(
-    markdown: &str,
-    link: Option<&str>,
-    cache: Option<&ImageCache>,
-) -> anyhow::Result<StyledText> {
-    let out = rewrite(markdown, link, cache)?;
-    Ok(match cache {
-        Some(cache) => StyledText::from_markdown_with_images(&out.markdown, cache.dir())?,
-        None => StyledText::from_markdown(&out.markdown)?,
+fn styled(markdown: &str, link: Option<&str>, images: Images) -> anyhow::Result<StyledText> {
+    let out = rewrite(markdown, link, images)?;
+    Ok(match images {
+        Images::On(Some(cache)) => {
+            StyledText::from_markdown_with_images(&out.markdown, cache.dir())?
+        }
+        Images::On(None) | Images::Off => StyledText::from_markdown(&out.markdown)?,
     })
 }
 
 /// The addresses of the images to download for an article, in body order.
 pub fn image_addresses(markdown: &str, link: Option<&str>) -> Vec<Url> {
-    rewrite(markdown, link, None).map(|out| out.addresses).unwrap_or_default()
+    rewrite(markdown, link, Images::On(None)).map(|out| out.addresses).unwrap_or_default()
 }
 
 /// Falls back to plain text if Slint rejects the Markdown.
@@ -75,7 +90,7 @@ fn or_plain_text(parsed: anyhow::Result<StyledText>, markdown: &str) -> StyledTe
 /// The Markdown of a body with no image from disk.
 #[cfg(test)]
 fn simplify(markdown: &str) -> anyhow::Result<String> {
-    Ok(rewrite(markdown, None, None)?.markdown)
+    Ok(rewrite(markdown, None, Images::Off)?.markdown)
 }
 
 /// Where blocks start, and whether a spacer goes before the next one.
@@ -288,13 +303,13 @@ fn close_wrapper<'a>(events: &mut Vec<Event<'a>>, open: &mut Vec<Wrapper>, end: 
 /// Parses Markdown, drops its HTML and rules, and puts in place of each image what shows there.
 /// Also gives the addresses of the images to download.
 ///
-/// An emoji image is its alt text, and a tiny image is the image of `NO_FILE`.
+/// With images on, an emoji image is its alt text, and a tiny image is the image of `NO_FILE`.
 /// An image that `cache` holds stays an image, inside a link to its address.
 /// Each other image is a link.
 fn replace_images<'a>(
     markdown: &'a str,
     link: Option<&str>,
-    cache: Option<&ImageCache>,
+    images: Images,
 ) -> (Vec<Event<'a>>, Vec<Url>) {
     let link = link
         .and_then(|link| Url::parse(link).ok())
@@ -326,7 +341,9 @@ fn replace_images<'a>(
                 }
                 let Some(image) = image.take() else { continue };
                 let mut alt = events.split_off(image.alt_start);
-                if let Some(text) = emoji_text(&alt) {
+                if let Images::On(_) = images
+                    && let Some(text) = emoji_text(&alt)
+                {
                     events.push(Event::Text(text.into()));
                     continue;
                 }
@@ -339,7 +356,10 @@ fn replace_images<'a>(
                         }
                         addresses.push(address.clone());
                     }
-                    cache?.lookup(&address)
+                    match images {
+                        Images::On(cache) => cache?.lookup(&address),
+                        Images::Off => None,
+                    }
                 });
                 if cached.as_ref().is_some_and(|c| c.width <= TINY_SIDE && c.height <= TINY_SIDE) {
                     if let Some(wrapper) = open.last_mut() {
@@ -435,9 +455,9 @@ fn replace_images<'a>(
 fn rewrite(
     markdown: &str,
     link: Option<&str>,
-    cache: Option<&ImageCache>,
+    images: Images,
 ) -> anyhow::Result<Rewritten> {
-    let (source, addresses) = replace_images(markdown, link, cache);
+    let (source, addresses) = replace_images(markdown, link, images);
     let mut events = Vec::new();
     let mut heading_start = 0;
     // Inside a code block: whether it has emitted a line yet.
@@ -1104,7 +1124,7 @@ After",
     }
 
     fn rewritten(markdown: &str, link: Option<&str>, cache: Option<&ImageCache>) -> String {
-        let out = rewrite(markdown, link, cache).unwrap().markdown;
+        let out = rewrite(markdown, link, Images::On(cache)).unwrap().markdown;
         if let Err(e) = StyledText::from_markdown(&out) {
             panic!("Slint rejects {out:?}: {e}");
         }
@@ -1236,6 +1256,45 @@ After",
         for link in [None, Some("mailto:a@a.example")] {
             assert_eq!(rewritten("![one](pic.png)", link, None), "[one](pic.png)", "{link:?}");
         }
+    }
+
+    /// The targets of the links of a body with images off.
+    fn targets_with_images_off(markdown: &str, link: Option<&str>) -> Vec<String> {
+        let out = rewrite(markdown, link, Images::Off).unwrap().markdown;
+        let (sources, targets) = sources_and_targets(&out);
+        assert_eq!(sources, Vec::<String>::new(), "{out:?}");
+        assert_eq!(article_body_with_link(markdown, link), StyledText::from_markdown(&out).unwrap());
+        targets
+    }
+
+    #[test]
+    fn with_images_off_a_relative_address_links_to_the_full_address() {
+        let markdown = "![a](pic.png) ![b](//cdn.example/c.png) ![🙂](/smile.png)";
+        assert_eq!(
+            targets_with_images_off(markdown, LINK),
+            [
+                "https://site.example/posts/pic.png",
+                "https://cdn.example/c.png",
+                "https://site.example/smile.png",
+            ]
+        );
+
+        let first: String = (0..50).map(|i| format!("![](https://a.example/{i}) ")).collect();
+        let targets = targets_with_images_off(&format!("{first}![](pic.png)"), LINK);
+        assert_eq!(targets[50], "https://site.example/posts/pic.png");
+
+        let linked = "[![a](pic.png) ![🙂](/smile.png)](https://x.example)";
+        assert_eq!(targets_with_images_off(linked, LINK), ["https://x.example"]);
+
+        for link in [None, Some("/posts/1"), Some("mailto:a@a.example")] {
+            assert_eq!(
+                targets_with_images_off(markdown, link),
+                ["pic.png", "//cdn.example/c.png", "/smile.png"],
+                "{link:?}"
+            );
+        }
+        let data = "![a](data:image/png;base64,AAAA)";
+        assert_eq!(targets_with_images_off(data, LINK), ["data:image/png;base64,AAAA"]);
     }
 
     #[test]
@@ -1583,7 +1642,7 @@ After",
         let (_dir, cache) = cache_with(&[TINY], 1, 1);
         // The serializer cannot spell this once the image gives way to its placeholder.
         let markdown = format!("~~![]({TINY})~~\\\nwww.a.example");
-        assert!(rewrite(&markdown, LINK, Some(&cache)).is_err());
+        assert!(rewrite(&markdown, LINK, Images::On(Some(&cache))).is_err());
 
         let body = article_body_with_images(&markdown, LINK, Some(&cache));
 

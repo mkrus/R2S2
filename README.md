@@ -34,6 +34,8 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
   An animated image shows its first frame.
   They download when the article opens, and stay in a cache.
   An image whose alt text holds only emoji shows as that text.
+  A View item hides the images of all articles, and shows them again.
+  While images are hidden, each one shows as its alt text, which links to the image unless it is already in a link.
 - Keeps unread counts, and marks an article read when it opens.
 - Shows only the unread articles of a folder or a source, and all the articles of a feed or the Starred row.
   A button in the header of the list, and a View item, switch it.
@@ -69,6 +71,7 @@ The downloaded article images are in a cache folder:
 
 The images take 200 MB at most.
 The oldest downloads go first.
+The View item that hides the images keeps this folder.
 
 ### macOS app
 
@@ -111,7 +114,8 @@ A declared icon or image URL can name any host.
 The app follows redirects, which can also lead to another host.
 It uses no outside icon service.
 
-When you open an article, the app downloads its images, at most 50 of them.
+While images are hidden, the app downloads no article image.
+While images show, the app downloads the images of an article when you open it, at most 50 of them.
 A sync does not download them.
 An image that is in the cache is not downloaded again.
 The host of each image learns that you opened the article.

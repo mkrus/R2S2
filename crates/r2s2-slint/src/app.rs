@@ -66,6 +66,8 @@ struct Built {
 
 /// The images of the open article: its downloads, and the builds of its body.
 struct BodyImages {
+    /// False while the user has turned images off.
+    shown: bool,
     tx_images: tmpsc::UnboundedSender<ImageCommand>,
     tx_build: tmpsc::UnboundedSender<BuildRequest>,
     open: Option<OpenBody>,
@@ -81,10 +83,19 @@ impl BodyImages {
         tx_images: tmpsc::UnboundedSender<ImageCommand>,
         tx_build: tmpsc::UnboundedSender<BuildRequest>,
     ) -> Self {
-        Self { tx_images, tx_build, open: None, generation: 0, building: false, build_again: false }
+        Self {
+            shown: true,
+            tx_images,
+            tx_build,
+            open: None,
+            generation: 0,
+            building: false,
+            build_again: false,
+        }
     }
 
-    /// Downloads and shows the images of an article that opens.
+    /// Holds the body of an article that opens.
+    /// With images on, downloads and shows its images.
     /// Returns the body to show until the build ends,
     /// or `None` when the window already holds the body of this article, link and text.
     fn open(&mut self, article_id: i64, text: &str, link: Option<&str>) -> Option<slint::StyledText> {
@@ -100,12 +111,45 @@ impl BodyImages {
                 addresses: rich_text::image_addresses(text, link),
                 generation: self.generation,
             });
-            rich_text::article_body_with_images(text, link, None)
+            self.body_without_files(text, link)
         });
+        self.fetch_and_build();
+        body
+    }
+
+    /// The body to set at once, which reads no file.
+    fn body_without_files(&self, text: &str, link: Option<&str>) -> slint::StyledText {
+        if self.shown {
+            rich_text::article_body_with_images(text, link, None)
+        } else {
+            rich_text::article_body_with_link(text, link)
+        }
+    }
+
+    /// Turns the images on or off.
+    /// Returns the new body of the open article, when one is open.
+    fn set_shown(&mut self, shown: bool) -> Option<slint::StyledText> {
+        self.shown = shown;
+        if !shown {
+            // A build that is out then gives a result for an older body.
+            self.generation += 1;
+            if let Some(open) = &mut self.open {
+                open.generation = self.generation;
+            }
+            self.send(ImageCommand::Stop);
+        }
+        let open = self.open.as_ref();
+        let body = open.map(|open| self.body_without_files(&open.text, open.link.as_deref()));
+        self.fetch_and_build();
+        body
+    }
+
+    /// Downloads the images of the open article, and asks for a build of its body.
+    /// Does neither while images are off.
+    fn fetch_and_build(&mut self) {
         let addresses = self.open.as_ref().map(|open| open.addresses.clone()).unwrap_or_default();
         self.download(addresses);
         self.request_build();
-        body
     }
 
     /// No article is open.
@@ -115,7 +159,13 @@ impl BodyImages {
     }
 
     fn download(&self, addresses: Vec<Url>) {
-        if self.tx_images.send(ImageCommand::Open(addresses)).is_err() {
+        if self.shown {
+            self.send(ImageCommand::Open(addresses));
+        }
+    }
+
+    fn send(&self, command: ImageCommand) {
+        if self.tx_images.send(command).is_err() {
             log::warn!("image loader has stopped; command dropped");
         }
     }
@@ -127,10 +177,11 @@ impl BodyImages {
         }
     }
 
-    /// Asks for a build of the open body, when it has an image address.
+    /// Asks for a build of the open body, when images are on and it has an image address.
     /// Only one request is out at a time.
     fn request_build(&mut self) {
-        let Some(open) = self.open.as_ref().filter(|open| !open.addresses.is_empty()) else { return };
+        let open = self.open.as_ref().filter(|open| self.shown && !open.addresses.is_empty());
+        let Some(open) = open else { return };
         if self.building {
             self.build_again = true;
             return;
@@ -2100,6 +2151,27 @@ fn connect_unread_filter(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+/// Connect the images item of the View menu.
+/// It saves the choice at once, and applies it to the open article.
+fn connect_toggle_images(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_toggle_images({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let Some(win) = window_weak.upgrade() else { return };
+            let mut s = state.borrow_mut();
+            let shown = !s.images.shown;
+            if let Err(e) = s.store.session_save("images_visible", &shown.to_string()) {
+                log::warn!("session_save: {e}");
+            }
+            win.set_images_visible(shown);
+            if let Some(body) = s.images.set_shown(shown) {
+                win.set_article_body(body);
+            }
+        }
+    });
+}
+
 /// Connect Next Unread.
 /// It selects through the window callbacks, so a hidden sidebar does not matter.
 fn connect_next_unread(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -2201,6 +2273,16 @@ fn restore_pane_widths(window: &AppWindow, store: &SqliteStore) -> anyhow::Resul
 fn restore_sidebar_visible(window: &AppWindow, store: &SqliteStore) -> anyhow::Result<()> {
     let saved = store.session_load("sidebar_visible")?;
     window.set_sidebar_visible(saved.as_deref() != Some("false"));
+    Ok(())
+}
+
+/// Show or hide the article images as saved.
+/// A missing or invalid value shows them.
+/// It runs before an article opens.
+fn restore_images_visible(window: &AppWindow, state: &mut AppState) -> anyhow::Result<()> {
+    let saved = state.store.session_load("images_visible")?;
+    state.images.shown = saved.as_deref() != Some("false");
+    window.set_images_visible(state.images.shown);
     Ok(())
 }
 
@@ -3188,6 +3270,7 @@ pub fn run() -> anyhow::Result<()> {
         sync_running: false,
     }));
 
+    restore_images_visible(&window, &mut state.borrow_mut())?;
     state.borrow_mut().load_icons();
     state.borrow_mut().reload_sidebar();
 
@@ -3267,6 +3350,7 @@ pub fn run() -> anyhow::Result<()> {
     connect_next_unread(&window, &state);
 
     connect_unread_filter(&window, &state);
+    connect_toggle_images(&window, &state);
 
     connect_open_in_browser(&window, &state, |url| open::that(url));
     connect_open_link(&window, |url| open::that(url));
@@ -3399,16 +3483,21 @@ mod tests {
     }
 
     impl ImageChannels {
-        /// The address lists of the `Open` commands since the last call.
-        fn opened(&mut self) -> Vec<Vec<String>> {
+        /// The commands since the last call: the addresses of each `Open`, and `None` for a `Stop`.
+        fn sent(&mut self) -> Vec<Option<Vec<String>>> {
             std::iter::from_fn(|| self.commands.try_recv().ok())
                 .map(|command| match command {
                     ImageCommand::Open(addresses) => {
-                        addresses.into_iter().map(String::from).collect()
+                        Some(addresses.into_iter().map(String::from).collect())
                     }
-                    ImageCommand::Stop => panic!("no step sends Stop"),
+                    ImageCommand::Stop => None,
                 })
                 .collect()
+        }
+
+        /// The address lists of the `Open` commands since the last call, with no `Stop` among them.
+        fn opened(&mut self) -> Vec<Vec<String>> {
+            self.sent().into_iter().map(|command| command.expect("no Stop")).collect()
         }
 
         fn requests(&mut self) -> Vec<BuildRequest> {
@@ -6354,14 +6443,15 @@ mod tests {
         assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Move to Folder", "Remove Source"]);
         assert_eq!(
             items("View"),
-            ["Hide Sidebar", "Hide Read Articles", "Refresh All", "Refresh Feed", "Reset Pane Widths"]
+            ["Hide Sidebar", "Hide Read Articles", "Hide Images", "Refresh All", "Refresh Feed", "Reset Pane Widths"]
         );
         let view_keys = labels(&fixture.window, "MenuItemBase::shortcut");
         assert!(view_keys[0].ends_with('S'), "{view_keys:?}");
         assert!(view_keys[1].ends_with('H'), "{view_keys:?}");
-        assert!(view_keys[2].ends_with('R') && view_keys[3].ends_with('R'), "{view_keys:?}");
-        assert_ne!(view_keys[2], view_keys[3]);
-        assert!(view_keys[4].ends_with('0'), "{view_keys:?}");
+        assert_eq!(view_keys[2], "", "{view_keys:?}");
+        assert!(view_keys[3].ends_with('R') && view_keys[4].ends_with('R'), "{view_keys:?}");
+        assert_ne!(view_keys[3], view_keys[4]);
+        assert!(view_keys[5].ends_with('0'), "{view_keys:?}");
         assert_eq!(items("Article")[..5], ["Next Unread", "Mark All Read", "Open in Browser", "Star", "Mark as Unread"]);
         assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[..5], ["N", "L", "O", "S", "U"]);
         assert_eq!(
@@ -9233,7 +9323,7 @@ mod tests {
         let (window, state, folder, _) = filter_window(3);
         window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, folder as i32);
         let before = view_menu_labels(&window);
-        assert_eq!(before.len(), 5);
+        assert_eq!(before.len(), 6);
         assert_eq!(before[1], "Show Read Articles");
 
         crate::ui_test::click_menu_item(&window, "View", "Show Read Articles");
@@ -9241,7 +9331,7 @@ mod tests {
         assert!(!state.borrow().unread_only);
         assert_eq!(state.borrow().current_articles.len(), 3);
         let after = view_menu_labels(&window);
-        assert_eq!(after.len(), 5);
+        assert_eq!(after.len(), 6);
         assert_eq!(after[1], "Hide Read Articles");
         assert!(after.iter().all(|label| !label.contains('✓')), "{after:?}");
 
@@ -16598,6 +16688,165 @@ mod tests {
         let expected = rich_text::article_body_with_images(PHOTO_BODY, None, Some(&cache));
         assert_eq!(built.body, expected);
         assert_ne!(built.body, rich_text::article_body(PHOTO_BODY));
+    }
+
+    /// Turns the images off or on, as the View menu item does.
+    fn toggle_images(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+        connect_toggle_images(window, state);
+        window.invoke_toggle_images();
+    }
+
+    /// A body with a relative image, which images off links to the full address.
+    const RELATIVE_BODY: &str = "![A photo](photo.png)";
+    const POST: &str = "https://img.example/post";
+
+    fn relative_article() -> (Rc<RefCell<AppState>>, ImageChannels, i32) {
+        let (state, mut channels, id) = image_article(RELATIVE_BODY);
+        state.borrow_mut().current_articles.iter_mut().for_each(|a| a.link = Some(POST.into()));
+        channels.opened();
+        (state, channels, id)
+    }
+
+    fn off_body(markdown: &str) -> slint::StyledText {
+        rich_text::article_body_with_link(markdown, Some(POST))
+    }
+
+    #[test]
+    fn images_off_stops_the_downloads_and_shows_the_alt_text_form_at_once() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, id) = relative_article();
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+        let out = channels.request();
+        channels.opened();
+
+        toggle_images(&window, &state);
+
+        assert!(!window.get_images_visible());
+        assert_eq!(channels.sent(), [None]);
+        assert_eq!(window.get_article_body(), off_body(RELATIVE_BODY));
+
+        state.borrow_mut().images.arrived(&url(PHOTO));
+        apply_built(&mut state.borrow_mut(), built(out.generation, "Late."), &window);
+        state.borrow_mut().images.arrived(&url(PHOTO));
+
+        assert_eq!(window.get_article_body(), off_body(RELATIVE_BODY));
+        assert!(channels.requests().is_empty());
+        assert!(channels.sent().is_empty());
+    }
+
+    #[test]
+    fn while_images_are_off_a_select_sends_nothing_and_asks_for_no_build() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, id) = relative_article();
+        toggle_images(&window, &state);
+        assert_eq!(channels.sent(), [None]);
+
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+        assert_eq!(window.get_article_body(), off_body(RELATIVE_BODY));
+
+        window.set_article_body(rich_text::article_body("Kept."));
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+        assert_eq!(window.get_article_body(), rich_text::article_body("Kept."));
+
+        state.borrow_mut().close_article();
+        assert!(channels.sent().is_empty());
+        assert!(channels.requests().is_empty());
+    }
+
+    #[test]
+    fn images_on_again_downloads_and_builds_for_the_open_article() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, id) = relative_article();
+        toggle_images(&window, &state);
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+        channels.sent();
+
+        toggle_images(&window, &state);
+
+        assert!(window.get_images_visible());
+        assert_eq!(channels.sent(), [Some(vec![PHOTO.to_owned()])]);
+        let request = channels.request();
+        assert_eq!(request.text, RELATIVE_BODY);
+        apply_built(&mut state.borrow_mut(), built(request.generation, "Built."), &window);
+        assert_eq!(window.get_article_body(), rich_text::article_body("Built."));
+    }
+
+    #[test]
+    fn a_build_from_before_images_went_off_is_dropped_and_a_new_one_follows() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, id) = relative_article();
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+        let old = channels.request();
+        channels.opened();
+
+        // Off and on again, twice, while the build and the downloads are out.
+        for _ in 0..4 {
+            toggle_images(&window, &state);
+        }
+
+        let open = Some(vec![PHOTO.to_owned()]);
+        assert_eq!(channels.sent(), [None, open.clone(), None, open]);
+        assert!(channels.requests().is_empty(), "one request is out at a time");
+
+        apply_built(&mut state.borrow_mut(), built(old.generation, "Old."), &window);
+
+        let no_file = rich_text::article_body_with_images(RELATIVE_BODY, Some(POST), None);
+        assert_eq!(window.get_article_body(), no_file);
+        let request = channels.request();
+        apply_built(&mut state.borrow_mut(), built(request.generation, "New."), &window);
+        assert_eq!(window.get_article_body(), rich_text::article_body("New."));
+        assert!(channels.requests().is_empty());
+    }
+
+    #[test]
+    fn an_emoji_image_is_a_link_with_images_off_and_text_with_images_on() {
+        let body = "![🙂](https://img.example/smile.png)";
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, id) = image_article(body);
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+        let text = slint::StyledText::from_plain_text("🙂");
+        assert_eq!(window.get_article_body(), text);
+
+        toggle_images(&window, &state);
+        assert_eq!(window.get_article_body(), rich_text::article_body(body));
+        assert_ne!(window.get_article_body(), text);
+
+        // It has no address to download, so no build follows.
+        toggle_images(&window, &state);
+        assert_eq!(window.get_article_body(), text);
+        assert!(channels.requests().is_empty());
+    }
+
+    #[test]
+    fn the_image_choice_is_saved_and_restored() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, id) = relative_article();
+        let saved = || saved(&state.borrow(), "images_visible");
+
+        toggle_images(&window, &state);
+        assert_eq!(saved().as_deref(), Some("false"));
+        toggle_images(&window, &state);
+        assert_eq!(saved().as_deref(), Some("true"));
+
+        for (value, shown) in [(None, true), (Some("no"), true), (Some("true"), true), (Some("false"), false)] {
+            let window = crate::ui_test::new_window();
+            let mut s = test_state();
+            if let Some(value) = value {
+                s.store.session_save("images_visible", value).unwrap();
+            }
+            restore_images_visible(&window, &mut s).unwrap();
+            assert_eq!((s.images.shown, window.get_images_visible()), (shown, shown), "{value:?}");
+        }
+
+        // A start with the choice off.
+        state.borrow().store.session_save("images_visible", "false").unwrap();
+        restore_images_visible(&window, &mut state.borrow_mut()).unwrap();
+        channels.sent();
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+
+        assert_eq!(window.get_article_body(), off_body(RELATIVE_BODY));
+        assert!(channels.sent().is_empty());
+        assert!(channels.requests().is_empty());
     }
 
     /// A shown window with a list that scrolls, its last article open,

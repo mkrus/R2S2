@@ -150,7 +150,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The submenu of the context menu lists the same entries, with the same order, the same disabled entry and no separator.
   It lists the folders of the source of its own row.
   Choosing an entry moves the feed of that row, with the rules of a move in the Sidebar section.
-- View holds the sidebar item (Control+Alt+S), the filter item (Control+Shift+H), Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
+- View holds the sidebar item (Control+Alt+S), the filter item (Control+Shift+H), the images item, Refresh All (Control+R), Refresh Feed (Control+Shift+R) and Reset Pane Widths (Control+0).
 - Article holds Next Unread (N), Mark All Read (L), Open in Browser (O), Star (S) and Mark as Unread (U), then a separator, Mark Below as Read, Select “<feed>” in Sidebar, Mark All Read in “<feed>” and Copy Article URL.
   N, L, O, S and U are the keys of the Behavior > Keyboard section, so each menu item has the same key as its key binding.
   N, L, O, S and U do not fire while a text field of a dialog has focus.
@@ -178,10 +178,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The filter item has no check mark.
   Its title is "Show Read Articles" while the list shows unread articles only, and "Hide Read Articles" while it shows all.
   With nothing selected, the title is "Hide Read Articles", the item is disabled, and the key does nothing.
+- The images item turns article images off and on, and has no shortcut key.
+  It has no check mark.
+  Its title is "Hide Images" while images are on, and "Show Images" while they are off.
 - Each shortcut uses `Control`, which Slint maps to Command on macOS, except N, L, O, S and U.
   No new shortcut takes a key that the Behavior > Keyboard section already uses.
 - Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled.
-  So is the sidebar item.
+  So are the sidebar item and the images item.
 - The Edit items stay enabled while the sidebar is hidden.
 - A menu item is disabled while its action cannot run.
 - A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML… and Rename Folder….
@@ -239,7 +242,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Actions
 
 - The menus, the toolbar, the list header and the context menu of an article row offer only these actions.
-  Add Feed, Import OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Copy Article URL, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle and Reset Pane Widths.
+  Add Feed, Import OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Copy Article URL, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle, the images toggle and Reset Pane Widths.
   Search is not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
@@ -881,14 +884,23 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Outside a link, it is a link to the image, with the alt text as its label, or "image" with no alt text.
   Inside a link, it is the alt text, or "image", as part of that outer link.
   [Article images](#article-images) states where the link of a relative image goes.
-- The body shows each image of the article in place of its alt text form.
+- Images are on by default.
+  The choice applies to all feeds, and a change applies to the open article at once.
+  The app saves the choice at once, and restores it at the next start.
+  The saved key is `images_visible`, "true" or "false".
+  A missing or invalid value means on.
+- With images off, each image of the body is in its alt text form, an emoji image too.
+  The app then downloads no image, and shows no image from disk.
+  When images go off, the running downloads stop.
+  When images go on again, the downloads of the open article start.
+- With images on, the body shows each image of the article in place of its alt text form.
   Until an image arrives, it stays in that form.
 - An image shows at the pixel size of its file.
   An image wider than the text shrinks to the width of the text, with its aspect kept.
 - With images on, an image whose alt text holds only emoji, one or more, shows them as plain text.
   The app does not fetch that image.
   The text has no link of its own, and inside a link it is part of that link.
-- An image at most 2 pixels wide and at most 2 pixels high is fetched, and then shows nothing.
+- With images on, an image at most 2 pixels wide and at most 2 pixels high is fetched, and then shows nothing.
   Its link goes too when nothing else is in it, and so does a paragraph, a list item or a quote.
   The app has no list of trackers.
 - A click on a shown image outside a link opens the image address in the browser.
@@ -939,7 +951,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Article images
 
-- The app downloads the images of an article when it opens, not during a sync.
+- With images on, the app downloads the images of an article when it opens, not during a sync.
   An image that is in the cache is not downloaded again.
 - An image download is at most 10 MiB, takes at most 30 seconds, and follows at most 5 redirects.
   At most 4 image downloads run at once in the whole app.
@@ -947,11 +959,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A repeated address counts once.
   An emoji image does not count, because the app does not fetch it.
   The images past the first 50 addresses stay in their alt text form.
-- A relative image address resolves against a usable article link.
+- A relative image address resolves against a usable article link, with images on or off.
   A usable article link is a stored article link that is an absolute `http` or `https` address.
   Outside a link, the alt text form links to the resolved address, so a click can open the image.
   This holds for every image of the body, also past the first 50 addresses.
-  The download uses the resolved address, and so does a click on a shown image outside a link.
+  With images on, the download uses the resolved address, and so does a click on a shown image outside a link.
   With no usable article link, the image stays in its alt text form, and a link to it keeps the address as written.
 - The app fetches only `http` and `https` addresses, at every redirect too.
   LAN and loopback addresses are allowed, as for [feed icons](#feed-icons).
@@ -1266,31 +1278,4 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-### Menu bar
-
-- **Not built:** The View menu has an item that turns article images off and on.
-  It comes right after the filter item, and has no shortcut key.
-  It has no check mark, as the sidebar item has none.
-  It is always enabled.
-  Its title is "Hide Images" while images are on, and "Show Images" while they are off.
-  The line "View holds the sidebar item…" in Behavior > Menu bar changes when this rule lands.
-  So do the lines "Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled." and "So is the sidebar item."
-
-### Actions
-
-- **Not built:** The images toggle is an action of the View menu.
-  The line "The menus, the toolbar, the list header…" in Behavior > Actions, and its list, change when this rule lands.
-
-### Article view
-
-- **Not built:** Images are on by default.
-  The choice applies to all feeds, and the app saves it and restores it at the next start.
-  A change applies to the open article at once.
-- **Not built:** With images off, each image of the body is in its alt text form.
-  The app then downloads no image, and shows no image from disk.
-  When images go off, the running downloads stop.
-
-### Article images
-
-- **Not built:** With images off too, a relative image address resolves against a usable article link.
-  The line "A relative image address resolves against a usable article link." in Behavior > Article images changes when this rule lands.
+No rule is planned.

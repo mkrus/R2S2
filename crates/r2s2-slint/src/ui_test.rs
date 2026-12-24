@@ -1185,7 +1185,7 @@ mod tests {
 
         window.set_sidebar_visible(false);
         assert_eq!(items(&window)[0], "Show Sidebar");
-        assert_eq!(items(&window).len(), 5);
+        assert_eq!(items(&window).len(), 6);
     }
 
     #[test]
@@ -5101,6 +5101,30 @@ mod tests {
                 assert!(shortcut.is_empty() || shortcut.chars().count() > 1, "{item}: {shortcut}");
             }
         }
+    }
+
+    #[test]
+    fn the_images_item_follows_the_filter_item_with_no_shortcut_and_is_always_enabled() {
+        let window = new_window();
+        let runs = Rc::new(Cell::new(0));
+        window.on_toggle_images({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        show(&window);
+        // With nothing selected, the filter item is disabled.
+        let after_sidebar = |window: &AppWindow| menu_shortcuts(window, "View")[1..3].to_vec();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+
+        assert_eq!(after_sidebar(&window)[1], pair("Hide Images", ""));
+        assert_eq!(after_sidebar(&window)[0].0, "Hide Read Articles");
+        click_menu_item(&window, "View", "Hide Images");
+        assert_eq!(runs.get(), 1);
+
+        window.set_images_visible(false);
+        assert_eq!(after_sidebar(&window)[1], pair("Show Images", ""));
+        click_menu_item(&window, "View", "Show Images");
+        assert_eq!(runs.get(), 2);
     }
 
     // ── S ───────────────────────────────────────────────────────────────────────
