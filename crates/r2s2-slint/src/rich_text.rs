@@ -1,5 +1,8 @@
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
+use r2s2_core::article_images::{ImageCache, download_address};
+use r2s2_core::feed::parser::resolve_http;
 use slint::StyledText;
+use url::Url;
 
 // The same options that Slint uses to parse styled text.
 const PARSER_OPTIONS: Options = Options::ENABLE_STRIKETHROUGH;
@@ -10,16 +13,51 @@ const READ_LIMIT: usize = 4096;
 /// The most characters of a row summary, more than any row can show.
 const SUMMARY_LIMIT: usize = 1000;
 
-/// Builds styled text from an article body in Markdown.
-///
-/// Falls back to plain text if Slint rejects the Markdown.
+/// The most different images of one article that are downloaded and shown.
+const MAX_IMAGES: usize = 50;
+
+/// Builds the body of an article from its Markdown, with each image as a link.
+#[cfg(test)]
 pub fn article_body(markdown: &str) -> StyledText {
-    let parsed =
-        simplify(markdown).and_then(|simplified| Ok(StyledText::from_markdown(&simplified)?));
+    article_body_with_images(markdown, None, None)
+}
+
+/// Builds the body of an article, with each image that `cache` holds in place of its alt text.
+/// With no cache, it reads no file.
+/// A relative image address resolves against `link`, the article link.
+///
+/// The call decodes each image that it shows.
+pub fn article_body_with_images(
+    markdown: &str,
+    link: Option<&str>,
+    cache: Option<&ImageCache>,
+) -> StyledText {
+    let parsed = rewrite(markdown, link, cache).and_then(|out| {
+        Ok(match cache {
+            Some(cache) => StyledText::from_markdown_with_images(&out.markdown, cache.dir())?,
+            None => StyledText::from_markdown(&out.markdown)?,
+        })
+    });
+    or_plain_text(parsed, markdown)
+}
+
+/// The addresses of the images to download for an article, in body order.
+pub fn image_addresses(markdown: &str, link: Option<&str>) -> Vec<Url> {
+    rewrite(markdown, link, None).map(|out| out.addresses).unwrap_or_default()
+}
+
+/// Falls back to plain text if Slint rejects the Markdown.
+fn or_plain_text(parsed: anyhow::Result<StyledText>, markdown: &str) -> StyledText {
     parsed.unwrap_or_else(|e| {
         log::warn!("article_body: {e}");
         StyledText::from_plain_text(markdown)
     })
+}
+
+/// The Markdown of a body with each image as a link.
+#[cfg(test)]
+fn simplify(markdown: &str) -> anyhow::Result<String> {
+    Ok(rewrite(markdown, None, None)?.markdown)
 }
 
 /// Where blocks start, and whether a spacer goes before the next one.
@@ -64,10 +102,36 @@ fn trim_inline(events: &mut Vec<Event<'_>>) {
     }
 }
 
-/// Rewrites Markdown into the subset that `StyledText::from_markdown` accepts.
+/// The `http` or `https` URL of an image source.
+/// A relative source needs a usable article link.
+fn resolve(link: Option<&Url>, source: &str) -> Option<Url> {
+    match Url::parse(source) {
+        Ok(url) => matches!(url.scheme(), "http" | "https").then_some(url),
+        Err(url::ParseError::RelativeUrlWithoutBase) => resolve_http(link?, source),
+        Err(_) => None,
+    }
+}
+
+/// A body as Slint takes it, and the addresses of its images.
+struct Rewritten {
+    markdown: String,
+    addresses: Vec<Url>,
+}
+
+/// What the end of an image has to close.
+struct OpenImage {
+    in_own_link: bool,
+    shown: bool,
+    alt_start: usize,
+}
+
+/// Rewrites Markdown into the subset that `StyledText::from_markdown_with_images` accepts.
+/// The only image sources that stay are names of files in `cache`.
 ///
 /// Slint rejects headings, code blocks, rules and most HTML.
-/// Headings become bold paragraphs and images become links.
+/// Headings become bold paragraphs.
+/// An image that `cache` holds stays an image, inside a link to its address.
+/// Each other image becomes a link.
 /// A heading with no text is dropped.
 /// Code blocks become one inline code paragraph per line.
 /// Rules and HTML are dropped.
@@ -75,12 +139,20 @@ fn trim_inline(events: &mut Vec<Event<'_>>) {
 /// `StyledText` puts no gap between paragraphs (slint-ui/slint#14586).
 /// So a paragraph with only a non-breaking space separates two blocks,
 /// except inside a list.
-fn simplify(markdown: &str) -> anyhow::Result<String> {
+fn rewrite(
+    markdown: &str,
+    link: Option<&str>,
+    cache: Option<&ImageCache>,
+) -> anyhow::Result<Rewritten> {
+    let link = link
+        .and_then(|link| Url::parse(link).ok())
+        .filter(|link| matches!(link.scheme(), "http" | "https"));
+    let mut addresses = Vec::new();
     let mut events = Vec::new();
     let mut link_depth = 0;
     let mut heading_start = 0;
-    // For each open image: whether it became a link, and where its alt text starts.
-    let mut images = Vec::new();
+    // What to close for each open image. `None` marks an image inside the alt text of another one.
+    let mut images: Vec<Option<OpenImage>> = Vec::new();
     // Inside a code block: whether it has emitted a line yet.
     let mut code_block_begun = None;
     let mut containers = vec![Container::Blocks { has_block: false }];
@@ -124,30 +196,60 @@ fn simplify(markdown: &str) -> anyhow::Result<String> {
                 link_depth -= 1;
                 events.push(event);
             }
+            // The alt text of an image can hold an image, which adds only its own alt text.
+            Event::Start(Tag::Image { .. }) if !images.is_empty() => images.push(None),
             Event::Start(Tag::Image {
                 dest_url,
                 title,
                 id,
                 ..
             }) => {
-                // A link inside a link is not valid, so an image in a link keeps only its alt text.
-                let as_link = link_depth == 0;
-                if as_link {
+                let target = resolve(link.as_ref(), &dest_url);
+                let cached = target.as_ref().and_then(|target| {
+                    let address = download_address(target);
+                    if !addresses.contains(&address) {
+                        if addresses.len() == MAX_IMAGES {
+                            return None;
+                        }
+                        addresses.push(address.clone());
+                    }
+                    cache?.lookup(&address)
+                });
+                let relative = Url::parse(&dest_url) == Err(url::ParseError::RelativeUrlWithoutBase);
+                let href: CowStr<'_> = match target {
+                    Some(target) if cached.is_some() || relative => String::from(target).into(),
+                    _ => dest_url,
+                };
+                // A link inside a link is not valid, so an image in a link gets none of its own.
+                let in_own_link = link_depth == 0;
+                if in_own_link {
                     events.push(Event::Start(Tag::Link {
                         link_type: LinkType::Inline,
-                        dest_url,
+                        dest_url: href,
                         title,
                         id,
                     }));
                 }
-                images.push((as_link, events.len()));
+                let shown = cached.is_some();
+                if let Some(cached) = cached {
+                    events.push(Event::Start(Tag::Image {
+                        link_type: LinkType::Inline,
+                        dest_url: cached.name.into(),
+                        title: "".into(),
+                        id: "".into(),
+                    }));
+                }
+                images.push(Some(OpenImage { in_own_link, shown, alt_start: events.len() }));
             }
             Event::End(TagEnd::Image) => {
-                if let Some((as_link, alt_start)) = images.pop() {
-                    if events.len() == alt_start {
+                if let Some(Some(image)) = images.pop() {
+                    if events.len() == image.alt_start {
                         events.push(Event::Text("image".into()));
                     }
-                    if as_link {
+                    if image.shown {
+                        events.push(Event::End(TagEnd::Image));
+                    }
+                    if image.in_own_link {
                         events.push(Event::End(TagEnd::Link));
                     }
                 }
@@ -178,7 +280,7 @@ fn simplify(markdown: &str) -> anyhow::Result<String> {
 
     let mut out = String::new();
     pulldown_cmark_to_cmark::cmark(tighten_lists(events).iter(), &mut out, PARSER_OPTIONS)?;
-    Ok(out)
+    Ok(Rewritten { markdown: out, addresses })
 }
 
 /// For each list, in the order they start: whether it can be tight.
@@ -386,6 +488,7 @@ fn plain_summary(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_test::cache_with;
 
     fn accepted(markdown: &str) -> String {
         let simplified = simplify(markdown).unwrap();
@@ -767,5 +870,232 @@ After",
         assert!(summary(&image_first).starts_with("bbbb"));
         let normal = format!("one\n{}", "c".repeat(5000));
         assert_eq!(summary(&normal), "one", "a cut that leaves text stays at the line break");
+    }
+
+    const LINK: Option<&str> = Some("https://site.example/posts/1");
+
+    fn url(address: &str) -> Url {
+        Url::parse(address).unwrap()
+    }
+
+    fn addresses(markdown: &str, link: Option<&str>) -> Vec<String> {
+        image_addresses(markdown, link).into_iter().map(String::from).collect()
+    }
+
+    /// The name of the cache file of `address`.
+    fn name_of(cache: &ImageCache, address: &str) -> String {
+        cache.lookup(&url(address)).expect("the image is cached").name
+    }
+
+    fn rewritten(markdown: &str, link: Option<&str>, cache: Option<&ImageCache>) -> String {
+        let out = rewrite(markdown, link, cache).unwrap().markdown;
+        if let Err(e) = StyledText::from_markdown(&out) {
+            panic!("Slint rejects {out:?}: {e}");
+        }
+        out
+    }
+
+    /// The sources of the images, and the targets of the links.
+    fn sources_and_targets(markdown: &str) -> (Vec<String>, Vec<String>) {
+        let (mut sources, mut targets) = (Vec::new(), Vec::new());
+        for event in Parser::new_ext(markdown, PARSER_OPTIONS) {
+            match event {
+                Event::Start(Tag::Image { dest_url, .. }) => sources.push(dest_url.to_string()),
+                Event::Start(Tag::Link { dest_url, .. }) => targets.push(dest_url.to_string()),
+                _ => {}
+            }
+        }
+        (sources, targets)
+    }
+
+    #[test]
+    fn an_article_downloads_50_images_at_most() {
+        assert_eq!(MAX_IMAGES, 50);
+    }
+
+    #[test]
+    fn image_addresses_come_in_body_order_and_once_each() {
+        let markdown = "![](https://b.example/2.png) [![](https://a.example/1.png#x)](https://x.example)\n\n\
+            ![](https://b.example/2.png) ![](https://me:secret@a.example/1.png) ![](HTTP://c.example/3.png)";
+        assert_eq!(
+            addresses(markdown, LINK),
+            ["https://b.example/2.png", "https://a.example/1.png", "http://c.example/3.png"]
+        );
+    }
+
+    #[test]
+    fn image_addresses_stop_at_50_different_ones() {
+        let image = |i: usize| format!("![](https://a.example/{i}.png) ");
+        let markdown = format!("{}{}", image(0), (0..60).map(image).collect::<String>());
+        let found = addresses(&markdown, LINK);
+        assert_eq!(found.len(), 50);
+        assert_eq!(found[49], "https://a.example/49.png");
+    }
+
+    #[test]
+    fn a_relative_image_address_resolves_against_a_usable_article_link() {
+        let markdown = "![](pic.png) ![](/top.png) ![](//cdn.example/c.png)";
+        assert_eq!(
+            addresses(markdown, LINK),
+            [
+                "https://site.example/posts/pic.png",
+                "https://site.example/top.png",
+                "https://cdn.example/c.png",
+            ]
+        );
+        for link in [None, Some("/posts/1"), Some("mailto:a@a.example"), Some("")] {
+            assert_eq!(addresses(markdown, link), Vec::<String>::new(), "{link:?}");
+        }
+    }
+
+    #[test]
+    fn a_data_or_file_image_address_is_not_downloaded() {
+        let markdown = "![](data:image/png;base64,AAAA) ![](file:///etc/passwd) ![](ftp://a.example/x)";
+        assert_eq!(addresses(markdown, LINK), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_cached_image_stays_an_image_inside_a_link_to_its_address() {
+        let (_dir, cache) = cache_with(&["https://example.com/cat.png"], 3, 3);
+        let name = name_of(&cache, "https://example.com/cat.png");
+        let out = |markdown| rewritten(markdown, LINK, Some(&cache));
+
+        assert_eq!(
+            out("![A cat](https://example.com/cat.png)"),
+            format!("[![A cat]({name})](https://example.com/cat.png)")
+        );
+        assert_eq!(
+            out("![](https://example.com/cat.png)"),
+            format!("[![image]({name})](https://example.com/cat.png)")
+        );
+        assert_eq!(
+            out("[![A cat](https://example.com/cat.png) here](https://example.com)"),
+            format!("[![A cat]({name}) here](https://example.com)")
+        );
+    }
+
+    #[test]
+    fn the_body_shows_a_cached_image_only_while_its_file_is_there() {
+        let address = "https://example.com/cat.png";
+        let (dir, cache) = cache_with(&[address], 3, 3);
+        let markdown = "![A cat](https://example.com/cat.png)";
+        let alt_text = article_body(markdown);
+        let body = || article_body_with_images(markdown, LINK, Some(&cache));
+
+        assert_ne!(body(), alt_text);
+        assert_eq!(article_body_with_images(markdown, LINK, None), alt_text);
+        std::fs::remove_file(cache.dir().join(name_of(&cache, address))).unwrap();
+        assert_eq!(body(), alt_text);
+        drop(dir);
+        assert_eq!(body(), alt_text);
+    }
+
+    #[test]
+    fn the_51st_image_stays_alt_text_even_when_cached() {
+        let all: Vec<String> = (0..51).map(|i| format!("https://a.example/{i}.png")).collect();
+        let (_dir, cache) = cache_with(&all.iter().map(String::as_str).collect::<Vec<_>>(), 1, 1);
+        let markdown: String = all.iter().map(|a| format!("![]({a}) ")).collect();
+
+        let (sources, targets) = sources_and_targets(&rewritten(&markdown, LINK, Some(&cache)));
+
+        assert_eq!(sources.len(), 50);
+        assert_eq!(targets, all);
+        assert!(!sources.contains(&name_of(&cache, &all[50])));
+    }
+
+    #[test]
+    fn a_relative_image_with_no_file_links_to_the_resolved_address() {
+        let markdown = "![one](pic.png) [![two](/two.png)](https://x.example)";
+        let alt_text = "[one](https://site.example/posts/pic.png) [two](https://x.example)";
+        assert_eq!(rewritten(markdown, LINK, None), alt_text);
+        let dir = tempfile::tempdir().unwrap();
+        let empty = ImageCache::new(dir.path().to_owned());
+        assert_eq!(rewritten(markdown, LINK, Some(&empty)), alt_text);
+
+        let first: String = (0..50).map(|i| format!("![](https://a.example/{i}) ")).collect();
+        let (_, targets) =
+            sources_and_targets(&rewritten(&format!("{first}![](pic.png)"), LINK, Some(&empty)));
+        assert_eq!(targets[50], "https://site.example/posts/pic.png");
+
+        for link in [None, Some("mailto:a@a.example")] {
+            assert_eq!(rewritten("![one](pic.png)", link, None), "[one](pic.png)", "{link:?}");
+        }
+    }
+
+    #[test]
+    fn a_source_from_the_feed_loads_no_file() {
+        let other = "https://other.example/secret.png";
+        let (_dir, cache) = cache_with(&[other], 3, 3);
+        let name = name_of(&cache, other);
+        let bodies = [
+            format!("![a]({name})"),
+            format!("![a](<{name}>)"),
+            format!("![a](./{name})"),
+            format!("![a](../images/{name})"),
+            format!("![a](file:{name})"),
+            format!("[![a]({name})](https://x.example)"),
+            format!("## ![a]({name})"),
+            format!("![![a]({name})](https://x.example/no.png)"),
+            format!(r"\!\[a\]({name})"),
+            format!("&#33;[a]({name})"),
+            format!("!&#91;a&#93;({name})"),
+            format!("`![a]({name})`"),
+            format!("![a][r]\n\n[r]: {name}"),
+        ];
+        for markdown in &bodies {
+            for link in [None, LINK] {
+                assert_eq!(
+                    article_body_with_images(markdown, link, Some(&cache)),
+                    article_body_with_images(markdown, link, None),
+                    "{markdown}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_images_of_converted_feed_html_load() {
+        let cases: [(&str, &[&str]); 9] = [
+            (r#"<p><img src="https://a.example/1.png" alt="One"></p>"#, &["https://a.example/1.png"]),
+            (r#"<p><img src="https://a.example/1.png"></p>"#, &["https://a.example/1.png"]),
+            (
+                r#"<a href="https://x.example"><img src="https://a.example/1.png" alt="One"></a>"#,
+                &["https://a.example/1.png"],
+            ),
+            (
+                r#"<figure><img src="/fig.png" alt="Fig" title="A title"><figcaption>Caption</figcaption></figure>"#,
+                &["https://site.example/fig.png"],
+            ),
+            (r#"<h2><img src="https://a.example/h.png" alt="H"></h2>"#, &["https://a.example/h.png"]),
+            (
+                r#"<ul><li><img src="https://a.example/1.png" alt="One"></li><li>two</li></ul>"#,
+                &["https://a.example/1.png"],
+            ),
+            (
+                r#"<p>Hi <img src="https://s.w.org/images/core/emoji/15/72x72/1f642.png" alt="🙂" class="wp-smiley" style="height: 1em;"></p>"#,
+                &["https://s.w.org/images/core/emoji/15/72x72/1f642.png"],
+            ),
+            (
+                r#"<img src="https://t.example/p.gif?id=1&amp;r=2" width="1" height="1" alt="">"#,
+                &["https://t.example/p.gif?id=1&r=2"],
+            ),
+            (
+                r#"<p><img src="https://a.example/my photo (1).png?a=1&amp;b=2" alt="S"><img src="https://a.example/odd).png" alt="P"></p>"#,
+                &["https://a.example/my%20photo%20(1).png?a=1&b=2", "https://a.example/odd).png"],
+            ),
+        ];
+        for (html, expected) in cases {
+            let markdown = r2s2_core::feed::html::html_to_display_text(html);
+            assert_eq!(addresses(&markdown, LINK), expected, "{markdown}");
+            let (_dir, cache) = cache_with(expected, 3, 3);
+            let (sources, _) = sources_and_targets(&rewritten(&markdown, LINK, Some(&cache)));
+            let names: Vec<String> = expected.iter().map(|a| name_of(&cache, a)).collect();
+            assert_eq!(sources, names, "{markdown}");
+            assert_ne!(
+                article_body_with_images(&markdown, LINK, Some(&cache)),
+                article_body_with_images(&markdown, LINK, None),
+                "{markdown}"
+            );
+        }
     }
 }

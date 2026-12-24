@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -10,7 +11,11 @@ use std::sync::Arc;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use tokio::sync::mpsc as tmpsc;
+use url::Url;
 
+use r2s2_core::article_images::{
+    HttpImageFetcher, ImageCache, ImageCommand, ImageEvent, spawn_image_loader,
+};
 use r2s2_core::db::SqliteStore;
 use r2s2_core::feed::fetcher::HttpFetcher;
 use r2s2_core::feed::icon::HttpIconFetcher;
@@ -34,6 +39,155 @@ fn apply_update_to_window(state: &mut AppState, update: UiUpdate, window: &AppWi
     ui_state::refresh(window, state);
 }
 
+// ── Article images ────────────────────────────────────────────────────────────
+
+/// The article whose body the window holds, as it opened.
+struct OpenBody {
+    article_id: i64,
+    text: String,
+    link: Option<String>,
+    addresses: Vec<Url>,
+    /// Tells a result for this body from a result for an older one.
+    generation: u64,
+}
+
+/// A body to build with its cached images.
+struct BuildRequest {
+    generation: u64,
+    text: String,
+    link: Option<String>,
+}
+
+/// A body that the builder thread built.
+struct Built {
+    generation: u64,
+    body: slint::StyledText,
+}
+
+/// The images of the open article: its downloads, and the builds of its body.
+struct BodyImages {
+    tx_images: tmpsc::UnboundedSender<ImageCommand>,
+    tx_build: tmpsc::UnboundedSender<BuildRequest>,
+    open: Option<OpenBody>,
+    generation: u64,
+    /// A build request has no result yet.
+    building: bool,
+    /// One more build follows the running one.
+    build_again: bool,
+}
+
+impl BodyImages {
+    fn new(
+        tx_images: tmpsc::UnboundedSender<ImageCommand>,
+        tx_build: tmpsc::UnboundedSender<BuildRequest>,
+    ) -> Self {
+        Self { tx_images, tx_build, open: None, generation: 0, building: false, build_again: false }
+    }
+
+    /// Downloads and shows the images of an article that opens.
+    /// Returns the body to show until the build ends,
+    /// or `None` when the window already holds the body of this article, link and text.
+    fn open(&mut self, article_id: i64, text: &str, link: Option<&str>) -> Option<slint::StyledText> {
+        let held = self.open.as_ref().is_some_and(|open| {
+            open.article_id == article_id && open.text == text && open.link.as_deref() == link
+        });
+        let body = (!held).then(|| {
+            self.generation += 1;
+            self.open = Some(OpenBody {
+                article_id,
+                text: text.to_owned(),
+                link: link.map(String::from),
+                addresses: rich_text::image_addresses(text, link),
+                generation: self.generation,
+            });
+            rich_text::article_body_with_images(text, link, None)
+        });
+        let addresses = self.open.as_ref().map(|open| open.addresses.clone()).unwrap_or_default();
+        self.download(addresses);
+        self.request_build();
+        body
+    }
+
+    /// No article is open.
+    fn close(&mut self) {
+        self.open = None;
+        self.download(Vec::new());
+    }
+
+    fn download(&self, addresses: Vec<Url>) {
+        if self.tx_images.send(ImageCommand::Open(addresses)).is_err() {
+            log::warn!("image loader has stopped; command dropped");
+        }
+    }
+
+    /// An image is now in the cache.
+    fn arrived(&mut self, address: &Url) {
+        if self.open.as_ref().is_some_and(|open| open.addresses.contains(address)) {
+            self.request_build();
+        }
+    }
+
+    /// Asks for a build of the open body, when it has an image address.
+    /// Only one request is out at a time.
+    fn request_build(&mut self) {
+        let Some(open) = self.open.as_ref().filter(|open| !open.addresses.is_empty()) else { return };
+        if self.building {
+            self.build_again = true;
+            return;
+        }
+        let request = BuildRequest {
+            generation: open.generation,
+            text: open.text.clone(),
+            link: open.link.clone(),
+        };
+        if self.tx_build.send(request).is_err() {
+            log::warn!("body builder has stopped; request dropped");
+            return;
+        }
+        self.building = true;
+    }
+
+    /// The body of a result, unless another body is open by now.
+    fn built(&mut self, built: Built) -> Option<slint::StyledText> {
+        self.building = false;
+        let current = self.open.as_ref().is_some_and(|open| open.generation == built.generation);
+        if std::mem::take(&mut self.build_again) {
+            self.request_build();
+        }
+        current.then_some(built.body)
+    }
+}
+
+/// Builds the body of a request with its cached images.
+fn build_body(cache: &ImageCache, request: BuildRequest) -> Built {
+    let link = request.link.as_deref();
+    let body = rich_text::article_body_with_images(&request.text, link, Some(cache));
+    Built { generation: request.generation, body }
+}
+
+/// Spawn the thread that builds bodies, which keeps the decode of their images off the UI thread.
+fn spawn_body_builder(
+    cache: ImageCache,
+    mut rx_build: tmpsc::UnboundedReceiver<BuildRequest>,
+) -> tmpsc::UnboundedReceiver<Built> {
+    let (tx_built, rx_built) = tmpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        while let Some(request) = rx_build.blocking_recv() {
+            if tx_built.send(build_body(&cache, request)).is_err() {
+                break;
+            }
+        }
+    });
+    rx_built
+}
+
+/// Show a built body, and change nothing else.
+fn apply_built(state: &mut AppState, built: Built, window: &AppWindow) {
+    if let Some(body) = state.images.built(built) {
+        window.set_article_body(body);
+    }
+}
+
 // ── AppState ──────────────────────────────────────────────────────────────────
 
 pub(crate) struct AppState {
@@ -43,6 +197,7 @@ pub(crate) struct AppState {
     /// How the row and the view show a date.
     dates: DateText,
     tx_cmd: tmpsc::UnboundedSender<SyncCommand>,
+    images: BodyImages,
     source_states: Vec<SourceState>,
     /// The unread count of each feed, by feed id.
     feed_unread: HashMap<i64, i32>,
@@ -184,6 +339,7 @@ impl AppState {
     /// Close the article that the window shows.
     fn close_article(&mut self) {
         self.selected_article = None;
+        self.images.close();
     }
 
     /// The starred and read flags of the open article, or `false, false` with none open.
@@ -1190,7 +1346,8 @@ fn select_article_in_window(state: &RefCell<AppState>, window: &AppWindow, id: i
     let Some(row) = s.current_articles.iter().position(|a| a.id == id as i64) else { return };
     let article = s.current_articles[row].clone();
     let title: SharedString = article.title.clone().unwrap_or_default().into();
-    let body = rich_text::article_body(article.body.as_deref().unwrap_or_default());
+    let text = article.body.as_deref().unwrap_or_default();
+    let body = s.images.open(id as i64, text, link_of(&article));
     let pub_at: SharedString = (s.dates.view)(article.published_at).into();
     s.open_article(id as i64);
     if let Err(e) = s.store.session_save("selected_article_id", &id.to_string()) {
@@ -1198,7 +1355,9 @@ fn select_article_in_window(state: &RefCell<AppState>, window: &AppWindow, id: i
     }
     window.set_selected_article_id(id);
     window.set_article_title(title);
-    window.set_article_body(body);
+    if let Some(body) = body {
+        window.set_article_body(body);
+    }
     window.set_article_published_at(pub_at);
     window.set_article_has_content(true);
     window.invoke_show_article_row(row as i32);
@@ -2766,6 +2925,27 @@ pub fn db_path() -> PathBuf {
     dir.join("r2s2.db")
 }
 
+/// The folder of the article images, in the cache folder of the system.
+fn images_dir() -> PathBuf {
+    let cache_home = std::env::var_os("XDG_CACHE_HOME");
+    images_dir_in(std::env::home_dir(), cache_home, cfg!(target_os = "macos"))
+}
+
+/// `images_dir` for a home folder, a value of `XDG_CACHE_HOME` and a system.
+/// A relative `XDG_CACHE_HOME` does not count.
+fn images_dir_in(home: Option<PathBuf>, cache_home: Option<OsString>, macos: bool) -> PathBuf {
+    let base = if macos {
+        home.map(|h| h.join("Library").join("Caches"))
+    } else {
+        cache_home
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .or_else(|| home.map(|h| h.join(".cache")))
+    }
+    .unwrap_or_else(|| PathBuf::from("."));
+    base.join("R2S2").join("images")
+}
+
 /// Center a child window on a parent, using the dialog's logical preferred size
 /// (since the window manager may not have realized the dialog yet, so
 /// `dialog.window().size()` can return 0x0).
@@ -2986,12 +3166,16 @@ pub fn run() -> anyhow::Result<()> {
     window.set_feed_items(ModelRc::from(feed_model.clone()));
     window.set_article_items(ModelRc::from(article_model.clone()));
 
+    let (tx_images, rx_images) = tmpsc::unbounded_channel();
+    let (tx_build, rx_build) = tmpsc::unbounded_channel();
+
     let state = Rc::new(RefCell::new(AppState {
         store,
         feed_model,
         article_model,
         dates: DateText::local(),
         tx_cmd,
+        images: BodyImages::new(tx_images, tx_build),
         source_states: Vec::new(),
         feed_unread: HashMap::new(),
         starred_unread: 0,
@@ -3114,6 +3298,34 @@ pub fn run() -> anyhow::Result<()> {
         }
     })?;
 
+    // ── Article images ────────────────────────────────────────────────────────
+
+    let image_cache = ImageCache::new(images_dir());
+    let image_fetcher = Arc::new(HttpImageFetcher::new()?);
+    let mut rx_image = spawn_image_loader(image_fetcher, image_cache.clone(), rx_images);
+    let mut rx_built = spawn_body_builder(image_cache, rx_build);
+
+    slint::spawn_local({
+        let state = state.clone();
+        async move {
+            while let Some(ImageEvent::Arrived(address)) = rx_image.recv().await {
+                state.borrow_mut().images.arrived(&address);
+            }
+        }
+    })?;
+
+    slint::spawn_local({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        async move {
+            while let Some(built) = rx_built.recv().await {
+                if let Some(window) = window_weak.upgrade() {
+                    apply_built(&mut state.borrow_mut(), built, &window);
+                }
+            }
+        }
+    })?;
+
     // ── Run window ────────────────────────────────────────────────────────────
 
     // Restore the saved selection (callbacks are now registered).
@@ -3180,14 +3392,54 @@ mod tests {
         DateText::new(test_now, test_zone())
     }
 
+    /// The channels that the image threads read in the app.
+    struct ImageChannels {
+        commands: tmpsc::UnboundedReceiver<ImageCommand>,
+        builds: tmpsc::UnboundedReceiver<BuildRequest>,
+    }
+
+    impl ImageChannels {
+        /// The address lists of the `Open` commands since the last call.
+        fn opened(&mut self) -> Vec<Vec<String>> {
+            std::iter::from_fn(|| self.commands.try_recv().ok())
+                .map(|command| match command {
+                    ImageCommand::Open(addresses) => {
+                        addresses.into_iter().map(String::from).collect()
+                    }
+                    ImageCommand::Stop => panic!("no step sends Stop"),
+                })
+                .collect()
+        }
+
+        fn requests(&mut self) -> Vec<BuildRequest> {
+            std::iter::from_fn(|| self.builds.try_recv().ok()).collect()
+        }
+
+        fn request(&mut self) -> BuildRequest {
+            let mut requests = self.requests();
+            assert_eq!(requests.len(), 1, "one build request");
+            requests.remove(0)
+        }
+    }
+
     fn test_state() -> AppState {
+        let (state, channels) = test_state_with_images();
+        // The image threads of the app run as long as the state.
+        std::mem::forget(channels);
+        state
+    }
+
+    fn test_state_with_images() -> (AppState, ImageChannels) {
         let (tx_cmd, _rx_cmd) = tmpsc::unbounded_channel();
+        let (tx_images, commands) = tmpsc::unbounded_channel();
+        let (tx_build, builds) = tmpsc::unbounded_channel();
         let mut state = AppState {
             store: SqliteStore::open_in_memory().unwrap(),
             feed_model: Rc::new(VecModel::default()),
             article_model: Rc::new(ArticleRows::default()),
             dates: test_dates(),
             tx_cmd,
+            images: BodyImages::new(tx_images, tx_build),
             source_states: Vec::new(),
             feed_unread: HashMap::new(),
             starred_unread: 0,
@@ -3201,7 +3453,7 @@ mod tests {
         };
         state.load_icons();
         state.reload_sidebar();
-        state
+        (state, ImageChannels { commands, builds })
     }
 
     fn article(feed_id: i64, guid: &str) -> Article {
@@ -16140,5 +16392,311 @@ mod tests {
         let after = add_snapshot(&f);
         assert_eq!((after.0, after.1, after.2, after.3, after.4), (before.0, before.1, before.2, before.3, before.4));
         assert_eq!(after.5, before.5 + 1);
+    }
+
+    // ── Article images ────────────────────────────────────────────────────────
+
+    const PHOTO: &str = "https://img.example/photo.png";
+    const PHOTO_BODY: &str = "Intro.\n\n![A photo](https://img.example/photo.png)";
+
+    fn url(address: &str) -> Url {
+        Url::parse(address).unwrap()
+    }
+
+    /// A state whose feed list holds one article with `body`, and one without an image.
+    fn image_article(body: &str) -> (Rc<RefCell<AppState>>, ImageChannels, i32) {
+        let (mut s, channels) = test_state_with_images();
+        let feed = feed_with_linked_articles(&mut s, &[None, None]);
+        let articles = [
+            Article { body: Some(body.into()), ..article(feed, "g0") },
+            Article { body: Some("Plain.".into()), ..article(feed, "g1") },
+        ];
+        s.store.upsert_articles(&articles).unwrap();
+        s.load_feed(feed);
+        let id = article_id(&s, "g0");
+        (Rc::new(RefCell::new(s)), channels, id)
+    }
+
+    /// The article is open, its first build is done, and the channels are empty.
+    fn built_article(window: &AppWindow) -> (Rc<RefCell<AppState>>, ImageChannels, i32, u64) {
+        let (state, mut channels, id) = image_article(PHOTO_BODY);
+        channels.opened();
+        select_article_in_window(&state, window, id, OpenMark::Read);
+        let request = channels.request();
+        channels.opened();
+        let generation = request.generation;
+        let body = rich_text::article_body("Built.");
+        apply_built(&mut state.borrow_mut(), Built { generation, body }, window);
+        (state, channels, id, generation)
+    }
+
+    fn built(generation: u64, markdown: &str) -> Built {
+        Built { generation, body: rich_text::article_body(markdown) }
+    }
+
+    #[test]
+    fn opening_an_article_asks_for_its_images_and_closing_it_drops_them() {
+        let (state, mut channels, id) = image_article(PHOTO_BODY);
+        let window = crate::ui_test::new_window();
+        channels.opened();
+
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+        assert_eq!(channels.opened(), [[PHOTO]]);
+        assert_eq!(window.get_article_body(), rich_text::article_body(PHOTO_BODY));
+        assert_eq!(channels.request().text, PHOTO_BODY);
+
+        state.borrow_mut().close_article();
+        assert_eq!(channels.opened(), [Vec::<String>::new()]);
+    }
+
+    #[test]
+    fn a_first_body_resolves_a_relative_link_and_reads_no_file() {
+        let (state, mut channels, id) = image_article("![A photo](photo.png)");
+        state.borrow_mut().current_articles.iter_mut().for_each(|a| {
+            a.link = Some("https://img.example/post".into());
+        });
+        let window = crate::ui_test::new_window();
+        channels.opened();
+
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+
+        let expected = rich_text::article_body("![A photo](https://img.example/photo.png)");
+        assert_eq!(window.get_article_body(), expected);
+        assert_eq!(channels.opened(), [[PHOTO]]);
+    }
+
+    #[test]
+    fn an_article_without_images_asks_for_no_build() {
+        let (state, mut channels, _) = image_article("Words.");
+        let window = crate::ui_test::new_window();
+        let id = article_id(&state.borrow(), "g0");
+        channels.opened();
+
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+
+        assert_eq!(channels.opened(), [Vec::<String>::new()]);
+        assert!(channels.requests().is_empty());
+    }
+
+    #[test]
+    fn selecting_the_open_article_again_keeps_the_body_and_tries_again() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, id, generation) = built_article(&window);
+
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+
+        assert_eq!(window.get_article_body(), rich_text::article_body("Built."));
+        assert_eq!(channels.opened(), [[PHOTO]]);
+        assert_eq!(channels.request().generation, generation);
+    }
+
+    #[test]
+    fn a_changed_text_or_link_of_the_open_article_sets_a_new_body() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, id, generation) = built_article(&window);
+        let changed = "New.\n\n![A photo](https://img.example/photo.png)";
+        state.borrow_mut().current_articles.iter_mut().for_each(|a| {
+            if a.id == i64::from(id) {
+                a.body = Some(changed.into());
+            }
+        });
+
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+
+        assert_eq!(window.get_article_body(), rich_text::article_body(changed));
+        let request = channels.request();
+        assert!(request.generation > generation);
+        apply_built(&mut state.borrow_mut(), built(request.generation, "Built."), &window);
+
+        state.borrow_mut().current_articles.iter_mut().for_each(|a| {
+            a.link = Some("https://img.example/post".into());
+        });
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+
+        assert_eq!(window.get_article_body(), rich_text::article_body(changed));
+        assert!(channels.request().generation > request.generation);
+    }
+
+    #[test]
+    fn a_result_for_a_body_that_is_gone_changes_nothing() {
+        let window = crate::ui_test::new_window();
+        let (state, _channels, _, generation) = built_article(&window);
+        let other = article_id(&state.borrow(), "g1");
+        select_article_in_window(&state, &window, other, OpenMark::Read);
+
+        apply_built(&mut state.borrow_mut(), built(generation, "Late."), &window);
+
+        assert_eq!(window.get_article_body(), rich_text::article_body("Plain."));
+    }
+
+    #[test]
+    fn an_image_of_another_article_asks_for_no_build() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, ..) = built_article(&window);
+
+        state.borrow_mut().images.arrived(&url("https://img.example/other.png"));
+        assert!(channels.requests().is_empty());
+
+        state.borrow_mut().images.arrived(&url(PHOTO));
+        assert_eq!(channels.request().text, PHOTO_BODY);
+    }
+
+    #[test]
+    fn arrivals_during_a_build_give_exactly_one_more_build() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, _, generation) = built_article(&window);
+        for _ in 0..3 {
+            state.borrow_mut().images.arrived(&url(PHOTO));
+        }
+        assert_eq!(channels.requests().len(), 1);
+
+        apply_built(&mut state.borrow_mut(), built(generation, "First."), &window);
+        assert_eq!(window.get_article_body(), rich_text::article_body("First."));
+        assert_eq!(channels.requests().len(), 1);
+
+        apply_built(&mut state.borrow_mut(), built(generation, "Second."), &window);
+        assert!(channels.requests().is_empty());
+    }
+
+    #[test]
+    fn a_new_article_gets_its_build_after_the_running_one() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, id) = image_article(PHOTO_BODY);
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+        let old = channels.request();
+        state.borrow_mut().current_articles.iter_mut().for_each(|a| {
+            a.link = Some("https://img.example/post".into());
+        });
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+        assert!(channels.requests().is_empty(), "one request is out at a time");
+
+        apply_built(&mut state.borrow_mut(), built(old.generation, "Old."), &window);
+
+        assert_eq!(window.get_article_body(), rich_text::article_body(PHOTO_BODY));
+        assert!(channels.request().generation > old.generation);
+    }
+
+    #[test]
+    fn a_list_reload_keeps_the_text_of_the_open_body() {
+        let window = crate::ui_test::new_window();
+        let (state, mut channels, ..) = built_article(&window);
+        state.borrow_mut().current_articles.clear();
+
+        state.borrow_mut().images.arrived(&url(PHOTO));
+
+        assert_eq!(channels.request().text, PHOTO_BODY);
+    }
+
+    #[test]
+    fn a_built_body_holds_the_cached_images() {
+        let (_dir, cache) = crate::ui_test::cache_with(&[PHOTO], 3, 3);
+        let request = BuildRequest { generation: 7, text: PHOTO_BODY.into(), link: None };
+
+        let built = build_body(&cache, request);
+
+        assert_eq!(built.generation, 7);
+        let expected = rich_text::article_body_with_images(PHOTO_BODY, None, Some(&cache));
+        assert_eq!(built.body, expected);
+        assert_ne!(built.body, rich_text::article_body(PHOTO_BODY));
+    }
+
+    /// A shown window with a list that scrolls, its last article open,
+    /// and a body that is much taller than the view.
+    fn scrolled_article() -> (AppWindow, Rc<RefCell<AppState>>, i32, u64) {
+        let window = crate::ui_test::new_window();
+        let (mut s, mut channels) = test_state_with_images();
+        let feed = feed_with_linked_articles(&mut s, &[None; 30]);
+        s.load_feed(feed);
+        // The last row, so that the list has to scroll to show it.
+        let last = s.current_articles.last_mut().unwrap();
+        last.body = Some(PHOTO_BODY.into());
+        let id = last.id as i32;
+        window.set_article_items(ModelRc::from(s.article_model.clone()));
+        let state = Rc::new(RefCell::new(s));
+        crate::ui_test::show(&window);
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+        let generation = channels.request().generation;
+        let tall = "A paragraph of the body text.\n\n".repeat(150);
+        apply_built(&mut state.borrow_mut(), built(generation, &tall), &window);
+        window.set_focused_panel(2);
+        for _ in 0..5 {
+            crate::ui_test::press_key(&window, slint::platform::Key::DownArrow);
+        }
+        assert_eq!(view_scroll(&window), 200.0, "the view scrolled");
+        (window, state, id, generation)
+    }
+
+    fn view_scroll(window: &AppWindow) -> f32 {
+        // The scroll area takes in a new body as time passes.
+        i_slint_backend_testing::mock_elapsed_time(100);
+        let view = i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_type_name("ArticleView")
+            .find_first()
+            .expect("the article view");
+        let top = view.testable_property_value("scroll-top").expect("a scroll offset");
+        top.trim_end_matches("px").parse().unwrap()
+    }
+
+    /// Where each row of the list is, which moves as the list scrolls.
+    fn list_rows(window: &AppWindow) -> Vec<f32> {
+        i_slint_backend_testing::mock_elapsed_time(100);
+        i_slint_backend_testing::ElementQuery::from_root(window)
+            .match_id("ArticleList::row")
+            .find_all()
+            .iter()
+            .map(|row| row.absolute_position().y)
+            .collect()
+    }
+
+    #[test]
+    fn a_click_on_the_row_of_the_open_article_keeps_the_scroll_offset() {
+        let (window, state, id, _) = scrolled_article();
+
+        select_article_in_window(&state, &window, id, OpenMark::Read);
+
+        assert_eq!(view_scroll(&window), 200.0);
+    }
+
+    #[test]
+    fn a_built_body_leaves_the_read_state_the_selection_the_focus_and_the_scrolls() {
+        let (window, state, id, generation) = scrolled_article();
+        window.set_focused_panel(1);
+        // As U does.
+        assert_eq!(state.borrow_mut().toggle_read(), Some(false));
+        let look = |window: &AppWindow, state: &Rc<RefCell<AppState>>| {
+            let read = state.borrow().current_articles.iter().find(|a| a.id == i64::from(id)).map(|a| a.is_read);
+            (
+                read,
+                window.get_selected_article_id(),
+                window.get_focused_panel(),
+                list_rows(window),
+                view_scroll(window),
+                window.get_article_has_content(),
+            )
+        };
+        let before = look(&window, &state);
+        assert_eq!(before.0, Some(false));
+        assert!(!before.3.is_empty(), "the list shows rows");
+
+        let taller = "Another paragraph of the body text.\n\n".repeat(200);
+        apply_built(&mut state.borrow_mut(), built(generation, &taller), &window);
+
+        assert_eq!(window.get_article_body(), rich_text::article_body(&taller));
+        assert_eq!(look(&window, &state), before);
+    }
+
+    #[test]
+    fn the_image_folder_is_in_the_cache_folder_of_the_system() {
+        let home = || Some(PathBuf::from("/home/u"));
+        let cache_home = |value: &str| Some(OsString::from(value));
+        let dir = |variable, macos| images_dir_in(home(), variable, macos);
+        assert_eq!(
+            dir(cache_home("/xdg"), true),
+            PathBuf::from("/home/u/Library/Caches/R2S2/images")
+        );
+        assert_eq!(dir(cache_home("/xdg"), false), PathBuf::from("/xdg/R2S2/images"));
+        for unset in [None, cache_home(""), cache_home("relative")] {
+            assert_eq!(dir(unset, false), PathBuf::from("/home/u/.cache/R2S2/images"));
+        }
     }
 }

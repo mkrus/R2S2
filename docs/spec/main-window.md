@@ -877,6 +877,19 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A click on a link in the body opens it in the browser, only when the link starts with `https://`, `http://` or `mailto:`, in lower case.
   Any other link opens nothing, and the app logs it.
   The window shows no message.
+- The alt text form of an image depends on where the image is.
+  Outside a link, it is a link to the image, with the alt text as its label, or "image" with no alt text.
+  Inside a link, it is the alt text, or "image", as part of that outer link.
+  [Article images](#article-images) states where the link of a relative image goes.
+- The body shows each image of the article in place of its alt text form.
+  Until an image arrives, it stays in that form.
+- An image shows at the pixel size of its file.
+  An image wider than the text shrinks to the width of the text, with its aspect kept.
+- A click on a shown image outside a link opens the image address in the browser.
+  A click on an image inside a link opens that link.
+  The link check of a click on a link in the body holds for both.
+- The arrival of an image marks no article read, and does not move the focus or the pane focus.
+  It does not scroll the view or the article list, so the text below the image can move.
 - A heading in the body shows as a bold paragraph.
   It shows without the spaces at its start and end, and a heading with no text does not show.
 - In a list in the body, the text of an item starts on the line of its bullet or number.
@@ -917,6 +930,30 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - When no article is open, the view cannot be the focused pane.
   A click in the empty view does not change the focused pane.
   If the view is the focused pane when the article closes, the article list becomes the focused pane.
+
+### Article images
+
+- The app downloads the images of an article when it opens, not during a sync.
+  An image that is in the cache is not downloaded again.
+- A relative image address resolves against a usable article link.
+  A usable article link is a stored article link that is an absolute `http` or `https` address.
+  Outside a link, the alt text form links to the resolved address, so a click can open the image.
+  This holds for every image of the body, also past the first 50 addresses.
+  The download uses the resolved address, and so does a click on a shown image outside a link.
+  With no usable article link, the image stays in its alt text form, and a link to it keeps the address as written.
+- The app fetches only `http` and `https` addresses, at every redirect too.
+  LAN and loopback addresses are allowed, as for [feed icons](#feed-icons).
+  A request sends no cookies and no `Referer`, and drops the user name and password of the address.
+  A log message can hold the query string of an image address.
+- The images of the open article download first.
+  When the user leaves an article, its running downloads finish and go to the cache.
+  Its downloads that have not started are dropped.
+  They start again when that article opens again.
+  An image shows when it arrives, if the open article holds its address.
+  Otherwise it does not change the view.
+- The image files are in the cache folder of the system, and take 200 MB at most.
+  The files with the oldest download time go first.
+  The files of a removed feed stay until the size limit drops them.
 
 ### Keyboard
 
@@ -1224,54 +1261,25 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built:** Images are on by default.
   The choice applies to all feeds, and the app saves it and restores it at the next start.
   A change applies to the open article at once.
-- **Not built:** The alt text form of an image depends on where the image is.
-  Outside a link, it is a link to the image, with the alt text as its label, or "image" with no alt text.
-  Inside a link, it is the alt text, or "image", as part of that outer link.
-  [Article images](#article-images) states where the link of a relative image goes.
 - **Not built:** With images off, each image of the body is in its alt text form.
   The app then downloads no image, and shows no image from disk.
   When images go off, the running downloads stop.
-- **Not built:** With images on, the body shows each image of the article in place of its alt text form.
-  Until an image arrives, it stays in that form.
 - **Not built:** With images on, an image whose alt text holds only emoji, one or more, shows them as plain text.
   The app does not fetch that image.
   The text has no link of its own, and inside a link it is part of that link.
-- **Not built:** An image shows at the pixel size of its file.
-  An image wider than the text shrinks to the width of the text, with its aspect kept.
 - **Not built:** An image at most 2 pixels wide and at most 2 pixels high is fetched, and then shows nothing.
   The app has no list of trackers.
-- **Not built:** A click on a shown image outside a link opens the image address in the browser.
-  A click on an image inside a link opens that link.
-  The link check of the line "A click on a link in the body opens it in the browser" holds for both.
-- **Not built:** The arrival of an image marks no article read, and does not move the focus or the pane focus.
-  It does not scroll the view or the article list, so the text below the image can move.
 
 ### Article images
 
-- **Not built:** With images on, the app downloads the images of an article when it opens, not during a sync.
-  An image that is in the cache is not downloaded again.
-- **Not built:** A relative image address resolves against a usable article link, with images on or off.
-  A usable article link is a stored article link that is an absolute `http` or `https` address.
-  Outside a link, the alt text form links to the resolved address, so a click can open the image.
-  This holds for every image of the body, also past the first 50 addresses.
-  With images on, the download uses the resolved address, and so does a click on a shown image outside a link.
-  With no usable article link, the image stays in its alt text form, and a link to it keeps the address as written.
-- **Not built:** The app fetches only `http` and `https` addresses, at every redirect too.
-  LAN and loopback addresses are allowed, as for [feed icons](#feed-icons).
-  A request sends no cookies and no `Referer`, and drops the user name and password of the address.
-  A log message can hold the query string of an image address.
+- **Not built:** With images off too, a relative image address resolves against a usable article link.
+  The line "A relative image address resolves against a usable article link." in Behavior > Article images changes when this rule lands.
 - **Not built:** An image download is at most 10 MiB, takes at most 30 seconds, and follows at most 5 redirects.
   At most 4 image downloads run at once in the whole app.
   The app downloads the images of the first 50 different addresses of an article, in body order.
   A repeated address counts once.
   An emoji image does not count, because the app does not fetch it.
   The images past the first 50 addresses stay in their alt text form.
-- **Not built:** The images of the open article download first.
-  When the user leaves an article, its running downloads finish and go to the cache.
-  Its downloads that have not started are dropped.
-  They start again when that article opens again.
-  An image shows when it arrives, if the open article holds its address.
-  Otherwise it does not change the view.
 - **Not built:** The app accepts PNG, JPEG, GIF and WebP images, by the content of the file.
   An image with a side over 10000 pixels is refused before it is decoded, and the decoder has a memory limit.
 - **Not built:** The app converts each download to PNG in the background.
@@ -1283,6 +1291,3 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   So does an image in another format, such as SVG, AVIF, BMP, ICO or TIFF.
   The window shows no message.
   The next open of the article tries again.
-- **Not built:** The image files are in the cache folder of the system, and take 200 MB at most.
-  The files with the oldest download time go first.
-  The files of a removed feed stay until the size limit drops them.

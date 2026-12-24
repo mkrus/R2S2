@@ -3,6 +3,7 @@
 use i_slint_backend_testing::ElementHandle;
 use slint::ComponentHandle;
 use slint::platform::PointerEventButton;
+use r2s2_core::article_images::ImageCache;
 
 use crate::AppWindow;
 
@@ -28,6 +29,21 @@ pub fn new_window() -> AppWindow {
 pub fn contrast(a: slint::Color, b: slint::Color) -> f32 {
     let (a, b) = (crate::app::relative_luminance(a), crate::app::relative_luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A cache in a temporary folder that holds a gray PNG of one size for each address.
+pub fn cache_with(addresses: &[&str], width: u32, height: u32) -> (tempfile::TempDir, ImageCache) {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let cache = ImageCache::new(dir.path().join("images"));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::GrayImage::from_pixel(width, height, image::Luma([90]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("the PNG encodes");
+    for address in addresses {
+        let address = url::Url::parse(address).expect("a valid address");
+        cache.store(&address, png.get_ref()).expect("the image is stored");
+    }
+    (dir, cache)
 }
 
 /// Finds the first element with this id, such as `FeedList::main-area`.
@@ -3948,6 +3964,56 @@ mod tests {
         let (view, column, left) = body_column(1100, true);
         assert!(view - 32.0 < 680.0, "view {view}");
         assert_eq!((column, left), (view - 32.0, 16.0));
+    }
+
+    const IMAGE_BODY: &str = "![A photo](https://a.example/1.png)";
+
+    /// A window that shows `IMAGE_BODY` with a cached image of this size,
+    /// and the height of the body.
+    fn window_with_an_image(width: u32, height: u32) -> (AppWindow, f32) {
+        let (_dir, cache) = cache_with(&["https://a.example/1.png"], width, height);
+        let window = new_window();
+        window.set_article_has_content(true);
+        let body = crate::rich_text::article_body_with_images(IMAGE_BODY, None, Some(&cache));
+        window.set_article_body(body);
+        show(&window);
+        let height = find_by_id(&window, "ArticleView::body-text").size().height;
+        (window, height)
+    }
+
+    #[test]
+    fn an_image_shows_at_its_pixel_size_and_a_wider_one_shrinks_with_its_aspect() {
+        let (window, height) = window_with_an_image(100, 300);
+        assert!((300.0..330.0).contains(&height), "{height}");
+        let width = find_by_id(&window, "ArticleView::body-text").size().width;
+
+        let (_, wide) = window_with_an_image(1360, 800);
+
+        let expected = width * 800.0 / 1360.0;
+        assert!((expected - 1.0..expected + 30.0).contains(&wide), "{wide} for a width of {width}");
+    }
+
+    #[test]
+    fn a_click_on_a_shown_image_opens_its_address() {
+        let (window, _) = window_with_an_image(200, 200);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        window.on_open_link({
+            let opened = opened.clone();
+            move |url| opened.borrow_mut().push(url.to_string())
+        });
+        let at = find_by_id(&window, "ArticleView::body-text").absolute_position();
+
+        // Below the line that the alt text would take.
+        let position = slint::LogicalPosition::new(at.x + 100.0, at.y + 150.0);
+        for event in [
+            slint::platform::WindowEvent::PointerMoved { position },
+            slint::platform::WindowEvent::PointerPressed { position, button: PointerEventButton::Left },
+            slint::platform::WindowEvent::PointerReleased { position, button: PointerEventButton::Left },
+        ] {
+            window.window().dispatch_event(event);
+        }
+
+        assert_eq!(*opened.borrow(), ["https://a.example/1.png"]);
     }
 
     /// A window with an open article whose body is long enough to scroll.
