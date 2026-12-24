@@ -10,4 +10,4 @@
 | 6 | Move a feed to another folder | Done | [#10](https://github.com/mkrus/R2S2/issues/10) | [m6-move-feed.md](../../history/milestones/m6-move-feed.md) |
 | 7 | Article context menu | Done | [#11](https://github.com/mkrus/R2S2/issues/11) | [m7-article-menu.md](../../history/milestones/m7-article-menu.md) |
 | 8 | macOS app bundle and app icon | Done | [#12](https://github.com/mkrus/R2S2/issues/12) | [m8-macos-app.md](../../history/milestones/m8-macos-app.md) |
-| 9 | Inline images in the article body | Planned | | [m9-inline-images.md](m9-inline-images.md) |
+| 9 | Inline images in the article body | Done | | [m9-inline-images.md](../../history/milestones/m9-inline-images.md) |
