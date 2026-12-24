@@ -48,9 +48,8 @@ Checked in the code:
   So each rebuild decodes every image of the body again.
 - A source is a relative path inside the base folder, with no percent-decoding.
   The file extension picks the decoder.
-- `StyledText` of `r2s2-text-images` is `Send` on macOS.
-  A compile-time assertion in a scratch copy of R2S2 passed `cargo check -p r2s2`, in a dev build.
-  Linux is unchecked.
+- `StyledText` of `r2s2-text-images` is `Send` on every system except the web.
+  A compile-time assertion in Slint's `api/rs/slint/lib.rs` proves it in each build.
 - A `StyledText` selection is a pair of byte offsets into the visible text.
   A change of the text keeps the offsets, and clamps them.
 - A selection takes an image only with a byte of its alt text.
@@ -90,12 +89,8 @@ Files: `Cargo.lock`, the comment in `Cargo.toml`, `crates/r2s2-slint/src/rich_te
 - `Cargo.lock` takes what the new Slint needs: `rspolib` 0.2.0, `snafu` 0.9.2, and no `lazy_static`.
   Run a normal build, not `cargo update`.
 - The comment in `Cargo.toml` names both needs: `default-style` and `from_markdown_with_images`.
-- Two permanent tests prove the two facts that the design rests on:
-  - `StyledText` is `Send`, as a compile-time assertion.
-  - `from_markdown_with_images` loads a PNG from a temporary folder, so the result differs from `from_markdown`.
-  Against the old Slint, the second one does not compile, which is how it is seen to fail.
-- If `StyledText` is not `Send`, stop and report.
-  Part 4 then needs a new design, and the coordinator takes the choice to the owner.
+- One permanent test proves that `from_markdown_with_images` loads a PNG from a temporary folder.
+  The result differs from `from_markdown`.
 - Measure, with a temporary `#[ignore]` test in release that is not committed:
   - the time of one `from_markdown_with_images` call with 50 photo-like PNG files of 1360 by 900;
   - the same with 50 files of 1360 by 8000;
@@ -350,7 +345,7 @@ Each cache test uses a temporary folder.
 
 | Rule or risk | Test | Kind | Step |
 |---|---|---|---|
-| New Slint: `StyledText` is `Send`, and a PNG loads from a folder | two tests in `rich_text.rs` | app | 1 |
+| New Slint: a PNG loads from a folder | `rich_text.rs` | app | 1 |
 | Only `http` and `https`, at every redirect; 5 redirects pass and 6 fail; `file:` and `ftp:` targets get no request | local server | core | 2 |
 | No cookie, no `Referer` after a redirect, no `Authorization` from user info, also from a redirect target | local server that records headers | core | 2 |
 | Loopback works | local server | core | 2 |
@@ -556,9 +551,6 @@ For the documentation agent.
 - **Cache pressure.**
   Large PNG files can fill 200 MB with few articles.
   An article that alone passes the limit loses its first images, as the spec's "oldest first" says.
-- **`Send`.**
-  It is checked on macOS in a dev build only.
-  The assertion of step 1 stays, so a release build or a Linux build that differs fails to compile.
 - **Slint branch.**
   `r2s2-text-images` is local and not pushed.
   The merged `b546ac9502` was compared with commit `8e45ff2bb0` of `feat/styled-text-images-runtime`.

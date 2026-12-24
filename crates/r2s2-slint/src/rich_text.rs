@@ -66,7 +66,7 @@ fn trim_inline(events: &mut Vec<Event<'_>>) {
 
 /// Rewrites Markdown into the subset that `StyledText::from_markdown` accepts.
 ///
-/// Slint rejects headings, images, code blocks, rules and most HTML.
+/// Slint rejects headings, code blocks, rules and most HTML.
 /// Headings become bold paragraphs and images become links.
 /// A heading with no text is dropped.
 /// Code blocks become one inline code paragraph per line.
@@ -393,6 +393,21 @@ mod tests {
             panic!("Slint rejects {simplified:?}: {e}");
         }
         simplified
+    }
+
+    #[test]
+    fn slint_loads_a_png_from_a_folder() {
+        // A black PNG of one pixel.
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0\
+            \x3a\x7e\x9b\x55\0\0\0\x0aIDAT\x78\xda\x63\x60\0\0\0\x02\0\x01\xe5\x27\xde\xfc\
+            \0\0\0\0IEND\xae\x42\x60\x82";
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("dot.png"), PNG).unwrap();
+
+        let markdown = "![dot](dot.png)";
+        let loaded = StyledText::from_markdown_with_images(markdown, dir.path()).unwrap();
+
+        assert_ne!(loaded, StyledText::from_markdown(markdown).unwrap());
     }
 
     #[test]

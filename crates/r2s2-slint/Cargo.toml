@@ -24,6 +24,7 @@ slint-build = "1.19"
 [dev-dependencies]
 i-slint-backend-testing = { version = "1.19", features = ["internal"] }
 rusqlite = "0.44"
+tempfile = "3"
 
 [package.metadata.bundle]
 name = "R2S2"

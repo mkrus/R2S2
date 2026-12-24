@@ -155,7 +155,7 @@ Facts about this code base that cost time when forgotten.
 
 - Slint comes from the local checkout `/Users/Shared/Developer/slint`, through `[patch.crates-io]` in `Cargo.toml`.
   The branch checked out there decides which Slint features exist.
-  It must have `StyledText.default-style`, as the local branch `r2s2-text` does.
+  It must have `StyledText.default-style` and `StyledText::from_markdown_with_images`, as the local branch `r2s2-text-images` does.
   Read its `AGENTS.md` before a change in it.
   A clone without that checkout doesn't build.
 - The `.slint` files use edition 1.19, from `crates/r2s2-slint/slint-project.json`.

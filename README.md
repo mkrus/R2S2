@@ -43,8 +43,9 @@ The `[patch.crates-io]` section of `Cargo.toml` builds Slint from a local checko
 Its three paths are on the author's machine.
 Point them at your own Slint checkout before you build.
 R2S2 is built and tested against that checkout, which is a Slint development branch.
-The article view needs the `default-style` property of `StyledText`, so your checkout must have it.
-Slint `master` and the published releases do not have it, so the build fails with them.
+The article view needs the `default-style` property of `StyledText` and the function `StyledText::from_markdown_with_images`.
+Your checkout must have both.
+Slint `master` and the published releases do not have them, so the build fails with them.
 
 ```sh
 cargo run --release -p r2s2
