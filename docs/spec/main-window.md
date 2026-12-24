@@ -1227,12 +1227,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - **Not built:** The alt text form of an image depends on where the image is.
   Outside a link, it is a link to the image, with the alt text as its label, or "image" with no alt text.
   Inside a link, it is the alt text, or "image", as part of that outer link.
+  [Article images](#article-images) states where the link of a relative image goes.
 - **Not built:** With images off, each image of the body is in its alt text form.
   The app then downloads no image, and shows no image from disk.
   When images go off, the running downloads stop.
 - **Not built:** With images on, the body shows each image of the article in place of its alt text form.
   Until an image arrives, it stays in that form.
-  [Article images](#article-images) states where the link of a relative image goes.
 - **Not built:** With images on, an image whose alt text holds only emoji, one or more, shows them as plain text.
   The app does not fetch that image.
   The text has no link of its own, and inside a link it is part of that link.
@@ -1250,10 +1250,11 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - **Not built:** With images on, the app downloads the images of an article when it opens, not during a sync.
   An image that is in the cache is not downloaded again.
-- **Not built:** With images on, a relative image address resolves against a usable article link.
+- **Not built:** A relative image address resolves against a usable article link, with images on or off.
   A usable article link is a stored article link that is an absolute `http` or `https` address.
-  The download uses the resolved address, and so does a click on a shown image outside a link.
-  Outside a link, the alt text form links there too, so a click can open an image that failed or has not arrived.
+  Outside a link, the alt text form links to the resolved address, so a click can open the image.
+  This holds for every image of the body, also past the first 50 addresses.
+  With images on, the download uses the resolved address, and so does a click on a shown image outside a link.
   With no usable article link, the image stays in its alt text form, and a link to it keeps the address as written.
 - **Not built:** The app fetches only `http` and `https` addresses, at every redirect too.
   LAN and loopback addresses are allowed, as for [feed icons](#feed-icons).
