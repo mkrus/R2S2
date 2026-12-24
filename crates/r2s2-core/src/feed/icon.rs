@@ -45,7 +45,7 @@ impl Default for Limits {
 }
 
 /// Whether a redirect to `scheme` is followed, after `previous` URLs were requested.
-fn follows(scheme: &str, previous: usize, max_redirects: usize) -> bool {
+pub(crate) fn follows(scheme: &str, previous: usize, max_redirects: usize) -> bool {
     matches!(scheme, "http" | "https") && previous <= max_redirects
 }
 
@@ -451,6 +451,11 @@ pub(crate) mod tests {
             }
         }
 
+        pub(crate) fn with_header(mut self, name: &str, value: &str) -> Self {
+            self.headers.push((name.into(), value.into()));
+            self
+        }
+
         /// Sends the body, then keeps the connection open.
         pub(crate) fn stall(body: Vec<u8>) -> Self {
             Self { short: true, stall: true, ..Self::ok(body) }
@@ -466,6 +471,7 @@ pub(crate) mod tests {
     pub(crate) struct TestServer {
         base: String,
         seen: Arc<Mutex<Vec<String>>>,
+        heads: Arc<Mutex<Vec<String>>>,
         stop: Arc<AtomicBool>,
     }
 
@@ -478,19 +484,21 @@ pub(crate) mod tests {
             let base = format!("http://{}", listener.local_addr().unwrap());
             let seen = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
-            let (seen_in, stop_in) = (seen.clone(), stop.clone());
+            let heads = Arc::new(Mutex::new(Vec::new()));
+            let (seen_in, heads_in, stop_in) = (seen.clone(), heads.clone(), stop.clone());
             std::thread::spawn(move || {
                 while !stop_in.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            let (routes, seen, stop) = (routes.clone(), seen_in.clone(), stop_in.clone());
-                            std::thread::spawn(move || serve(stream, &routes, &seen, &stop));
+                            let (routes, stop) = (routes.clone(), stop_in.clone());
+                            let (seen, heads) = (seen_in.clone(), heads_in.clone());
+                            std::thread::spawn(move || serve(stream, &routes, &seen, &heads, &stop));
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(2)),
                     }
                 }
             });
-            Self { base, seen, stop }
+            Self { base, seen, heads, stop }
         }
 
         pub(crate) fn url(&self, path: &str) -> String {
@@ -499,6 +507,11 @@ pub(crate) mod tests {
 
         pub(crate) fn seen(&self) -> Vec<String> {
             self.seen.lock().unwrap().clone()
+        }
+
+        /// The request line and the header lines of each request.
+        pub(crate) fn heads(&self) -> Vec<String> {
+            self.heads.lock().unwrap().clone()
         }
     }
 
@@ -512,6 +525,7 @@ pub(crate) mod tests {
         mut stream: std::net::TcpStream,
         routes: &HashMap<String, Reply>,
         seen: &Mutex<Vec<String>>,
+        heads: &Mutex<Vec<String>>,
         stop: &AtomicBool,
     ) {
         stream.set_nonblocking(false).unwrap();
@@ -519,10 +533,13 @@ pub(crate) mod tests {
         let mut request_line = String::new();
         reader.read_line(&mut request_line).unwrap();
         let path = request_line.split_whitespace().nth(1).unwrap_or("").to_string();
+        let mut head_read = request_line.clone();
         let mut line = String::new();
         while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+            head_read.push_str(&line);
             line.clear();
         }
+        heads.lock().unwrap().push(head_read);
         seen.lock().unwrap().push(path.clone());
         let missing = Reply::status("404 Not Found");
         let reply = routes.get(&path).unwrap_or(&missing);

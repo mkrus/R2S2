@@ -3,6 +3,7 @@
 use i_slint_backend_testing::ElementHandle;
 use slint::ComponentHandle;
 use slint::platform::PointerEventButton;
+use r2s2_core::article_images::ImageCache;
 
 use crate::AppWindow;
 
@@ -28,6 +29,21 @@ pub fn new_window() -> AppWindow {
 pub fn contrast(a: slint::Color, b: slint::Color) -> f32 {
     let (a, b) = (crate::app::relative_luminance(a), crate::app::relative_luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A cache in a temporary folder that holds a gray PNG of one size for each address.
+pub fn cache_with(addresses: &[&str], width: u32, height: u32) -> (tempfile::TempDir, ImageCache) {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let cache = ImageCache::new(dir.path().join("images"));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::GrayImage::from_pixel(width, height, image::Luma([90]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("the PNG encodes");
+    for address in addresses {
+        let address = url::Url::parse(address).expect("a valid address");
+        cache.store(&address, png.get_ref()).expect("the image is stored");
+    }
+    (dir, cache)
 }
 
 /// Finds the first element with this id, such as `FeedList::main-area`.
@@ -1169,7 +1185,7 @@ mod tests {
 
         window.set_sidebar_visible(false);
         assert_eq!(items(&window)[0], "Show Sidebar");
-        assert_eq!(items(&window).len(), 5);
+        assert_eq!(items(&window).len(), 6);
     }
 
     #[test]
@@ -3950,6 +3966,173 @@ mod tests {
         assert_eq!((column, left), (view - 32.0, 16.0));
     }
 
+    const IMAGE_BODY: &str = "![A photo](https://a.example/1.png)";
+
+    /// A window that shows `IMAGE_BODY` with a cached image of this size,
+    /// and the height of the body.
+    fn window_with_an_image(width: u32, height: u32) -> (AppWindow, f32) {
+        let (_dir, cache) = cache_with(&["https://a.example/1.png"], width, height);
+        let window = new_window();
+        window.set_article_has_content(true);
+        let body = crate::rich_text::article_body_with_images(IMAGE_BODY, None, Some(&cache));
+        window.set_article_body(body);
+        show(&window);
+        let height = find_by_id(&window, "ArticleView::body-text").size().height;
+        (window, height)
+    }
+
+    #[test]
+    fn an_image_shows_at_its_pixel_size_and_a_wider_one_shrinks_with_its_aspect() {
+        let (window, height) = window_with_an_image(100, 300);
+        assert!((300.0..330.0).contains(&height), "{height}");
+        let width = find_by_id(&window, "ArticleView::body-text").size().width;
+
+        let (_, wide) = window_with_an_image(1360, 800);
+
+        let expected = width * 800.0 / 1360.0;
+        assert!((expected - 1.0..expected + 30.0).contains(&wide), "{wide} for a width of {width}");
+    }
+
+    #[test]
+    fn a_click_on_a_shown_image_opens_its_address() {
+        let (window, _) = window_with_an_image(200, 200);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        window.on_open_link({
+            let opened = opened.clone();
+            move |url| opened.borrow_mut().push(url.to_string())
+        });
+        let at = find_by_id(&window, "ArticleView::body-text").absolute_position();
+
+        // Below the line that the alt text would take.
+        let position = slint::LogicalPosition::new(at.x + 100.0, at.y + 150.0);
+        for event in [
+            slint::platform::WindowEvent::PointerMoved { position },
+            slint::platform::WindowEvent::PointerPressed { position, button: PointerEventButton::Left },
+            slint::platform::WindowEvent::PointerReleased { position, button: PointerEventButton::Left },
+        ] {
+            window.window().dispatch_event(event);
+        }
+
+        assert_eq!(*opened.borrow(), ["https://a.example/1.png"]);
+    }
+
+    slint::slint! {
+        #[edition = "1.19"]
+        export component PasteTarget inherits Window {
+            out property <string> pasted <=> input.text;
+            forward-focus: input;
+            input := TextInput {
+                single-line: false;
+            }
+        }
+    }
+
+    /// The text that a copy in `window` gives.
+    fn copied(window: &AppWindow) -> String {
+        press_chord(window, "c", false);
+        let target = PasteTarget::new().expect("the window builds");
+        target.show().unwrap();
+        target.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        let control = slint::SharedString::from(slint::platform::Key::Control);
+        for (pressed, text) in [(true, control.clone()), (true, "v".into()), (false, "v".into()), (false, control)] {
+            target.window().dispatch_event(if pressed {
+                slint::platform::WindowEvent::KeyPressed { text }
+            } else {
+                slint::platform::WindowEvent::KeyReleased { text }
+            });
+        }
+        target.get_pasted().into()
+    }
+
+    /// Selects one line of the body text by a drag from its start to its end.
+    fn select_body_line(window: &AppWindow, line: u16) {
+        let body = find_by_id(window, "ArticleView::body-text");
+        let at = body.absolute_position();
+        let y = at.y + (f32::from(line) + 0.5) * 1.6 * 18.0;
+        let position = slint::LogicalPosition::new(at.x + 1.0, y);
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+        window.window().dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        pointer_move(window, at.x + body.size().width - 1.0, y);
+        pointer_release(window, at.x + body.size().width - 1.0, y);
+    }
+
+    /// A window that shows `markdown` in its alt text form, with line `line` selected,
+    /// and what a copy gives before and after an image of this size arrives.
+    fn copies_around_an_arrival(markdown: &str, line: u16, width: u32, height: u32) -> (String, String) {
+        let (_dir, cache) = cache_with(&["https://a.example/1.png"], width, height);
+        let window = new_window();
+        window.set_article_has_content(true);
+        window.set_article_body(crate::rich_text::article_body_with_images(markdown, None, None));
+        show(&window);
+        select_body_line(&window, line);
+        let before = copied(&window);
+        window.set_article_body(crate::rich_text::article_body_with_images(markdown, None, Some(&cache)));
+        (before, copied(&window))
+    }
+
+    #[test]
+    fn a_selection_copies_the_same_text_after_an_image_arrives() {
+        let markdown = "![A photo](https://a.example/1.png) first\n\nsecond line\n\nthe end";
+
+        let (before, after) = copies_around_an_arrival(markdown, 2, 100, 100);
+
+        assert_eq!((before.as_str(), after.as_str()), ("second line", "second line"));
+    }
+
+    #[test]
+    fn a_selection_after_a_tiny_image_moves_by_the_length_of_what_goes() {
+        let markdown = "![pixel](https://a.example/1.png) first\n\nsecond line\n\nthe end";
+
+        let (before, after) = copies_around_an_arrival(markdown, 2, 1, 1);
+
+        // The 5 bytes of "pixel" give way to 3 invisible ones, so the selection starts 2 bytes later.
+        assert_eq!((before.as_str(), after.as_str()), ("second line", "cond line\n\u{a0}"));
+    }
+
+    #[test]
+    fn a_copy_across_a_tiny_image_gives_one_invisible_character() {
+        let markdown = "![pixel](https://a.example/1.png) first";
+        let (_dir, cache) = cache_with(&["https://a.example/1.png"], 1, 1);
+        let window = new_window();
+        window.set_article_has_content(true);
+        window.set_article_body(crate::rich_text::article_body_with_images(markdown, None, Some(&cache)));
+        show(&window);
+
+        click_body_text(&window);
+        press_chord(&window, "a", false);
+
+        // U+2063 stands for the image. The owner's text is the rest.
+        assert_eq!(copied(&window), "\u{2063} first");
+    }
+
+    slint::slint! {
+        #[edition = "1.19"]
+        export component MeasureTarget inherits Window {
+            in property <styled-text> body <=> text.text;
+            out property <length> body-width: text.preferred-width;
+            text := StyledText {}
+        }
+    }
+
+    #[test]
+    fn the_character_that_stands_for_a_tiny_image_takes_no_width() {
+        let _window = new_window();
+        let target = MeasureTarget::new().expect("the window builds");
+        let width = |markdown: &str| {
+            target.set_body(slint::StyledText::from_markdown(markdown).expect("Slint takes it"));
+            target.get_body_width()
+        };
+
+        let without = width("ab");
+
+        assert!(without > 0.0);
+        assert_eq!(width("a![\u{2063}](tiny:)b"), without);
+        assert!(width("a.b") > without);
+    }
+
     /// A window with an open article whose body is long enough to scroll.
     fn window_with_a_long_article() -> AppWindow {
         let window = new_window();
@@ -4918,6 +5101,30 @@ mod tests {
                 assert!(shortcut.is_empty() || shortcut.chars().count() > 1, "{item}: {shortcut}");
             }
         }
+    }
+
+    #[test]
+    fn the_images_item_follows_the_filter_item_with_no_shortcut_and_is_always_enabled() {
+        let window = new_window();
+        let runs = Rc::new(Cell::new(0));
+        window.on_toggle_images({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        show(&window);
+        // With nothing selected, the filter item is disabled.
+        let after_sidebar = |window: &AppWindow| menu_shortcuts(window, "View")[1..3].to_vec();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+
+        assert_eq!(after_sidebar(&window)[1], pair("Hide Images", ""));
+        assert_eq!(after_sidebar(&window)[0].0, "Hide Read Articles");
+        click_menu_item(&window, "View", "Hide Images");
+        assert_eq!(runs.get(), 1);
+
+        window.set_images_visible(false);
+        assert_eq!(after_sidebar(&window)[1], pair("Show Images", ""));
+        click_menu_item(&window, "View", "Show Images");
+        assert_eq!(runs.get(), 2);
     }
 
     // ── S ───────────────────────────────────────────────────────────────────────

@@ -1,3 +1,4 @@
+pub mod article_images;
 pub mod db;
 pub mod feed;
 pub mod logic;

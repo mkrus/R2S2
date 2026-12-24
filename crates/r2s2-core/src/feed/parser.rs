@@ -51,7 +51,7 @@ pub fn redacted(text: &str) -> String {
 /// Resolve `href` against `base` to an absolute `http` or `https` URL.
 /// The URL takes no user name or password from `base`.
 /// An `href` that is empty after white space is trimmed gives none.
-fn resolve_http(base: &Url, href: &str) -> Option<Url> {
+pub fn resolve_http(base: &Url, href: &str) -> Option<Url> {
     let href = href.trim();
     let url = without_user_info(base).join(href).ok()?;
     (!href.is_empty() && matches!(url.scheme(), "http" | "https")).then_some(url)

@@ -8,6 +8,8 @@ Each gap below is known and open.
   Slint 1.20.0 has AccessKit off in the port of its winit backend to winit 0.31.
   The switch is in `internal/backends/winit/build.rs` of the Slint checkout that `[patch.crates-io]` in `Cargo.toml` names.
   The accessible properties are set in the `.slint` files, and they reach no user while AccessKit is off.
+- The article body sets no accessible text.
+  So a screen reader would get no body text and no alt text of an image, also with AccessKit on.
 - The feed icons in the sidebar and the article list, and the folder icon in the sidebar, are decorative, with no accessible text.
 - A keyboard user cannot learn why an action is disabled.
   A disabled button takes no focus, and its tooltip shows on hover only.
@@ -115,6 +117,54 @@ Each gap below is known and open.
   A sidebar reload does not drop that map.
   No cap limits the total.
   Each icon is at most 128 by 128 pixels, so its decoded pixels take up to 64 KB for each feed.
+
+## Article images
+
+- A crafted WebP image can take much more memory than the limits of the app allow.
+  It can hold a picture of up to 16383 by 16383 pixels, whatever size its header names, or very large code tables.
+  The `image-webp` crate has no limit for either.
+  The worst measured file took a footprint of 881 MB, and the most resident memory was 1283 MB.
+  The app converts one WebP image at a time, so only one such file is decoded at once.
+  An animation frame with alpha can also make the crate panic.
+  The app catches the panic, and the image stays in its alt text form.
+  A crafted image can also show, in some cases with wrong pixels.
+- A WebP image over about 22 million pixels stays in its alt text form, and an animated one over about 16 million.
+  The decoder of WebP needs more memory for each pixel than the other decoders.
+- An image of at most 2 by 2 pixels shows its alt text form until it arrives, and then nothing.
+  A text selection after it then moves, because the length of the text changes.
+  Copied text can hold an invisible character in its place.
+  The spaces on both sides of it stay.
+- In a list item, an empty line can stay for such an image.
+  This happens when a nested list or quote follows the image, or when the image follows a heading or a code block.
+- In rare cases, the text around such an image cannot be written as Markdown again.
+  Then the whole article shows its images in their alt text form.
+- A list item that holds only such an image goes too, so the later numbers of an ordered list move down by one.
+- An image shows at the pixel size of its converted file, not at the size that the web page gives it.
+  The stored text of an article keeps no width or height.
+  An image wider than the text shrinks to the text width.
+- The view does not scroll when an image arrives, so the text below the image moves.
+- A change of the Hide Images choice builds the body again, with text of another height.
+  So it can move the view or a text selection.
+  This follows from the code, and nobody saw it on a screen.
+- An animated image (GIF, WebP or PNG) shows one still picture only.
+- An image that fails to download or convert stays in its alt text form, with no message.
+  The log names the failure.
+- The images of a removed feed stay in the cache until the size limit drops them.
+- The cache takes 200 MB at most, and the oldest downloads go first.
+  When the converted images of one article take more than that, the ones that the app downloaded first go.
+  They then show in their alt text form, and the next open downloads them again.
+- No limit holds for the total pixels of the images of one article.
+  50 images of 1360 by 8000 pixels are 544 million pixels to decode for each build of the body.
+  All of them show only when their files fit in the 200 MB of the cache.
+- The app builds the body again after an image arrives.
+  Each build decodes all the cached images of the article, one at a time, and keeps only the bytes of their files.
+  Images that arrive during a build share the next one.
+  A test on macOS used a release build and 50 JPEG photos of 1600 by 1000 pixels.
+  It took 10.5 seconds of CPU time over about 14 seconds from a local server that waited 0.5 to 1.5 seconds before each answer.
+  It took 3.5 seconds when the server answered at once, and about 0.9 seconds from the cache.
+  Each CPU time includes the start of the app, about 0.4 seconds, and not the CPU time of the server.
+  With all images shown and no input, the app used almost no CPU.
+- In that test, the resident memory of the app was about 620 MB after the downloads, and about 290 MB from the cache.
 
 ## Moving a feed
 

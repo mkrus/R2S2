@@ -30,6 +30,12 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
   The article list shows it while a folder, "Unfiled", a source header or the Starred row is selected, and not while one feed is.
   The app fetches each icon in the background, and keeps it with the feed.
   A feed with no icon shows a generic feed glyph.
+- Shows PNG, JPEG, GIF and WebP images in the article body.
+  An animated image shows its first frame.
+  They download when the article opens, and stay in a cache.
+  An image whose alt text holds only emoji shows as that text.
+  A View item hides the images of all articles, and shows them again.
+  While images are hidden, each one shows as its alt text, which links to the image unless it is already in a link.
 - Keeps unread counts, and marks an article read when it opens.
 - Shows only the unread articles of a folder or a source, and all the articles of a feed or the Starred row.
   A button in the header of the list, and a View item, switch it.
@@ -43,8 +49,9 @@ The `[patch.crates-io]` section of `Cargo.toml` builds Slint from a local checko
 Its three paths are on the author's machine.
 Point them at your own Slint checkout before you build.
 R2S2 is built and tested against that checkout, which is a Slint development branch.
-The article view needs the `default-style` property of `StyledText`, so your checkout must have it.
-Slint `master` and the published releases do not have it, so the build fails with them.
+The article view needs the `default-style` property of `StyledText` and the function `StyledText::from_markdown_with_images`.
+Your checkout must have both.
+Slint `master` and the published releases do not have them, so the build fails with them.
 
 ```sh
 cargo run --release -p r2s2
@@ -56,6 +63,15 @@ The app keeps its data in one SQLite file:
 
 - macOS: `~/Library/Application Support/R2S2/r2s2.db`
 - Other systems: `$XDG_DATA_HOME/R2S2/r2s2.db`, or `~/.local/share/R2S2/r2s2.db`
+
+The downloaded article images are in a cache folder:
+
+- macOS: `~/Library/Caches/R2S2/images`
+- Other systems: `$XDG_CACHE_HOME/R2S2/images`, or `~/.cache/R2S2/images`
+
+The images take 200 MB at most.
+The oldest downloads go first.
+The View item that hides the images keeps this folder.
 
 ### macOS app
 
@@ -97,7 +113,21 @@ It also contacts the image URLs that the feed declares.
 A declared icon or image URL can name any host.
 The app follows redirects, which can also lead to another host.
 It uses no outside icon service.
-A feed or a home page can point the app at an address on your own network or machine.
+
+While images are hidden, the app downloads no article image.
+While images show, the app downloads the images of an article when you open it, at most 50 of them.
+A sync does not download them.
+An image that is in the cache is not downloaded again.
+The host of each image learns that you opened the article.
+The app fetches tracking pixels too, and shows nothing in their place.
+It does not fetch an image whose alt text holds only emoji.
+An image address can name any host.
+The app fetches only `http` and `https` addresses, and follows redirects.
+A request for an image carries no cookies and no `Referer`.
+It drops the user name and password of the address.
+The log can hold the query string of an image address.
+
+A feed, a home page or an article can point the app at an address on your own network or machine.
 The app fetches that address.
 
 ## Keyboard
@@ -122,7 +152,7 @@ The menus show the other shortcuts.
 
 ## Project layout
 
-- `crates/r2s2-core`: the store, the feed fetch and parse code, and the sync loop.
+- `crates/r2s2-core`: the store, the feed fetch and parse code, the sync loop, and the article images.
 - `crates/r2s2-slint`: the app and its `.slint` files.
 - `docs/spec/`: what the app does.
 - `docs/known-gaps.md`: the known open problems.

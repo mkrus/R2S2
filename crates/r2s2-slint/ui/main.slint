@@ -22,6 +22,8 @@ export component AppWindow inherits Window {
     in property <bool> sync-running: false;
     // True while the article list shows unread articles only.
     in property <bool> unread-only: false;
+    // False while the user has turned the article images off.
+    in property <bool> images-visible: true;
     out property <length> minimum-window-width: root.min-width;
     out property <length> minimum-window-height: root.min-height;
     out property <length> preferred-window-width: root.preferred-width;
@@ -214,6 +216,7 @@ export component AppWindow inherits Window {
     callback refresh-all();
     callback refresh-feed();
     callback toggle-unread-filter();
+    callback toggle-images();
     // The Edit menu acts on the selected row.
     callback rename-selected-folder();
     callback remove-selected-feed();
@@ -372,6 +375,13 @@ export component AppWindow inherits Window {
                 enabled: root.unread-filter-action.enabled;
                 activated => {
                     root.toggle-unread-filter();
+                }
+            }
+
+            MenuItem {
+                title: root.images-visible ? "Hide Images" : "Show Images";
+                activated => {
+                    root.toggle-images();
                 }
             }
 
