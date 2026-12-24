@@ -1104,6 +1104,20 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A failed save is any error in the transaction, its commit included.
   This holds for a 200 with articles and for a 200 with none.
   After a save succeeds, the core sends `FeedMetaUpdated`, `ArticlesAdded` and `UnreadCountChanged` for that feed, after the commit.
+- The sync stores the title of an article and of a feed as plain text.
+  A known HTML text tag, such as `<em>`, `<a href="…">` or `</span>`, goes, and the text around it stays.
+  A tag that breaks a line, such as `<br>` or `<p>`, becomes a space.
+  Other text in angle brackets stays, such as `Vec<String>` or `<dialog>`.
+  A tag of one uppercase letter stays when the title has no close tag for it, such as the `<B>` of `Option<B>`.
+  An opening tag with attributes stays when they hold no `=`, such as `<span hidden>`.
+  An HTML entity becomes its character, so `&lt;em&gt;` in the HTML of a title shows as `<em>`.
+  In an Atom feed, the feed parser decodes such a title twice, so that `<em>` goes as a tag.
+  An `&` with no `;` after its name stays as written, such as in `?a=1&copy=2`.
+  Control characters that are not white space, soft hyphens, zero width spaces and byte order marks go.
+  Runs of white space collapse to one space, and none stays at the start or the end.
+  The no-break space (U+00A0) counts as white space.
+  A title with no text left counts as no title.
+  A stored title changes only when a later fetch brings that article or feed again.
 - When the save fails, nothing from that answer is stored.
   The next fetch sends the old validators, so it gets the full feed again, and stores the values of that later answer when its save succeeds.
   The core sends `UiUpdate::SyncError` for that feed, and no other update about that feed from that answer.

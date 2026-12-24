@@ -1,7 +1,7 @@
 use feed_rs::parser as feed_parser;
 use url::Url;
 
-use crate::feed::html::html_to_display_text;
+use crate::feed::html::{html_to_display_text, title_to_plain_text};
 use crate::model::Article;
 
 /// Feed-level metadata extracted alongside articles.
@@ -83,7 +83,7 @@ pub fn site_link(links: &[FeedLink], base: &Url) -> Option<String> {
 pub fn parse_feed(bytes: &[u8], feed_id: i64) -> anyhow::Result<ParsedFeed> {
     let feed = feed_parser::parse(bytes)?;
 
-    let title = feed.title.map(|t| t.content).filter(|s| !s.is_empty());
+    let title = feed.title.map(|t| title_to_plain_text(&t.content)).filter(|s| !s.is_empty());
     let links = feed.links.into_iter().map(|l| FeedLink { href: l.href, rel: l.rel }).collect();
     let image_urls = [feed.icon, feed.logo]
         .into_iter()
@@ -106,7 +106,7 @@ fn entry_to_article(entry: feed_rs::model::Entry, feed_id: i64) -> Article {
 
     let title = entry
         .title
-        .map(|t| t.content)
+        .map(|t| title_to_plain_text(&t.content))
         .filter(|s| !s.is_empty());
 
     let link = entry.links.into_iter().next().map(|l| l.href);
@@ -473,5 +473,49 @@ mod tests {
     #[test]
     fn invalid_bytes_returns_error() {
         assert!(parse_feed(b"not xml at all", 1).is_err());
+    }
+
+    #[test]
+    fn titles_are_plain_text_in_rss_and_atom() {
+        let cases = [
+            ("What &lt;em&gt;Dune&lt;/em&gt; Has", "What Dune Has"),
+            ("<![CDATA[What <em>Dune</em> Has]]>", "What Dune Has"),
+            ("<![CDATA[It&#8217;s <i>AT&amp;T</i>]]>", "It\u{2019}s AT&T"),
+            ("AT&amp;T &amp;#8211; news", "AT&T \u{2013} news"),
+            ("A Vec&lt;String&gt; if 1 &lt; 2", "A Vec<String> if 1 < 2"),
+        ];
+        for (written, shown) in cases {
+            let rss = format!(
+                r#"<rss version="2.0"><channel><title>{written}</title><item><guid>1</guid><title>{written}</title></item></channel></rss>"#
+            );
+            let atom = |kind: &str| {
+                format!(
+                    r#"<feed xmlns="http://www.w3.org/2005/Atom"><title{kind}>{written}</title><id>x</id><entry><id>1</id><title{kind}>{written}</title></entry></feed>"#
+                )
+            };
+            for xml in [rss, atom(""), atom(r#" type="html""#)] {
+                let parsed = parse_feed(xml.as_bytes(), 1).unwrap();
+                assert_eq!(parsed.title.as_deref(), Some(shown), "{xml}");
+                assert_eq!(parsed.articles[0].title.as_deref(), Some(shown), "{xml}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_title_with_no_text_is_no_title() {
+        let rss = br#"<rss version="2.0"><channel><title>&lt;b&gt; &lt;/b&gt;</title><item><guid>1</guid><title>&lt;img src="a.png"&gt;</title></item></channel></rss>"#;
+        let parsed = parse_feed(rss, 1).unwrap();
+        assert_eq!(parsed.title, None);
+        assert_eq!(parsed.articles[0].title, None);
+    }
+
+    #[test]
+    fn an_escaped_tag_in_a_title_stays_in_rss_and_goes_in_atom() {
+        let title = "The &amp;lt;em&amp;gt; tag";
+        let rss = format!(r#"<rss version="2.0"><channel><title>{title}</title></channel></rss>"#);
+        assert_eq!(parse_feed(rss.as_bytes(), 1).unwrap().title.as_deref(), Some("The <em> tag"));
+        // feed-rs unescapes an Atom title twice.
+        let atom = format!(r#"<feed xmlns="http://www.w3.org/2005/Atom"><title type="html">{title}</title><id>x</id></feed>"#);
+        assert_eq!(parse_feed(atom.as_bytes(), 1).unwrap().title.as_deref(), Some("The tag"));
     }
 }
