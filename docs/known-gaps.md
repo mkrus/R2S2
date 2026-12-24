@@ -116,6 +116,19 @@ Each gap below is known and open.
   No cap limits the total.
   Each icon is at most 128 by 128 pixels, so its decoded pixels take up to 64 KB for each feed.
 
+## Article images
+
+- A crafted WebP image can take much more memory than the limits of the app allow.
+  It can hold a picture of up to 16383 by 16383 pixels, whatever size its header names, or very large code tables.
+  The `image-webp` crate has no limit for either.
+  The worst measured file took a footprint of 881 MB, and the most resident memory was 1283 MB.
+  The app converts one WebP image at a time, so only one such file is decoded at once.
+  An animation frame with alpha can also make the crate panic.
+  The app catches the panic, and the image stays in its alt text form.
+  A crafted image can also show, in some cases with wrong pixels.
+- A WebP image over about 22 million pixels stays in its alt text form, and an animated one over about 16 million.
+  The decoder of WebP needs more memory for each pixel than the other decoders.
+
 ## Moving a feed
 
 - On macOS, the native drag has no test: its Escape cancel, its pointer shapes and the look of the image at the pointer.

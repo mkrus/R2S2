@@ -30,7 +30,8 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
   The article list shows it while a folder, "Unfiled", a source header or the Starred row is selected, and not while one feed is.
   The app fetches each icon in the background, and keeps it with the feed.
   A feed with no icon shows a generic feed glyph.
-- Shows PNG and JPEG images in the article body.
+- Shows PNG, JPEG, GIF and WebP images in the article body.
+  An animated image shows its first frame.
   They download when the article opens, and stay in a cache.
 - Keeps unread counts, and marks an article read when it opens.
 - Shows only the unread articles of a folder or a source, and all the articles of a feed or the Starred row.

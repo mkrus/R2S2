@@ -945,12 +945,25 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   LAN and loopback addresses are allowed, as for [feed icons](#feed-icons).
   A request sends no cookies and no `Referer`, and drops the user name and password of the address.
   A log message can hold the query string of an image address.
+- The app accepts PNG, JPEG, GIF and WebP images, by the content of the file.
+  An image with a side over 10000 pixels is refused before it is decoded, and the decoder has a memory limit.
+  The limit does not hold for a crafted WebP image.
+- The app converts each download to PNG in the background.
+  The EXIF orientation applies first, for each accepted image that carries it.
+  A GIF or an animated WebP gives its first frame only.
+  One WebP image is converted at a time.
+  A transparent image gets a white background, in the light theme and in the dark theme.
+  An image over 1360 pixels wide or 8000 pixels high is scaled down to fit both limits, with its aspect kept.
 - The images of the open article download first.
   When the user leaves an article, its running downloads finish and go to the cache.
   Its downloads that have not started are dropped.
   They start again when that article opens again.
   An image shows when it arrives, if the open article holds its address.
   Otherwise it does not change the view.
+- A failed download, a passed limit, no network or a `data:` address leaves the image in its alt text form.
+  So does an image in another format, such as SVG, AVIF, BMP, ICO or TIFF.
+  The window shows no message.
+  The next open of the article tries again.
 - The image files are in the cache folder of the system, and take 200 MB at most.
   The files with the oldest download time go first.
   The files of a removed feed stay until the size limit drops them.
@@ -1280,14 +1293,3 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A repeated address counts once.
   An emoji image does not count, because the app does not fetch it.
   The images past the first 50 addresses stay in their alt text form.
-- **Not built:** The app accepts PNG, JPEG, GIF and WebP images, by the content of the file.
-  An image with a side over 10000 pixels is refused before it is decoded, and the decoder has a memory limit.
-- **Not built:** The app converts each download to PNG in the background.
-  The EXIF orientation applies first, for each accepted image that carries it.
-  A GIF gives its first frame only.
-  A transparent image gets a white background, in the light theme and in the dark theme.
-  An image over 1360 pixels wide or 8000 pixels high is scaled down to fit both limits, with its aspect kept.
-- **Not built:** A failed download, a passed limit, no network or a `data:` address leaves the image in its alt text form.
-  So does an image in another format, such as SVG, AVIF, BMP, ICO or TIFF.
-  The window shows no message.
-  The next open of the article tries again.

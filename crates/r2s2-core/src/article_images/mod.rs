@@ -105,7 +105,7 @@ async fn run_loader<F: ImageFetcher>(
     tx_event: tmpsc::UnboundedSender<ImageEvent>,
 ) {
     cache.prune();
-    let conversions = Arc::new(Semaphore::new(PARALLEL_IMAGES));
+    let conversions = Conversions::new();
     let mut waiting = VecDeque::<Url>::new();
     let mut running = JoinSet::new();
     let mut in_flight = HashMap::<Id, Url>::new();
@@ -156,14 +156,52 @@ async fn run_loader<F: ImageFetcher>(
 async fn download<F: ImageFetcher>(
     fetcher: Arc<F>,
     cache: ImageCache,
-    conversions: Arc<Semaphore>,
+    conversions: Conversions,
     url: Url,
 ) -> Result<(), String> {
     let bytes = fetcher.fetch_image(url.clone()).await.map_err(|e| e.to_string())?;
-    let png = in_slot(conversions, move || convert::convert(&bytes))
+    let png = conversions
+        .run(bytes, convert::convert)
         .await?
         .map_err(|e| e.to_string())?;
     cache.store(&url, &png).map_err(|e| format!("cache: {e}"))
+}
+
+/// What bounds the conversions of the whole app.
+#[derive(Clone)]
+struct Conversions {
+    slots: Arc<Semaphore>,
+    /// One WebP at a time: a crafted one can take about 1 GB.
+    webp: Arc<Semaphore>,
+}
+
+impl Conversions {
+    fn new() -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(PARALLEL_IMAGES)),
+            webp: Arc::new(Semaphore::new(1)),
+        }
+    }
+
+    /// Runs `work` on `bytes` in a slot.
+    /// A WebP first waits for its turn, so it holds no slot while it waits.
+    async fn run<T: Send + 'static>(
+        &self,
+        bytes: Vec<u8>,
+        work: impl FnOnce(&[u8]) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let turn = if convert::is_webp(&bytes) {
+            Some(self.webp.clone().acquire_owned().await.map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        in_slot(self.slots.clone(), move || {
+            // As the slot, the turn lasts until the work ends.
+            let _turn = turn;
+            work(&bytes)
+        })
+        .await
+    }
 }
 
 /// Runs `work` off the async threads, once one of `slots` is free.
@@ -185,7 +223,9 @@ async fn in_slot<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::pin::{Pin, pin};
+    use std::sync::{Mutex, mpsc};
+    use std::task::{Context, Waker};
     use std::time::Duration;
 
     use tokio::sync::oneshot;
@@ -397,6 +437,25 @@ mod tests {
         assert_eq!(loader.fetcher.requested()[2..], both);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_conversion_that_panics_fails_and_frees_its_slot() {
+        let bad = convert::tests::panicking_webp();
+        assert!(std::panic::catch_unwind(|| convert::convert(&bad)).is_err(), "it panics");
+        let mut loader = Loader::start();
+        let all = urls("a", PARALLEL_IMAGES + 1);
+        loader.open(&all).await;
+
+        // One panic for each slot.
+        for url in &all[..PARALLEL_IMAGES] {
+            loader.fetcher.answer(url, Ok(bad.clone()));
+            settle().await;
+        }
+        assert_eq!(loader.arrived(), []);
+        loader.finish(&all[PARALLEL_IMAGES]).await;
+
+        assert_eq!(loader.arrived(), all[PARALLEL_IMAGES..]);
+    }
+
     #[tokio::test]
     async fn an_aborted_conversion_keeps_its_slot_until_it_ends() {
         let slots = Arc::new(Semaphore::new(1));
@@ -415,6 +474,101 @@ mod tests {
         assert_eq!(slots.available_permits(), 0, "the conversion still runs");
         release.send(()).unwrap();
         let _free = slots.acquire().await.unwrap();
+    }
+
+    /// Bytes that the content check takes for a WebP.
+    const WEBP: &[u8] = b"RIFF\0\0\0\0WEBP";
+
+    /// One poll, which takes every permit that is free for `future`.
+    fn poll_once(future: Pin<&mut impl Future>) {
+        let poll = future.poll(&mut Context::from_waker(Waker::noop()));
+        assert!(poll.is_pending());
+    }
+
+    /// Work that says when it starts, and runs until the test releases it.
+    fn held() -> (impl FnOnce(&[u8]) + Send, oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let (started, has_started) = oneshot::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let work = move |_: &[u8]| {
+            let _ = started.send(());
+            // Also ends when the test fails and drops the sender.
+            let _ = released.recv();
+        };
+        (work, has_started, release)
+    }
+
+    #[tokio::test]
+    async fn two_webp_conversions_never_run_together() {
+        let conversions = Conversions::new();
+        let (first, first_started, release) = held();
+        let mut first = pin!(conversions.run(WEBP.to_vec(), first));
+        poll_once(first.as_mut());
+        first_started.await.unwrap();
+
+        let (second, mut second_started, release_second) = held();
+        let mut second = pin!(conversions.run(WEBP.to_vec(), second));
+        poll_once(second.as_mut());
+
+        // A conversion that has its turn takes a slot in the same poll.
+        assert_eq!(conversions.slots.available_permits(), PARALLEL_IMAGES - 1);
+        assert!(second_started.try_recv().is_err());
+        release.send(()).unwrap();
+        first.await.unwrap();
+        release_second.send(()).unwrap();
+        second.await.unwrap();
+        second_started.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn waiting_webps_hold_no_slot_so_a_png_goes_on() {
+        let conversions = Conversions::new();
+        let (first, _started, release) = held();
+        let mut first = pin!(conversions.run(WEBP.to_vec(), first));
+        poll_once(first.as_mut());
+        let mut waiting: Vec<_> = (0..PARALLEL_IMAGES)
+            .map(|_| Box::pin(conversions.run(WEBP.to_vec(), |_| ())))
+            .collect();
+        waiting.iter_mut().for_each(|webp| poll_once(webp.as_mut()));
+
+        assert_eq!(conversions.slots.available_permits(), PARALLEL_IMAGES - 1);
+        let (work, png_started, release_png) = held();
+        let mut small = pin!(conversions.run(png(3, 3), work));
+        poll_once(small.as_mut());
+        assert_eq!(conversions.slots.available_permits(), PARALLEL_IMAGES - 2, "the PNG has a slot");
+        png_started.await.unwrap();
+        release_png.send(()).unwrap();
+        small.await.unwrap();
+        release.send(()).unwrap();
+        first.await.unwrap();
+        for webp in waiting {
+            webp.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_aborted_webp_conversion_keeps_its_turn_until_it_ends() {
+        let conversions = Conversions::new();
+        let (work, has_started, release) = held();
+        let own = conversions.clone();
+        let task = tokio::spawn(async move { own.run(WEBP.to_vec(), work).await });
+        has_started.await.unwrap();
+
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        assert_eq!(conversions.webp.available_permits(), 0, "the conversion still runs");
+        release.send(()).unwrap();
+        let _free = conversions.webp.acquire().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_webp_conversion_that_panics_frees_its_turn() {
+        let conversions = Conversions::new();
+
+        let got = conversions.run(WEBP.to_vec(), |_| panic!("a panic in a conversion")).await;
+
+        assert_eq!(got, Err::<(), _>(ImageError::Task.to_string()));
+        assert_eq!(conversions.webp.available_permits(), 1);
     }
 
     #[tokio::test(start_paused = true)]
