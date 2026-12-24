@@ -1204,4 +1204,84 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-No rule is planned.
+### Menu bar
+
+- **Not built:** The View menu has an item that turns article images off and on.
+  It comes right after the filter item, and has no shortcut key.
+  It has no check mark, as the sidebar item has none.
+  It is always enabled.
+  Its title is "Hide Images" while images are on, and "Show Images" while they are off.
+  The line "View holds the sidebar item…" in Behavior > Menu bar changes when this rule lands.
+  So do the lines "Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled." and "So is the sidebar item."
+
+### Actions
+
+- **Not built:** The images toggle is an action of the View menu.
+  The line "The menus, the toolbar, the list header…" in Behavior > Actions, and its list, change when this rule lands.
+
+### Article view
+
+- **Not built:** Images are on by default.
+  The choice applies to all feeds, and the app saves it and restores it at the next start.
+  A change applies to the open article at once.
+- **Not built:** The alt text form of an image depends on where the image is.
+  Outside a link, it is a link to the image, with the alt text as its label, or "image" with no alt text.
+  Inside a link, it is the alt text, or "image", as part of that outer link.
+- **Not built:** With images off, each image of the body is in its alt text form.
+  The app then downloads no image, and shows no image from disk.
+  When images go off, the running downloads stop.
+- **Not built:** With images on, the body shows each image of the article in place of its alt text form.
+  Until an image arrives, it stays in that form.
+  [Article images](#article-images) states where the link of a relative image goes.
+- **Not built:** With images on, an image whose alt text holds only emoji, one or more, shows them as plain text.
+  The app does not fetch that image.
+  The text has no link of its own, and inside a link it is part of that link.
+- **Not built:** An image shows at the pixel size of its file.
+  An image wider than the text shrinks to the width of the text, with its aspect kept.
+- **Not built:** An image at most 2 pixels wide and at most 2 pixels high is fetched, and then shows nothing.
+  The app has no list of trackers.
+- **Not built:** A click on a shown image outside a link opens the image address in the browser.
+  A click on an image inside a link opens that link.
+  The link check of the line "A click on a link in the body opens it in the browser" holds for both.
+- **Not built:** The arrival of an image marks no article read, and does not move the focus or the pane focus.
+  It does not scroll the view or the article list, so the text below the image can move.
+
+### Article images
+
+- **Not built:** With images on, the app downloads the images of an article when it opens, not during a sync.
+  An image that is in the cache is not downloaded again.
+- **Not built:** With images on, a relative image address resolves against a usable article link.
+  A usable article link is a stored article link that is an absolute `http` or `https` address.
+  The download uses the resolved address, and so does a click on a shown image outside a link.
+  Outside a link, the alt text form links there too, so a click can open an image that failed or has not arrived.
+  With no usable article link, the image stays in its alt text form, and a link to it keeps the address as written.
+- **Not built:** The app fetches only `http` and `https` addresses, at every redirect too.
+  LAN and loopback addresses are allowed, as for [feed icons](#feed-icons).
+  A request sends no cookies and no `Referer`, and drops the user name and password of the address.
+  A log message can hold the query string of an image address.
+- **Not built:** An image download is at most 10 MiB, takes at most 30 seconds, and follows at most 5 redirects.
+  At most 4 image downloads run at once in the whole app.
+  The app downloads the images of the first 50 different addresses of an article, in body order.
+  A repeated address counts once.
+  An emoji image does not count, because the app does not fetch it.
+  The images past the first 50 addresses stay in their alt text form.
+- **Not built:** The images of the open article download first.
+  When the user leaves an article, its running downloads finish and go to the cache.
+  Its downloads that have not started are dropped.
+  They start again when that article opens again.
+  An image shows when it arrives, if the open article holds its address.
+  Otherwise it does not change the view.
+- **Not built:** The app accepts PNG, JPEG, GIF and WebP images, by the content of the file.
+  An image with a side over 10000 pixels is refused before it is decoded, and the decoder has a memory limit.
+- **Not built:** The app converts each download to PNG in the background.
+  The EXIF orientation applies first, for each accepted image that carries it.
+  A GIF gives its first frame only.
+  A transparent image gets a white background, in the light theme and in the dark theme.
+  An image over 1360 pixels wide or 8000 pixels high is scaled down to fit both limits, with its aspect kept.
+- **Not built:** A failed download, a passed limit, no network or a `data:` address leaves the image in its alt text form.
+  So does an image in another format, such as SVG, AVIF, BMP, ICO or TIFF.
+  The window shows no message.
+  The next open of the article tries again.
+- **Not built:** The image files are in the cache folder of the system, and take 200 MB at most.
+  The files with the oldest download time go first.
+  The files of a removed feed stay until the size limit drops them.
