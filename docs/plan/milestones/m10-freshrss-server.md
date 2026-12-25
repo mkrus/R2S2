@@ -61,8 +61,7 @@ The committed files use `<server>`, `<name>` and `<tailnet>`, and no ssh alias a
 
 ## Write paths
 
-The owner decided that the Coding row of the profile's "Write paths" gets `deploy/`.
-The coordinator makes that edit in `.claude/agent-profile.md`, before step 1.
+The Coding row of the profile's "Write paths" holds `deploy/`, as the owner decided (`17bbee1`).
 
 ## Design
 
@@ -109,7 +108,7 @@ The runbook names that setting, and step 2 checks a fetch time twice.
   The server's own name lookup does not change.
   `<name>` is a neutral machine name that the owner picks, and not the host name.
   A certificate puts it in the public logs.
-- `tailscale serve --bg http://127.0.0.1:8081` serves `https://<server>.<tailnet>.ts.net`.
+- `tailscale serve --bg http://127.0.0.1:8081` serves `https://<name>.<tailnet>.ts.net`.
   Funnel stays off.
 - The owner turns on MagicDNS and HTTPS certificates in the tailnet, and turns off key expiry for this machine.
   Without the last one, the server leaves the tailnet after some months.
@@ -198,6 +197,9 @@ It has public feeds only, with these shapes: a folder, a feed in no folder, a UR
 | `stream/items/contents`: `guid`, the link field, `published`, `origin`, escaping of `&` in links and titles | Matching and storing |
 | `stream/items/contents` for an id that does not exist | Purged articles |
 | `edit-tag` adds and removes read and star on one article, then puts them back | Marks |
+| The same `edit-tag` sent twice: status and state | The send beside a sync |
+| An `edit-tag` batch that holds one unknown id: status, and whether the known ids change | Marks of purged articles |
+| `stream/items/ids` for one feed, with no time limit | The match of a moved feed |
 | The same calls with `%2F` in a path, through Tailscale Serve | Whether the client must avoid encoded slashes |
 
 The results go to `deploy/freshrss/api-facts.md`, with no name, no address and no token.
@@ -210,6 +212,7 @@ Each fact that differs from the plan of milestone 11 goes back to planning befor
   The server offers the FreshRSS Google Reader API to the tailnet.
 - New settings on the server: the refresh time, API access, the account limit, the base URL.
 - Runbook: new, `deploy/freshrss/README.md`.
+  The profile says "Runbooks: none", and step 0 changes that.
 - Environment variables: `CRON_MIN` and `TRUSTED_PROXY` in the container unit.
 - Privacy: an HTTPS certificate puts the machine name and the tailnet name in the public certificate logs.
   The machine name is neutral, and the repo holds neither name.
@@ -246,7 +249,7 @@ Each has `metadata.stage` and `metadata.step`.
 
 | Task | `metadata.stage` | `metadata.step` |
 |---|---|---|
-| The `deploy/` write path (coordinator) and D0 (owner), step 0 | `build` | `s0` |
+| The profile's runbook path (coordinator) and D0 (owner), step 0 | `build` | `s0` |
 | Build step 1 | `build` | `s1` |
 | Verify step 1 (`check.sh`) | `verify` | `s1` |
 | Report step 1 | `report` | `s1` |
@@ -269,7 +272,7 @@ Milestone 11 step 1 (Export OPML) needs no server, and can run beside these step
 
 ### Step 0: before the first commit
 
-- The coordinator adds `deploy/` to the Coding row of the profile's "Write paths".
+- The coordinator sets "Runbooks" under "Paths" in the profile to `deploy/freshrss/README.md`.
 - The owner does D0.
 
 ### Step 1: `build(deploy): Add the FreshRSS server files and runbook`
