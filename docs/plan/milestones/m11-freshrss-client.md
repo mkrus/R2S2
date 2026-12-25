@@ -196,7 +196,7 @@ The write:
   The feed that changed keeps its articles, and the dropped one goes.
   A URL change keeps the title, and a renumbered list does not give the same title to the same `remote_id`.
   The listed title is compared after `title_to_plain_text`, as it is stored.
-- Each match writes the listed URL and `remote_id`, except a URL that is in Local.
+- Each match writes the listed title, URL and `remote_id`, except a URL that is in Local.
 - The write deletes the unlisted feeds before it writes a URL, because `url` is unique.
 - A server feed with no match is new.
   A new one whose URL is in Local is skipped (step 3), or moves (step 4).
@@ -370,6 +370,7 @@ The recorded shapes of `api-facts.md` give the fixtures, with made-up data.
 | A later match takes only `move_unmatched` articles | `sync.rs` | core | 4 |
 | A starred Local article older than 30 days matches a read server article, and gets its star; the other older articles of the feed stay | `sync.rs` | core | 4 |
 | A `remote_id` match stores the changed URL | `sync.rs` | core | 3 |
+| A feed rename on the server arrives at the next sync, and shows in the sidebar and the article rows | `sync.rs`, `app.rs` | core, app | 3 |
 | A dropped feed and a second feed that takes its URL, with its title unchanged: the second keeps its articles, and the dropped one goes | `sync.rs` | core | 3 |
 | A renumbered list with the same URLs keeps each feed's articles | `sync.rs` | core | 3 |
 | A renumbered list that also drops a feed: the listed `remote_id` has another title, so the URL match keeps the articles with their feed | `sync.rs` | core | 3 |
