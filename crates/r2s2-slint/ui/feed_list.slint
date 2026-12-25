@@ -1,8 +1,116 @@
-import { FeedListItem, SidebarKind } from "types.slint";
+import { FeedListItem, SidebarKind, SyncMessage } from "types.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { DragApi, ListBar, Sel, Placeholder } from "common.slint";
 import { PaneHeader } from "pane_header.slint";
 import { SiteIcon } from "site_icon.slint";
+
+// A button for the mouse and screen readers only: it never takes the keyboard focus.
+component MouseButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    height: 32px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Palette.border;
+    background: Palette.control-background;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    Rectangle {
+        border-radius: 4px;
+        background: touch.pressed ? Palette.foreground.with-alpha(20%)
+            : touch.has-hover ? Palette.foreground.with-alpha(10%)
+            : transparent;
+    }
+
+    Text {
+        text: root.text;
+        color: Palette.control-foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The panel under the list while the FreshRSS sync has failed.
+component MessageBlock inherits Rectangle {
+    in property <string> heading;
+    in property <string> detail;
+    in property <bool> sign-in;
+    callback enter-api-password();
+
+    height: box.preferred-height;
+
+    // A click on the block selects nothing, and does not reach the pane behind it.
+    TouchArea {}
+
+    frame := Rectangle {
+        x: 6px;
+        y: 2px;
+        width: parent.width - 12px;
+        height: parent.height - 4px;
+        border-width: 1px;
+        border-color: Palette.border;
+        border-radius: 6px;
+        background: Palette.alternate-background;
+    }
+
+    box := VerticalLayout {
+        width: root.width;
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    accessible-role: none;
+                    source: @image-url("icons/lucide/triangle-alert.svg");
+                    colorize: Palette.foreground;
+                    width: 14px;
+                    height: 14px;
+                }
+            }
+            heading-text := Text {
+                text: root.heading;
+                font-size: 12px;
+                font-weight: 700;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                color: Palette.foreground;
+            }
+        }
+
+        detail-text := Text {
+            text: root.detail;
+            font-size: 12px;
+            wrap: word-wrap;
+            color: Sel.secondary;
+        }
+
+        if root.sign-in : button := MouseButton {
+            text: "Enter API Password…";
+            clicked => {
+                root.enter-api-password();
+            }
+        }
+    }
+}
 
 export component FeedList {
     in property <[FeedListItem]> items;
@@ -30,6 +138,8 @@ export component FeedList {
     callback enter-api-password();
     // A feed row dropped on a folder: the feed id and the folder id.
     callback feed-moved(int, int);
+
+    in property <SyncMessage> sync-message;
 
     // The feed row that a drag started on, or -1 while no drag runs.
     // The drop uses these, never the dropped text.
@@ -190,7 +300,10 @@ export component FeedList {
 
                         accessible-role: list-item;
                         accessible-label: item.title;
-                        accessible-description: item.unread-count > 0 ? "\{item.unread-count} unread" : "";
+                        // The FreshRSS header also says why the sync failed.
+                        property <string> failure: item.kind == SidebarKind.source && item.remote ? root.sync-message.sentence : "";
+                        accessible-description: item.unread-count <= 0 ? row.failure
+                            : row.failure == "" ? "\{item.unread-count} unread" : "\{item.unread-count} unread. \{row.failure}";
                         accessible-item-index: index;
                         accessible-item-selectable: true;
                         accessible-item-selected: is-selected;
@@ -429,6 +542,15 @@ export component FeedList {
                     root.feed-moved(feed, folder);
                     return DragAction.move;
                 }
+            }
+        }
+
+        if root.sync-message.heading != "" : panel := MessageBlock {
+            heading: root.sync-message.heading;
+            detail: root.sync-message.detail;
+            sign-in: root.sync-message.sign-in;
+            enter-api-password => {
+                root.enter-api-password();
             }
         }
     }

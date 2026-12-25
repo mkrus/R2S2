@@ -13,7 +13,7 @@ The menu items, the dialogs, the source header and the disabled actions are in [
   The same host on another port counts as the same host.
   Every other redirect fails, also one to an address with a user name or password.
   A refused redirect counts as an answer that is not from FreshRSS.
-  The [dialogs](main-window.md#add-freshrss-account-dialog) show their text for no FreshRSS API.
+  The [dialogs](main-window.md#add-freshrss-account-dialog) and the [message block](main-window.md#message-block) show their text for no FreshRSS API.
 - The app keeps the sign-in token in its SQLite database.
   It does not store the API password.
 - The Local source stays.
@@ -52,6 +52,7 @@ The menu items, the dialogs, the source header and the disabled actions are in [
   Its articles go too, the starred ones included.
   When every feed is hidden, the sync fails as for any empty feed list.
 - An empty feed list while the app has FreshRSS feeds fails the sync, and deletes nothing.
+  The [message block](main-window.md#message-block) then shows a server error.
 - The feeds of the server category "Uncategorized" show in "Unfiled" of the FreshRSS source.
 
 ### Feed icons
@@ -110,12 +111,8 @@ The [main-window.md](main-window.md#feed-icons) Feed icons lines hold for FreshR
 
 ## Planned
 
-The message block and Remove Source are in [main-window.md](main-window.md#planned).
+Remove Source is in [main-window.md](main-window.md#planned).
 The server of the owner is in [freshrss-server.md](freshrss-server.md).
-
-### Client and login
-
-- **Not built** The [message block](main-window.md#planned) shows its text for no FreshRSS API after a refused redirect.
 
 ### Feeds and sources
 
@@ -139,4 +136,3 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
   So a starred Local article gets its star on the server, however old it is.
   The app keeps the older server articles that it gets for this match, so they show in the feed.
   This is an exception to the Behavior rule on the read articles of the last 30 days.
-- **Not built** When a FreshRSS sync fails on an empty feed list, the message block shows a server error.

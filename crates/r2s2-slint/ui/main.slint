@@ -1,4 +1,4 @@
-import { ActionState, FeedListItem, ArticleItem, MoveTarget, PaneWidths, ToolbarTips } from "types.slint";
+import { ActionState, FeedListItem, ArticleItem, MoveTarget, PaneWidths, SyncMessage, ToolbarTips } from "types.slint";
 import { FeedList } from "feed_list.slint";
 import { ArticleList } from "article_list.slint";
 import { ArticleView } from "article_view.slint";
@@ -120,6 +120,7 @@ export component AppWindow inherits Window {
     // The total unread count, as the header of the sidebar shows it.
     in property <string> sidebar-header-detail;
     in property <string> sidebar-placeholder;
+    in property <SyncMessage> sync-message;
 
     callback feed-selected(int);
     callback folder-selected(int, int);
@@ -764,6 +765,7 @@ export component AppWindow inherits Window {
                         has-focus: root.focused-panel == 0;
                         header-detail: root.sidebar-header-detail;
                         placeholder: root.sidebar-placeholder;
+                        sync-message: root.sync-message;
                         feed-selected(id) => {
                             root.select-feed-row(id);
                         }

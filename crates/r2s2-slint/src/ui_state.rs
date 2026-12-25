@@ -163,6 +163,7 @@ pub fn refresh(window: &AppWindow, state: &AppState) {
     window.set_article_is_read(read);
     window.set_last_unread_row(state.last_unread_row());
     window.set_article_feed_name(state.open_feed_name().into());
+    window.set_sync_message(state.sync_message());
 }
 
 #[cfg(test)]

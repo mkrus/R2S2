@@ -9,7 +9,7 @@ use tokio::task::JoinSet;
 
 use crate::db::SqliteStore;
 use crate::feed::parser::redacted;
-use crate::freshrss::api::FreshRssApi;
+use crate::freshrss::api::{FreshRssApi, FreshRssError};
 use crate::freshrss::sync::{sync, Dropped};
 use crate::model::{Article, Feed};
 use crate::store::{FeedFetcher, FeedMetaUpdate, FetchResult, IconError, IconFetcher, IconRequest};
@@ -37,6 +37,8 @@ pub enum UiUpdate {
     SyncError { feed_id: i64, message: String },
     /// A FreshRSS sync wrote the server state to the store.
     SourceSynced,
+    /// How the last FreshRSS sync of a source ended: with no error, or with this one.
+    FreshRssStatus { source_id: i64, error: Option<FreshRssError> },
     /// The icon of a feed is stored.
     /// It can arrive inside a fetch run, and it does not count as a run.
     FeedIconUpdated { feed_id: i64, png: Vec<u8> },
@@ -248,6 +250,12 @@ async fn sync_freshrss<I: IconFetcher>(
     forced: Option<i64>,
     tx_ui: &tmpsc::UnboundedSender<UiUpdate>,
 ) {
+    let source_id = store
+        .get_freshrss_account()
+        .inspect_err(|e| log::error!("sync: get_freshrss_account failed: {e}"))
+        .ok()
+        .flatten()
+        .map(|account| account.source_id);
     let syncing = sync(store, api, dropped, Utc::now());
     tokio::pin!(syncing);
     let result = loop {
@@ -262,6 +270,7 @@ async fn sync_freshrss<I: IconFetcher>(
             if synced.changed {
                 send_or_log(tx_ui, UiUpdate::SourceSynced);
             }
+            report_status(tx_ui, source_id, None);
             for feed in synced.feeds {
                 // The server gives no feed image.
                 let request = icon_request(&feed, feed.site_url.clone(), Vec::new());
@@ -269,7 +278,19 @@ async fn sync_freshrss<I: IconFetcher>(
             }
         }
         Ok(None) => {}
-        Err(e) => log::warn!("sync: FreshRSS sync failed: {e:#}"),
+        Err(e) => {
+            log::warn!("sync: FreshRSS sync failed: {e:#}");
+            // A failure of the store says nothing about the server.
+            if let Some(&error) = e.downcast_ref::<FreshRssError>() {
+                report_status(tx_ui, source_id, Some(error));
+            }
+        }
+    }
+}
+
+fn report_status(tx_ui: &tmpsc::UnboundedSender<UiUpdate>, source_id: Option<i64>, error: Option<FreshRssError>) {
+    if let Some(source_id) = source_id {
+        send_or_log(tx_ui, UiUpdate::FreshRssStatus { source_id, error });
     }
 }
 
@@ -1882,7 +1903,7 @@ mod tests {
                     UiUpdate::SyncStarted => "Started",
                     UiUpdate::SourceSynced => "Synced",
                     UiUpdate::SyncDone => "Done",
-                    UiUpdate::FeedIconUpdated { .. } => return None,
+                    UiUpdate::FeedIconUpdated { .. } | UiUpdate::FreshRssStatus { .. } => return None,
                     _ => "Other",
                 };
                 Some((at.as_secs(), kind))
@@ -2016,5 +2037,62 @@ mod tests {
         assert_eq!(freshrss_events(&events), [(0, "Started"), (0, "Done")]);
         assert_eq!(icons.urls(), Vec::<String>::new());
         assert_eq!(icon_row(&db.0, 1), (None, None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_store_write_sends_no_status() {
+        let (db, store) = account_db("status-store");
+        sql(&db.0, "CREATE TRIGGER no_articles BEFORE INSERT ON articles BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+
+        let events = play_synced(store, Feeds::default(), Arc::new(NoIcons), server(), vec![], secs(10)).await;
+
+        assert!(events.iter().any(|(_, update)| matches!(update, UiUpdate::SyncDone)));
+        assert!(!events.iter().any(|(_, update)| matches!(update, UiUpdate::FreshRssStatus { .. })));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_freshrss_sync_tells_how_it_ended() {
+        let (db, store) = account_db("status");
+        let source_id = store.get_freshrss_account().unwrap().unwrap().source_id;
+        let api = server();
+        let fail = |error: Option<FreshRssError>| {
+            let api = api.clone();
+            Step::Do(Box::new(move || api.set(|f| f.fail = error.map(|e| ("unread", e)))))
+        };
+        let script = vec![
+            (secs(10), fail(Some(FreshRssError::ServerStatus(500)))),
+            (secs(20), command(SyncCommand::SyncFreshRss)),
+            (secs(30), fail(None)),
+            (secs(40), command(SyncCommand::SyncFreshRss)),
+            (secs(50), fail(Some(FreshRssError::Certificate))),
+            (secs(60), command(SyncCommand::RefreshFeed(1))),
+        ];
+
+        let events = play_synced(store, Feeds::default(), Arc::new(NoIcons), api.clone(), script, secs(100)).await;
+
+        let told: Vec<_> = events
+            .iter()
+            .filter_map(|(at, update)| match update {
+                UiUpdate::FreshRssStatus { source_id, error } => Some((at.as_secs(), *source_id, *error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (0, source_id, None),
+                (20, source_id, Some(FreshRssError::ServerStatus(500))),
+                (40, source_id, None),
+                (60, source_id, Some(FreshRssError::Certificate)),
+            ]
+        );
+        // It goes out inside the run, before the event that ends it.
+        let at_20: Vec<_> = events
+            .iter()
+            .filter(|(at, _)| at.as_secs() == 20)
+            .map(|(_, update)| matches!(update, UiUpdate::SyncDone))
+            .collect();
+        assert_eq!(at_20, [false, false, true]);
+        drop(db);
     }
 }

@@ -36,7 +36,7 @@ use crate::rich_text;
 use crate::ui_state::{self, PaneTexts};
 use crate::{
     AddAccountDialog, AddFeedDialog, ApiPasswordDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, ErrorField,
-    FeedListItem, MessageDialog, MoveTarget, PaneWidths, RenameFolderDialog, SidebarKind,
+    FeedListItem, MessageDialog, MoveTarget, PaneWidths, RenameFolderDialog, SidebarKind, SyncMessage,
 };
 
 /// Apply an update from the sync loop, then copy the app state to the window.
@@ -283,6 +283,9 @@ pub(crate) struct AppState {
     selection_has_articles: bool,
     /// True from `UiUpdate::SyncStarted` to `UiUpdate::SyncDone`.
     pub(crate) sync_running: bool,
+    /// The source and the error of the last FreshRSS sync, while it failed.
+    /// It is in memory only, because a sync runs at each start.
+    freshrss_error: Option<(i64, FreshRssError)>,
 }
 
 /// A sidebar row of a feed or folder, as (source id, id).
@@ -328,6 +331,12 @@ impl AppState {
 
         let items = build_feed_items(&self.source_states, &self.feed_unread, self.starred_unread, &self.icons);
         self.feed_model.set_vec(items);
+    }
+
+    /// The message of the sidebar panel, empty with no failed sync or with its source gone.
+    pub(crate) fn sync_message(&self) -> SyncMessage {
+        let failed = self.freshrss_error.filter(|(source, _)| self.is_freshrss(*source));
+        failed.map(|(_, error)| sync_message(error)).unwrap_or_default()
     }
 
     /// Load the stored icon of each feed.
@@ -1137,6 +1146,9 @@ impl AppState {
                 }
             }
             UiUpdate::SourceSynced => self.reload_after_sync(),
+            UiUpdate::FreshRssStatus { source_id, error } => {
+                self.freshrss_error = error.map(|error| (source_id, error));
+            }
             UiUpdate::SyncStarted => self.sync_running = true,
             UiUpdate::SyncDone => self.sync_running = false,
         }
@@ -1702,6 +1714,56 @@ fn sign_in_error(error: FreshRssError, kind: SignInKind) -> (String, ErrorField)
         }
     };
     (text.to_string(), field)
+}
+
+/// The texts of the sidebar panel after a failed FreshRSS sync.
+fn sync_message(error: FreshRssError) -> SyncMessage {
+    let message = |heading: &str, detail: &str, sentence: &str| SyncMessage {
+        heading: heading.into(),
+        detail: detail.into(),
+        sentence: sentence.into(),
+        sign_in: false,
+    };
+    match error {
+        FreshRssError::SignInRefused => SyncMessage {
+            sign_in: true,
+            ..message(
+                "Sign-in failed",
+                "Use File > Enter API Password. Your marks wait.",
+                "Sign-in failed. Choose File > Enter API Password. Your marks wait until then.",
+            )
+        },
+        FreshRssError::Unreachable => message(
+            "Server unreachable",
+            "Your marks wait for the next sync.",
+            "R2S2 cannot reach the server. Your marks wait for the next sync.",
+        ),
+        FreshRssError::Certificate => message(
+            "Server unreachable",
+            "The certificate is not trusted. Your marks wait for the next sync.",
+            "R2S2 cannot trust the server certificate. Your marks wait for the next sync.",
+        ),
+        FreshRssError::NotFreshRss => message(
+            "Server error",
+            "No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait.",
+            "No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait for the next sync.",
+        ),
+        FreshRssError::ServerStatus(503) => message(
+            "Server error",
+            "The server answered with error 503. Check that FreshRSS allows API access. Your marks wait.",
+            "The server answered with error 503. Check that FreshRSS allows API access. Your marks wait for the next sync.",
+        ),
+        FreshRssError::ServerStatus(code) => message(
+            "Server error",
+            &format!("Error {code}. Your marks wait for the next sync."),
+            &format!("The server answered with error {code}. Your marks wait for the next sync."),
+        ),
+        FreshRssError::EmptyFeedList => message(
+            "Server error",
+            "The server sent no feeds. R2S2 keeps your feeds.",
+            "The server sent no feeds. R2S2 keeps your feeds.",
+        ),
+    }
 }
 
 /// The open sign-in dialog.
@@ -3706,6 +3768,7 @@ pub fn run() -> anyhow::Result<()> {
         unread_only: false,
         selection_has_articles: false,
         sync_running: false,
+        freshrss_error: None,
     }));
 
     restore_images_visible(&window, &mut state.borrow_mut())?;
@@ -4019,6 +4082,7 @@ mod tests {
             unread_only: false,
             selection_has_articles: false,
             sync_running: false,
+            freshrss_error: None,
         };
         state.load_icons();
         state.reload_sidebar();
@@ -18573,5 +18637,435 @@ mod tests {
         assert!(fx.sent().is_empty());
         assert!(!dialog.window().is_visible());
         assert!(fx.account().is_none());
+    }
+
+    // ── Sync message panel ──
+
+    use i_slint_backend_testing::ElementHandle as Element;
+    use crate::ui_test::{click, find_by_id, press_control_alt, press_key};
+    use slint::platform::PointerEventButton;
+
+    /// A window over the feeds of `move_world` and a FreshRSS source.
+    /// The sidebar rows are Starred, Local, News, a, b, Tech, c, Unfiled, u, FreshRSS, Remote and its feed.
+    struct Blocked {
+        f: MenuFixture,
+        w: MoveWorld,
+        remote: Remote,
+        asked: Rc<Cell<u32>>,
+    }
+
+    fn blocked_fixture_with(setup: impl FnOnce(&mut AppState)) -> Blocked {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        setup(&mut s);
+        let f = context_fixture(s);
+        connect_selection(&f.window, &f.state);
+        connect_navigate_sidebar(&f.window, &f.state);
+        connect_next_unread(&f.window, &f.state);
+        connect_mark_all_read(&f.window, &f.state);
+        f.window.set_article_items(ModelRc::from(f.state.borrow().article_model.clone()));
+        let remote = add_account(&f);
+        let asked = Rc::new(Cell::new(0));
+        f.window.on_enter_api_password({
+            let asked = asked.clone();
+            move || asked.set(asked.get() + 1)
+        });
+        Blocked { f, w, remote, asked }
+    }
+
+    fn blocked_fixture() -> Blocked {
+        blocked_fixture_with(|_| ())
+    }
+
+    impl Blocked {
+        fn status(&self, error: Option<FreshRssError>) {
+            let update = UiUpdate::FreshRssStatus { source_id: self.remote.source, error };
+            apply_update_to_window(&mut self.f.state.borrow_mut(), update, &self.f.window);
+            i_slint_backend_testing::mock_elapsed_time(20);
+        }
+
+        fn window(&self) -> &AppWindow {
+            &self.f.window
+        }
+
+        fn rows(&self) -> Vec<Element> {
+            i_slint_backend_testing::ElementQuery::from_root(self.window())
+                .match_accessible_role(i_slint_backend_testing::AccessibleRole::ListItem)
+                .find_all()
+        }
+
+        fn row(&self, title: &str) -> Element {
+            self.rows().into_iter().find(|r| r.accessible_label().as_deref() == Some(title)).expect("the row is shown")
+        }
+
+        fn panel(&self) -> Option<Element> {
+            Element::find_by_element_id(self.window(), "FeedList::panel").next()
+        }
+
+        fn list_height(&self) -> f32 {
+            find_by_id(self.window(), "FeedList::list-area").size().height
+        }
+
+        fn button(&self) -> Option<Element> {
+            Element::find_by_element_id(self.window(), "MessageBlock::button").next()
+        }
+
+        fn selected(&self) -> Selection {
+            self.f.state.borrow().selected.clone()
+        }
+    }
+
+    /// The texts of the shown elements with this id.
+    fn texts(window: &AppWindow, id: &str) -> Vec<String> {
+        Element::find_by_element_id(window, id)
+            .filter_map(|e| e.accessible_label())
+            .map(|l| l.to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    }
+
+    fn block_texts(window: &AppWindow) -> (Vec<String>, Vec<String>) {
+        (texts(window, "MessageBlock::heading-text"), texts(window, "MessageBlock::detail-text"))
+    }
+
+    #[test]
+    fn each_cause_shows_its_heading_sentence_and_full_sentence() {
+        use FreshRssError::*;
+        let b = blocked_fixture();
+        let cases = [
+            (SignInRefused, "Sign-in failed", "Use File > Enter API Password. Your marks wait.",
+             "Sign-in failed. Choose File > Enter API Password. Your marks wait until then."),
+            (ServerStatus(500), "Server error", "Error 500. Your marks wait for the next sync.",
+             "The server answered with error 500. Your marks wait for the next sync."),
+            (Unreachable, "Server unreachable", "Your marks wait for the next sync.",
+             "R2S2 cannot reach the server. Your marks wait for the next sync."),
+            (Certificate, "Server unreachable", "The certificate is not trusted. Your marks wait for the next sync.",
+             "R2S2 cannot trust the server certificate. Your marks wait for the next sync."),
+            (NotFreshRss, "Server error", "No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait.",
+             "No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait for the next sync."),
+            (ServerStatus(503), "Server error", "The server answered with error 503. Check that FreshRSS allows API access. Your marks wait.",
+             "The server answered with error 503. Check that FreshRSS allows API access. Your marks wait for the next sync."),
+            (EmptyFeedList, "Server error", "The server sent no feeds. R2S2 keeps your feeds.",
+             "The server sent no feeds. R2S2 keeps your feeds."),
+        ];
+
+        for (error, heading, detail, sentence) in cases {
+            b.status(Some(error));
+
+            assert_eq!(block_texts(b.window()), (vec![heading.to_string()], vec![detail.to_string()]), "{error:?}");
+            let header = b.row("FreshRSS");
+            assert_eq!(header.accessible_description().unwrap(), format!("1 unread. {sentence}"), "{error:?}");
+            assert_eq!(b.button().is_some(), error == SignInRefused, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn the_description_of_a_header_with_no_unread_article_is_the_sentence_alone() {
+        let b = blocked_fixture();
+        b.f.state.borrow_mut().set_feed_unread(b.remote.feed, 0);
+
+        b.status(Some(FreshRssError::EmptyFeedList));
+
+        let header = b.row("FreshRSS");
+        assert_eq!(header.accessible_description().unwrap(), "The server sent no feeds. R2S2 keeps your feeds.");
+    }
+
+    #[test]
+    fn the_panel_goes_after_a_sync_that_succeeds() {
+        let b = blocked_fixture();
+        let list = b.list_height();
+        assert!(b.panel().is_none());
+        b.status(Some(FreshRssError::SignInRefused));
+        assert!(b.panel().is_some());
+
+        b.status(None);
+
+        assert_eq!(block_texts(b.window()), (vec![], vec![]));
+        assert!(b.panel().is_none() && b.button().is_none());
+        assert_eq!(b.list_height(), list);
+        assert_eq!(b.row("FreshRSS").accessible_description().unwrap(), "1 unread");
+    }
+
+    #[test]
+    fn the_panel_sits_under_the_list_at_the_bottom_of_the_sidebar() {
+        let b = blocked_fixture();
+        let list = b.list_height();
+
+        b.status(Some(FreshRssError::SignInRefused));
+
+        let panel = b.panel().unwrap();
+        let (top, height) = (panel.absolute_position().y, panel.size().height);
+        assert_eq!(top, list_bottom(b.window()));
+        assert_eq!(top + height, b.window().window().size().height as f32);
+        assert_eq!(b.list_height(), list - height);
+        assert_eq!(panel.size().width, find_by_id(b.window(), "FeedList::list-area").size().width);
+    }
+
+    #[test]
+    fn only_the_freshrss_header_gets_the_sentence_and_its_rows_keep_their_height() {
+        let b = blocked_fixture();
+
+        b.status(Some(FreshRssError::Unreachable));
+
+        assert_eq!(b.row("Local").accessible_description().unwrap(), "5 unread");
+        assert_eq!(b.row("Remote").accessible_description().unwrap(), "1 unread");
+        assert_eq!(b.row("FreshRSS").size().height, 32.0);
+    }
+
+    #[test]
+    fn the_panel_stays_while_the_source_is_collapsed_and_after_a_reload_of_the_sidebar() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::Unreachable));
+
+        let top = b.row("FreshRSS").absolute_position().y;
+        let chevron = Element::find_by_element_id(b.window(), "FeedList::chevron")
+            .find(|e| (e.absolute_position().y - top).abs() < 32.0)
+            .unwrap();
+        click(&chevron);
+        apply_update_to_window(&mut b.f.state.borrow_mut(), UiUpdate::SourceSynced, b.window());
+
+        assert!(b.rows().iter().all(|r| r.accessible_label().as_deref() != Some("Remote")), "the source is collapsed");
+        assert_eq!(block_texts(b.window()).0, ["Server unreachable"]);
+    }
+
+    #[test]
+    fn the_panel_goes_with_the_source() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+
+        remove_source_in_window(&b.f.state, b.window(), b.remote.source as i32);
+        i_slint_backend_testing::mock_elapsed_time(20);
+
+        assert!(b.panel().is_none());
+    }
+
+    #[test]
+    fn a_click_on_the_panel_selects_nothing_and_keeps_the_focused_pane() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        b.window().set_focused_panel(1);
+        let at = b.panel().unwrap().absolute_position();
+
+        let position = slint::LogicalPosition::new(at.x + 100.0, at.y + 18.0);
+        for event in [
+            slint::platform::WindowEvent::PointerPressed { position, button: PointerEventButton::Left },
+            slint::platform::WindowEvent::PointerReleased { position, button: PointerEventButton::Left },
+        ] {
+            b.window().window().dispatch_event(event);
+        }
+
+        assert_eq!((b.selected(), b.window().get_focused_panel()), (Selection::None, 1));
+    }
+
+    #[test]
+    fn a_drag_over_the_panel_shows_no_mark_and_moves_nothing() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        let from = row_of_feed(&b.f.state.borrow(), b.w.a);
+        let at = b.panel().unwrap().absolute_position();
+        let (x, y) = row_point(b.window(), from);
+
+        crate::ui_test::start_drag(b.window(), x, y);
+        crate::ui_test::pointer_move(b.window(), at.x + 100.0, at.y + 18.0);
+        assert!(Element::find_by_element_id(b.window(), "FeedList::drop-ring").next().is_none());
+        crate::ui_test::pointer_release(b.window(), at.x + 100.0, at.y + 18.0);
+
+        assert_eq!(folder_of(&b.f.state.borrow(), b.w.a), Some(b.w.news));
+    }
+
+    /// Feeds enough in a Local folder and in the FreshRSS source that the list scrolls well past its height.
+    fn long_fixture() -> Blocked {
+        let b = blocked_fixture_with(|s| {
+            let long = s.store.insert_folder("Long").unwrap();
+            for i in 0..30 {
+                s.store.insert_feed(&format!("https://long{i:02}.example/feed"), Some(long)).unwrap();
+            }
+            s.reload_sidebar();
+        });
+        {
+            let s = b.f.state.borrow();
+            for i in 0..8 {
+                let url = format!("https://r{i}.example/feed");
+                s.store.insert_feed_in_source(&url, Some(b.remote.folder), b.remote.source).unwrap();
+            }
+        }
+        b.f.state.borrow_mut().reload_sidebar();
+        i_slint_backend_testing::mock_elapsed_time(20);
+        b
+    }
+
+    fn scroll_to_the_end(window: &AppWindow) {
+        for _ in 0..60 {
+            scroll_list(window, -47.0);
+        }
+    }
+
+    /// The bottom edge of the sidebar list.
+    fn list_bottom(window: &AppWindow) -> f32 {
+        let area = find_by_id(window, "FeedList::list-area");
+        area.absolute_position().y + area.size().height
+    }
+
+    #[test]
+    fn the_last_row_and_the_selected_row_can_be_scrolled_into_view_above_the_panel() {
+        let b = long_fixture();
+        b.status(Some(FreshRssError::NotFreshRss));
+        let last = b.f.state.borrow().feed_model.row_count() - 1;
+
+        scroll_to_the_end(b.window());
+
+        let shown = b.rows();
+        let end = shown.last().unwrap();
+        assert_eq!(end.accessible_item_index(), Some(last));
+        assert!(end.absolute_position().y + 32.0 <= list_bottom(b.window()));
+
+        for row in [0, 40, last, 3] {
+            b.window().invoke_show_sidebar_row(row as i32);
+            i_slint_backend_testing::mock_elapsed_time(50);
+            let found = b.rows().into_iter().find(|r| r.accessible_item_index() == Some(row)).expect("the row shows");
+            assert!(found.absolute_position().y + 32.0 <= list_bottom(b.window()), "row {row}");
+        }
+    }
+
+    #[test]
+    fn a_low_window_shrinks_the_list_and_the_panel_keeps_its_size() {
+        let b = long_fixture();
+        b.window().set_sidebar_width(180.0);
+        b.status(Some(FreshRssError::ServerStatus(503)));
+        let (height, list) = (b.panel().unwrap().size().height, b.list_height());
+
+        b.window().window().set_size(slint::PhysicalSize::new(660, 400));
+        i_slint_backend_testing::mock_elapsed_time(20);
+
+        let panel = b.panel().unwrap();
+        assert_eq!(panel.size().height, height);
+        assert_eq!(panel.absolute_position().y + height, 400.0);
+        assert!(b.list_height() < list && b.list_height() >= 64.0, "{}", b.list_height());
+    }
+
+    #[test]
+    fn tab_never_reaches_the_panel_button() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        find_by_id(b.window(), "PaneHeader::root").mock_single_click(PointerEventButton::Left);
+        assert!(b.window().get_pane_scope_focused());
+
+        for step in 0..20 {
+            press_key(b.window(), slint::platform::Key::Tab);
+            press_key(b.window(), slint::platform::Key::Space);
+
+            assert_eq!(b.asked.get(), 0, "Tab step {step}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_panel_button_does_what_the_menu_item_does_and_keeps_the_focused_pane() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        b.window().set_focused_panel(1);
+
+        click(&b.button().unwrap());
+
+        assert_eq!((b.asked.get(), b.window().get_focused_panel()), (1, 1));
+    }
+
+    #[test]
+    fn a_hidden_sidebar_takes_no_click_on_the_panel_button() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        let button = b.button().unwrap();
+        let (at, size) = (button.absolute_position(), button.size());
+        // The right half stays over the sidebar for the first part of the slide.
+        let click_there = || {
+            for x in [at.x + size.width * 0.25, at.x + size.width * 0.75] {
+                let position = slint::LogicalPosition::new(x, at.y + size.height / 2.0);
+                for event in [
+                    slint::platform::WindowEvent::PointerMoved { position },
+                    slint::platform::WindowEvent::PointerPressed { position, button: PointerEventButton::Left },
+                    slint::platform::WindowEvent::PointerReleased { position, button: PointerEventButton::Left },
+                ] {
+                    b.window().window().dispatch_event(event);
+                }
+            }
+        };
+
+        press_control_alt(b.window(), "s");
+        assert!(!b.window().get_sidebar_visible());
+        for _ in 0..6 {
+            click_there();
+            i_slint_backend_testing::mock_elapsed_time(40);
+        }
+        click_there();
+
+        assert_eq!(b.asked.get(), 0);
+    }
+
+    #[test]
+    fn the_screen_reader_default_action_presses_the_panel_button() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        let button = b.button().unwrap();
+
+        assert_eq!(button.accessible_role(), Some(i_slint_backend_testing::AccessibleRole::Button));
+        assert_eq!(button.accessible_label().unwrap(), "Enter API Password…");
+        button.invoke_accessible_default_action();
+
+        assert_eq!(b.asked.get(), 1);
+    }
+
+    #[test]
+    fn the_panel_button_opens_the_dialog_and_the_keys_work_after_the_panel_goes() {
+        let fx = sign_in_fixture();
+        connect_navigate_sidebar(&fx.f.window, &fx.f.state);
+        let remote = add_account(&fx.f);
+        let window = &fx.f.window;
+        let status = |error| {
+            let update = UiUpdate::FreshRssStatus { source_id: remote.source, error };
+            apply_update_to_window(&mut fx.f.state.borrow_mut(), update, window);
+            i_slint_backend_testing::mock_elapsed_time(20);
+        };
+        let activate = |active| {
+            window.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(active));
+            i_slint_backend_testing::mock_elapsed_time(20);
+        };
+        activate(true);
+        status(Some(FreshRssError::SignInRefused));
+        find_by_id(window, "PaneHeader::root").mock_single_click(PointerEventButton::Left);
+        assert!(window.get_pane_scope_focused());
+
+        click(&Element::find_by_element_id(window, "MessageBlock::button").next().unwrap());
+        let dialog = fx.password_dialog();
+        activate(false);
+        dialog.invoke_cancelled();
+        activate(true);
+        assert!(window.get_pane_scope_focused());
+        status(None);
+        press_key(window, "j");
+
+        assert_ne!(fx.f.state.borrow().selected, Selection::None);
+    }
+
+    #[test]
+    fn in_a_sidebar_of_180_pixels_the_panel_wraps_its_text_and_cuts_nothing() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::NotFreshRss));
+        let detail = || {
+            Element::find_by_element_id(b.window(), "MessageBlock::detail-text")
+                .find(|e| e.accessible_label().is_some_and(|l| !l.is_empty()))
+                .unwrap()
+        };
+        b.window().set_sidebar_width(400.0);
+        i_slint_backend_testing::mock_elapsed_time(20);
+        let wide = detail().size().height;
+
+        b.window().set_sidebar_width(180.0);
+        i_slint_backend_testing::mock_elapsed_time(20);
+
+        let text = detail();
+        assert!(text.size().height > wide, "more lines at 180 pixels: {} and {wide}", text.size().height);
+        let panel = b.panel().unwrap();
+        let bottom = text.absolute_position().y + text.size().height;
+        assert!(bottom <= panel.absolute_position().y + panel.size().height - 2.0);
+        assert!(text.absolute_position().x + text.size().width <= panel.absolute_position().x + 180.0);
     }
 }

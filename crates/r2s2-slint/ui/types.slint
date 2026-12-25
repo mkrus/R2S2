@@ -41,6 +41,17 @@ export struct FeedListItem {
     block-len: int,
 }
 
+// Why the last FreshRSS sync failed.
+// Every text is empty after a sync that succeeded.
+export struct SyncMessage {
+    heading: string,
+    detail: string,
+    // The full sentence, for screen readers.
+    sentence: string,
+    // True when the panel has the button that signs in again.
+    sign-in: bool,
+}
+
 // Article row in the article list.
 export struct ArticleItem {
     id: int,

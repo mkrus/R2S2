@@ -2,6 +2,7 @@
 
 Spec: `docs/spec/freshrss.md` and `docs/spec/main-window.md`, every **Not built** rule under "Planned" (`165f916`, `83a9f60`, `93a0c21`, `0fd7772`, `811a4bd`, `2cfb5d2`, and the commit "docs(spec): State the FreshRSS title characters and hidden feeds").
 Design: [design B](../../design/freshrss/README.md#design-b-a-block-under-the-header) (`818732d`).
+The owner chose another place for the message block: a fixed panel below the sidebar list.
 Issue: none, as the owner decided.
 Decision record: none (the project has none).
 Branch: `freshrss`, from `master`.
@@ -22,7 +23,7 @@ The read and starred state stays on one machine.
 - The account: two dialogs, the token, one source named "FreshRSS".
 - The sync of feeds, folders, articles and marks.
 - The move of Local feeds that the server also has.
-- The message block under the source header.
+- The message block at the bottom of the sidebar.
 - Remove Source with pending marks.
 
 ## Not in this milestone
@@ -330,15 +331,14 @@ A Local feed that the user adds during the sync waits for the next one.
 
 - `UiUpdate::FreshRssStatus { source_id, error }` follows each FreshRSS sync.
   The app keeps the error in memory only, because a sync runs at each start.
-- The block is a part of the source header row, under its 32 pixel line, and not a model item.
-  So selection, key steps and drags cannot reach it.
-  The click area, the selection shape and the tooltip stay on the first 32 pixels.
-  This is cheaper than the new row kind that the design page expects.
-- `row-at` and the drop mark stay as they are.
-  Drop targets are Local rows, above the block.
-  A test proves it.
-- The button uses a std `Button`, inside the key scope, with the header button rules.
-- The header row gets the label "FreshRSS" and the full sentence in its description.
+- The block is a fixed panel at the bottom of the sidebar, below the list and outside it.
+  The owner chose this place, and design B draws it under the header.
+  So the rows keep one height, and selection, key steps, drags and scrolling stay as they are.
+  A click on the panel selects nothing.
+- The button is for the mouse and screen readers only, and takes no keyboard focus.
+  Keyboard users use File > Enter API Password.
+  So no focus can be lost when the panel goes.
+- The FreshRSS header row keeps the label "FreshRSS", and gets the full sentence in its description.
 
 ### Remove Source with pending marks (step 6)
 
@@ -466,10 +466,10 @@ A fake server answers with the recorded content types, `text/html` for `token` a
 | A URL that differs by scheme, case or a trailing slash does not match, and nothing is lost | `sync.rs` | core | 4 |
 | A selection and an open article survive the move | `app.rs` | app | 4 |
 | Block: each cause with heading, sentence and full sentence, the empty list too; it goes after a success; it shows while collapsed; a certificate, a refused redirect and a not-FreshRSS answer map as the table says | `ui_test.rs` | window | 5 |
-| Selection, key steps, Next Unread and drags skip the block; a click on it selects nothing and keeps the focused pane | `ui_test.rs` | window | 5 |
-| A Local drop and its mark land on the same rows with the block shown, also after a scroll to the end | `ui_test.rs` | window | 5 |
-| The last row and the selected row can be scrolled into view with the block | `ui_test.rs` | window | 5 |
-| Button: Tab order, Enter, Space, Return without Open in Browser, keys while focused, hidden sidebar, focus back when it goes | `ui_test.rs` | window | 5 |
+| A click on the block selects nothing and keeps the focused pane; it is not a drop target | `ui_test.rs` | window | 5 |
+| The block sits below the list; in a low window the list shrinks and the block keeps its height | `ui_test.rs` | window | 5 |
+| The last row and the selected row can be scrolled into view above the block | `ui_test.rs` | window | 5 |
+| Button: click and screen reader action, never a Tab stop, no click in a hidden sidebar, keys work after the dialog and after the panel goes | `ui_test.rs` | window | 5 |
 | 180 pixel sidebar: the text wraps and is not cut | `ui_test.rs` | window | 5 |
 | Confirmation: the count line for 0, 1 and 3; Cancel has the focus | `ui_test.rs` | window | 6 |
 | Remove checks again; no mark gives an immediate delete | `app.rs` | app | 6 |
@@ -579,9 +579,9 @@ The move rests on equal link text, so this runs on the owner's real feeds before
   With option A of question 1, the specification agent first removes the guid from the match rule.
 - Owner check: on a test home folder, export, import, connect, and look at one moved feed.
 
-### Step 5: `feat(slint): Show FreshRSS errors under the source header`
+### Step 5: `feat(slint): Show FreshRSS errors below the sidebar list`
 
-- Files: `sync/mod.rs`, `types.slint`, `feed_list.slint`, `app.rs`.
+- Files: `sync/mod.rs`, `types.slint`, `feed_list.slint`, `main.slint`, `app.rs`, `ui_state.rs`.
 - Spec move: the message block rules, the redirect rule and the empty list rule.
 - Owner check: Tailscale off; a changed API password; light and dark.
 
@@ -645,14 +645,11 @@ For the documentation agent.
   Its own stored articles are deleted, as when B is unsubscribed while A moves to the URL of B and is renamed.
   A renumbered list can give articles to the wrong feed, when two feeds have the same title.
 - **Dialog growth** in Slint is not checked.
-- **Rows of two heights** in the Slint `ListView` are not checked: scroll size, `ensure-row-visible`, and the button when its row scrolls out of view.
-  A row out of view can lose its button from the Tab order.
-- **No feeds at all:** the "No feeds yet" text can overlap two headers and a block in a short window.
+- **No feeds at all:** the "No feeds yet" text can overlap two headers in a short window, more so with the block below the list.
 - **A long mark session** during a send can use the 10 seconds, and the marks that are left are lost.
 - **Old read ids.**
   Read articles that `ot` selects, with a publish date older than 30 days, are asked for once after each start of the app.
   When `ot` excludes nothing, the first sync asks for every old read article.
-- **The message can be out of view** below a long Local list.
 - **Dialogs are separate windows**, and the main window stays usable behind them.
   On macOS the menu bar shows the app menu only while a dialog has focus.
 - **Not checked on Linux.**

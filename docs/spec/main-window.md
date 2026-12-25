@@ -50,7 +50,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The article list keeps its width, and the view takes the rest.
   The sidebar clips its rows to its width, so nothing draws outside it.
 - The state of a hidden sidebar applies at once, at the start of the animation.
-  Its rows, its splitter and its header take no click, no Tab focus and no key.
+  Its rows, its splitter, its header and its [message block](#message-block) take no click, no Tab focus and no key.
   The focus rules of Hiding the sidebar apply at once.
 - A toggle during the animation turns it back from the width it has.
 - Only the View item, Control+Alt+S and the Sidebar button animate.
@@ -86,6 +86,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It takes the keyboard focus from a toolbar button or a splitter, too.
   A right-click on an article row does not make the list the focused pane.
   The two header buttons and the Star button are the exception: a click on one does not change the focused pane, also while a header button is disabled.
+  So are the [message block](#message-block) and its button.
   The focus mark is the accent mixed half and half with the text color.
   It meets 3:1 on the pane colors.
 - A splitter has the slider role.
@@ -588,6 +589,55 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The drag also ends when a sidebar action reloads the rows: Mark All Read, a toggle of a folder or a source, a removal, a rename, Add Feed and an OPML import.
   After a scroll hid the dragged row and the drag ended outside a target, a press of the left button on a sidebar row ends the old drag state.
   Until then, no cut-title tooltip shows.
+
+### Message block
+
+The look is the block of [design B](../design/freshrss/README.md#design-b-a-block-under-the-header).
+Its place is not the one that the design draws.
+
+- After a FreshRSS sync that fails, a message block shows at the bottom of the sidebar, below the list.
+  It is a fixed panel outside the list, so it does not scroll.
+  In a low window the list shrinks, and the block keeps its height.
+  The causes are a sign-in error, a server error and an unreachable server.
+  The block goes at the next FreshRSS sync that succeeds.
+  It also shows while the source is collapsed, and goes when the source is removed.
+  The app keeps the error in memory only.
+  A sync that fails because the app cannot store the data keeps the last message.
+- A click on the block selects nothing, and does not change the focused pane.
+  The block is not a drop target.
+- The block has a heading and one sentence, by cause.
+  A certificate failure counts as an unreachable server.
+  An answer that is not from FreshRSS counts as a server error.
+
+  | Cause | Heading | Sentence in the block |
+  |---|---|---|
+  | Sign-in | Sign-in failed | Use File > Enter API Password. Your marks wait. |
+  | Server error | Server error | Error 500. Your marks wait for the next sync. |
+  | Unreachable | Server unreachable | Your marks wait for the next sync. |
+  | Certificate failure | Server unreachable | The certificate is not trusted. Your marks wait for the next sync. |
+  | Not a FreshRSS answer | Server error | No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait. |
+  | 503 | Server error | The server answered with error 503. Check that FreshRSS allows API access. Your marks wait. |
+  | Empty feed list | Server error | The server sent no feeds. R2S2 keeps your feeds. |
+
+  "500" stands for the status of the answer.
+- For a sign-in error, the block also has the button "Enter API Password…", which does what the menu item does.
+- The button is for the mouse and screen readers only: a click or the default action activates it.
+  It takes no keyboard focus, and it is not in the Tab order.
+  Keyboard users use File > Enter API Password.
+  A click on it changes neither the focused pane nor the keyboard focus.
+- The FreshRSS header has the accessible label "FreshRSS".
+  While the block shows, the accessible description of the header holds the unread count and the full sentence, such as
+  "57 unread. Sign-in failed. Choose File > Enter API Password. Your marks wait until then."
+
+  | Cause | Full sentence |
+  |---|---|
+  | Sign-in | Sign-in failed. Choose File > Enter API Password. Your marks wait until then. |
+  | Server error | The server answered with error 500. Your marks wait for the next sync. |
+  | Unreachable | R2S2 cannot reach the server. Your marks wait for the next sync. |
+  | Certificate failure | R2S2 cannot trust the server certificate. Your marks wait for the next sync. |
+  | Not a FreshRSS answer | No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait for the next sync. |
+  | 503 | The server answered with error 503. Check that FreshRSS allows API access. Your marks wait for the next sync. |
+  | Empty feed list | The server sent no feeds. R2S2 keeps your feeds. |
 
 ### Article list
 
@@ -1200,7 +1250,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Both go when the sync state is no longer running.
   The indicator takes no fixed width, so it clips no button at the minimum window width.
 - A sync error stays in the log.
-  The window shows no error.
+  The window shows no error, except the [message block](#message-block) after a failed FreshRSS sync.
 
 ### Saving a fetch
 
@@ -1411,65 +1461,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 The rules of the FreshRSS account and its sync are in [freshrss.md](freshrss.md).
 That file defines "FreshRSS sync" and "pending mark".
-The look of the dialogs and of the message block is [design B](../design/freshrss/README.md#design-b-a-block-under-the-header).
+The look of the Remove Source dialog is [design B](../design/freshrss/README.md#design-b-a-block-under-the-header).
 The texts are in the rules here.
 Where the design differs from a rule here, the rule holds.
-
-### Sidebar
-
-- **Not built** After a FreshRSS sync that fails, a message block shows under the FreshRSS source header.
-  The causes are a sign-in error, a server error and an unreachable server.
-  The block goes at the next FreshRSS sync that succeeds.
-  It also shows while the source is collapsed.
-  This changes the Behavior > Sync status lines "A sync error stays in the log." and "The window shows no error.", for these errors.
-  It also changes the Behavior > Sidebar line "Starred, source, folder and feed rows are 32 pixels apart, and the list starts 6 pixels below the header."
-- **Not built** The block is not a row: selection, key steps and drags skip it.
-- **Not built** The block has a heading and one sentence, by cause.
-  A certificate failure counts as an unreachable server.
-  An answer that is not from FreshRSS counts as a server error.
-
-  | Cause | Heading | Sentence in the block |
-  |---|---|---|
-  | Sign-in | Sign-in failed | Use File > Enter API Password. Your marks wait. |
-  | Server error | Server error | Error 500. Your marks wait for the next sync. |
-  | Unreachable | Server unreachable | Your marks wait for the next sync. |
-  | Certificate failure | Server unreachable | The certificate is not trusted. Your marks wait for the next sync. |
-  | Not a FreshRSS answer | Server error | No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait. |
-  | 503 | Server error | The server answered with error 503. Check that FreshRSS allows API access. Your marks wait. |
-  | Empty feed list | Server error | The server sent no feeds. R2S2 keeps your feeds. |
-
-  "500" stands for the status of the answer.
-- **Not built** For a sign-in error, the block also has the button "Enter API Password…", which does what the menu item does.
-  The button is a Tab stop, after the key scope that holds the panes and before Mark All Read.
-  This changes the Behavior > Toolbar line that starts "Then it moves to the key scope that holds the panes".
-- **Not built** The block button follows the header button rules for keys, Return and the focused pane.
-  It sits inside the key scope, and the keys of the key scope work while it has focus.
-  Enter, Space and Return on it activate it only, so Return does not run Open in Browser.
-  A click on it does not change the focused pane.
-  This changes the Behavior > Layout lines "A click anywhere in the sidebar or the article list makes that pane the focused pane."
-  and "The two header buttons and the Star button are the exception: a click on one does not change the focused pane, also while a header button is disabled."
-  It also changes the Behavior > Toolbar lines "The toolbar, the header buttons and the Star button sit inside the key scope.",
-  "N, L, J, K and the arrow keys work while a toolbar button, a header button or the Star button has focus.",
-  "N, L, O, S and U also work while a splitter has focus."
-  and "Return on a focused toolbar button, header button or Star button activates that button only, and does not run Open in Browser."
-- **Not built** While the sidebar is hidden, the block button takes no click and no Tab focus.
-  When the sidebar hides or the block goes while the button has focus, the keyboard focus goes back to the key scope.
-  The pane that last had focus then keeps working, except as the Layout rules of Hiding the sidebar say.
-  This changes the Behavior > Layout line "Its rows, its splitter and its header take no click, no Tab focus and no key."
-  It also changes the Behavior > Toolbar line "A focused toolbar button or header button that becomes disabled gives the keyboard focus back to the key scope."
-- **Not built** The FreshRSS header has the accessible label "FreshRSS".
-  While the block shows, the accessible description of the header holds the unread count and the full sentence, such as
-  "57 unread. Sign-in failed. Choose File > Enter API Password. Your marks wait until then."
-
-  | Cause | Full sentence |
-  |---|---|
-  | Sign-in | Sign-in failed. Choose File > Enter API Password. Your marks wait until then. |
-  | Server error | The server answered with error 500. Your marks wait for the next sync. |
-  | Unreachable | R2S2 cannot reach the server. Your marks wait for the next sync. |
-  | Certificate failure | R2S2 cannot trust the server certificate. Your marks wait for the next sync. |
-  | Not a FreshRSS answer | No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait for the next sync. |
-  | 503 | The server answered with error 503. Check that FreshRSS allows API access. Your marks wait for the next sync. |
-  | Empty feed list | The server sent no feeds. R2S2 keeps your feeds. |
 
 ### Remove Source
 
