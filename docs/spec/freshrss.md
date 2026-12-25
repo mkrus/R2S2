@@ -15,6 +15,11 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
 ### Client and login
 
 - **Not built** The app talks to FreshRSS over the Google Reader API.
+- **Not built** The app follows a redirect from the server address only to the same host, and never from `https` to `http`.
+  The same host on another port counts as the same host.
+  Every other redirect fails.
+  A refused redirect counts as an answer that is not from FreshRSS.
+  The dialogs and the message block show the [main-window.md](main-window.md#planned) texts for no FreshRSS API.
 - **Not built** The app keeps the sign-in token in its SQLite database.
   It does not store the API password.
   This changes the [main-window.md](main-window.md#database) Database lines "The database has schema version 4." and "When the app opens a database with an older version, it updates the database step by step to version 4."
@@ -28,6 +33,7 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
   A feed that goes to FreshRSS leaves the Local source.
 - **Not built** When a FreshRSS sync finds a server feed whose URL is in the Local source, that Local feed becomes the FreshRSS feed.
   It keeps its articles.
+  The two URLs must be exactly the same text.
 - **Not built** For such a feed, the app matches each Local article with a server article by its link, else by its guid.
   A matched pair is one article.
   The app keeps the Local article, and it takes the identity of the server article.
@@ -43,6 +49,11 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
   This changes the [main-window.md](main-window.md#sidebar) Sidebar lines "The sync does not write a feed's folder, so a sync keeps the move, and so does a restart." and "Folders still come only from OPML import, and the app has no New Folder action."
 - **Not built** A feed that is unsubscribed on the server is deleted from the app at the next FreshRSS sync, as Remove Feed does.
   Its starred articles go too, with no confirmation.
+- **Not built** A feed list that fails or is incomplete deletes no feed.
+- **Not built** An empty feed list while the app has FreshRSS feeds counts as a failed FreshRSS sync.
+  It deletes nothing, and the message block shows a server error.
+  This limits the rule above that starts "A feed that is unsubscribed on the server is deleted from the app".
+- **Not built** The feeds of the server category "Uncategorized" show in "Unfiled" of the FreshRSS source.
 
 ### Feed icons
 
@@ -82,6 +93,9 @@ The other lines of that section hold for them.
   This changes the [main-window.md](main-window.md#sync-status) Sync status lines "A sync is each fetch run of the sync loop." and "The runs are the first refresh at start, the timed refresh, Refresh All, Refresh Feed, and the fetch of a newly added feed (`SyncCommand::AddFeed`)."
 - **Not built** A FreshRSS sync brings all unread articles, all starred articles, and the read articles published in the last 30 days.
 - **Not built** The app keeps its copy of an article that the server purges.
+- **Not built** A FreshRSS sync does not fetch again an article that the app already stores.
+  So a later change of its title or content on the server does not reach the app.
+  The read state and starred state rules hold for it.
 - **Not built** After a FreshRSS sync, each stored FreshRSS article with a server copy has the read state and the starred state of the server.
   This holds for every such article, also one older than the 30 days.
   An article with a pending mark keeps the state of the mark.

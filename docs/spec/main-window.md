@@ -1414,6 +1414,7 @@ Where the design differs from a rule here, the rule holds.
   | Certificate failure | Server unreachable | The certificate is not trusted. Your marks wait for the next sync. |
   | Not a FreshRSS answer | Server error | No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait. |
   | 503 | Server error | The server answered with error 503. Check that FreshRSS allows API access. Your marks wait. |
+  | Empty feed list | Server error | The server sent no feeds. R2S2 keeps your feeds. |
 
   "500" stands for the status of the answer.
 - **Not built** For a sign-in error, the block also has the button "Enter API Password…", which does what the menu item does.
@@ -1446,6 +1447,7 @@ Where the design differs from a rule here, the rule holds.
   | Certificate failure | R2S2 cannot trust the server certificate. Your marks wait for the next sync. |
   | Not a FreshRSS answer | No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait for the next sync. |
   | 503 | The server answered with error 503. Check that FreshRSS allows API access. Your marks wait for the next sync. |
+  | Empty feed list | The server sent no feeds. R2S2 keeps your feeds. |
 
 ### Starred list
 
