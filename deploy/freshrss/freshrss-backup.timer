@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up the FreshRSS data each night
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+# A run that the server missed starts after the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

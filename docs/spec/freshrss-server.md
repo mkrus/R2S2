@@ -5,7 +5,9 @@ Code: `deploy/freshrss/`.
 
 ## Behavior
 
-The repo has no deployment files.
+- The deployment files and a runbook are in `deploy/freshrss/`.
+- Those files hold no secret, no tailnet name and no IP address except `127.0.0.1`,
+  because the repo is public.
 
 ## Planned
 
@@ -31,8 +33,6 @@ The app side is in [freshrss.md](freshrss.md).
 
 ### Files and runbook
 
-- **Not built** The deployment files and a runbook are in `deploy/freshrss/`.
-- **Not built** Those files hold no secret, no tailnet name and no IP address, because the repo is public.
 - **Not built** An agent runs the deployment over ssh, and the owner approves each step.
 
 ### Backups and updates

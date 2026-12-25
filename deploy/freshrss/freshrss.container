@@ -1,0 +1,24 @@
+[Unit]
+Description=FreshRSS
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=docker.io/freshrss/freshrss:1.31.1
+ContainerName=freshrss
+# Only Tailscale Serve reaches the port.
+PublishPort=127.0.0.1:8081:80
+Volume=/srv/freshrss/data:/var/www/FreshRSS/data
+Environment=CRON_MIN=*/15
+# 0 makes the image ignore the client address that a proxy sends.
+Environment=TRUSTED_PROXY=0
+
+[Service]
+Restart=always
+# The server has no swap.
+MemoryMax=512M
+# The first start pulls the image.
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target
