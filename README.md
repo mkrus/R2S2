@@ -130,6 +130,13 @@ The log can hold the query string of an image address.
 A feed, a home page or an article can point the app at an address on your own network or machine.
 The app fetches that address.
 
+## FreshRSS server
+
+`deploy/freshrss/` holds the files of the owner's FreshRSS server.
+The server is reachable over Tailscale only.
+Its runbook is [deploy/freshrss/README.md](deploy/freshrss/README.md).
+R2S2 cannot sync with it yet.
+
 ## Keyboard
 
 | Key | Action |

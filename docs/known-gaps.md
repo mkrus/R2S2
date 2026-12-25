@@ -227,3 +227,10 @@ Each gap below is known and open.
 - No test sees a drawing that changed without a new `R2S2.icns`, because `iconutil` is a macOS tool.
 - The edge of the dark tile has a low contrast against a dark background.
   It is 1.90 to 1 at the top and 1.16 to 1 at the bottom (`docs/design/app-icon/README.md`).
+
+## FreshRSS server
+
+- The backups of the server stay on the same host.
+  A lost disk loses the server data.
+- The check for a newer FreshRSS version is manual.
+  The runbook asks for it once each month.
