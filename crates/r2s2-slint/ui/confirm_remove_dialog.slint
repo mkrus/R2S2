@@ -1,17 +1,6 @@
 import { Button, Palette, StandardButton } from "std-widgets.slint";
 
-// Dialog takes its buttons as direct children, so each button sits in its own key scope.
-// This lets Escape reach the dialog from whichever button has the focus.
-component EscapeScope inherits FocusScope {
-    callback escaped();
-
-    KeyBinding {
-        keys: @keys(Escape);
-        activated => {
-            root.escaped();
-        }
-    }
-}
+import { EscapeScope } from "common.slint";
 
 export component ConfirmRemoveDialog inherits Dialog {
     title: root.heading;

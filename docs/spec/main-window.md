@@ -132,7 +132,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - The window uses Slint's `MenuBar`, with four menus: File, Edit, View and Article.
   On macOS it is the native menu bar.
-- File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O) and Quit (Control+Q).
+- File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O), Export OPML…, a separator and Quit (Control+Q).
+  Export OPML… has no shortcut key.
   Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed, Move to Folder and Remove Source.
 - Move to Folder is a submenu in the Edit menu, and also in the context menu of a feed row.
@@ -185,9 +186,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   No new shortcut takes a key that the Behavior > Keyboard section already uses.
 - Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled.
   So are the sidebar item and the images item.
+- Export OPML is disabled while the Local source has no feed.
 - The Edit items stay enabled while the sidebar is hidden.
 - A menu item is disabled while its action cannot run.
-- A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML… and Rename Folder….
+- A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML…, Export OPML… and Rename Folder….
   Remove Feed and Remove Source have none, because a confirmation asks for no input.
 
 ### Toolbar
@@ -196,7 +198,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The toolbar has six icon-only buttons, in this order.
   They are Sidebar, Add Feed, Refresh All, Refresh Feed, Next Unread and Open in Browser.
   Mark All Read is a header button of the article list, as the Layout section says.
-  Import OPML, Quit, Rename Folder, Remove Feed, Move to Folder and Remove Source are in the menus only.
+  Import OPML, Export OPML, Quit, Rename Folder, Remove Feed, Move to Folder and Remove Source are in the menus only.
   The context menu of a sidebar row keeps the removal, rename and Move to Folder items.
   The context menu of an article row has its own items.
 - Open in Browser is in the toolbar, in the Article menu, in the title of the article view and in the context menu of an article row only.
@@ -242,7 +244,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Actions
 
 - The menus, the toolbar, the list header and the context menu of an article row offer only these actions.
-  Add Feed, Import OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Copy Article URL, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle, the images toggle and Reset Pane Widths.
+  Add Feed, Import OPML, Export OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Copy Article URL, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle, the images toggle and Reset Pane Widths.
   Search is not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
@@ -1044,6 +1046,22 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   While a toolbar button, a header button or the Star button has focus, Left Arrow and Right Arrow move the pane focus.
   On a focused splitter they move the splitter.
 
+### OPML
+
+- "Export OPML…" asks for a file, and writes an OPML file that holds each feed of the Local source, in its folder.
+  A feed with no folder is at the top level, and a folder with no feed is left out.
+  The owner imports that file in the FreshRSS web page, to move the feeds to the server.
+- The app writes a temporary file in the folder of the target, and renames it.
+  A file that it replaces keeps its permissions.
+  When "Export OPML…" cannot write its file, the app says "R2S2 could not save the OPML file." with the reason from the system.
+  It says so in a small dialog with a "Done" button.
+  Done has the focus, and Escape closes the dialog.
+  A file that was there before stays as it was.
+- Import OPML decodes the XML entities in attribute values, such as `&amp;` in a feed URL.
+  It decodes each value once.
+  So a file from "Export OPML…" imports with the same URLs and folder names.
+  A URL that is already stored with an entity stays as it is.
+
 ### Refresh
 
 - The sync loop refreshes every feed at start and every 15 minutes.
@@ -1300,20 +1318,14 @@ Where the design differs from a rule here, the rule holds.
 
 ### Menu bar and actions
 
-- **Not built** File also has "Add FreshRSS Account…", "Export OPML…" and "Enter API Password…".
-  This changes the Behavior > Menu bar line "File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O) and Quit (Control+Q)."
-  It also changes the line "A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML… and Rename Folder…."
+- **Not built** File also has "Add FreshRSS Account…" and "Enter API Password…".
+  This changes the Behavior > Menu bar line "File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O), Export OPML…, a separator and Quit (Control+Q)."
+  It also changes the line "A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML…, Export OPML… and Rename Folder…."
 - **Not built** The File menu holds, in this order: "Add Feed…", "Import OPML…", "Export OPML…", a separator,
   "Add FreshRSS Account…", "Enter API Password…", a separator, and "Quit".
 - **Not built** The context menu of the FreshRSS source header holds "Enter API Password…", a separator, and "Remove Source".
 - **Not built** "Add FreshRSS Account…" opens the dialog below.
   It is disabled while an account exists.
-- **Not built** "Export OPML…" writes an OPML file that holds each feed of the Local source, in its folder.
-  The owner imports that file in the FreshRSS web page, to move the feeds to the server.
-  The item is disabled while the Local source has no feed.
-- **Not built** When "Export OPML…" cannot write its file, the app says "R2S2 could not save the OPML file." with the reason from the system.
-  It says so in a small dialog with a "Done" button.
-  A file that was there before stays as it was.
 - **Not built** "Enter API Password…" opens the Enter API Password dialog below, which signs in again.
   The app saves the new sign-in only when it succeeds.
   The local data and the pending marks stay.
@@ -1322,9 +1334,6 @@ Where the design differs from a rule here, the rule holds.
 - **Not built** Add Feed and Import OPML always put new feeds in the Local source.
   With a selection in the FreshRSS source, Add Feed puts a new feed in "Unfiled" of the Local source.
   This changes the Behavior > Refresh line "With nothing selected, or with the Starred row, a source or the \"Unfiled\" folder selected, the feed goes to \"Unfiled\"."
-- **Not built** Import OPML decodes the XML entities in attribute values, such as `&amp;` in a feed URL.
-  So a file from "Export OPML…" imports with the same URLs and folder names.
-  A URL that is already stored with an entity stays as it is.
 - **Not built** Add Feed with a URL that is already in the FreshRSS source selects that feed.
   It adds nothing, and fetches nothing from the site of the feed.
   This changes the Behavior > Refresh line "Such a feed keeps its folder, and Add Feed fetches it again."
@@ -1335,7 +1344,7 @@ Where the design differs from a rule here, the rule holds.
   It also changes the Behavior > Sidebar line "A feed row can be dragged onto a folder, to move the feed to that folder."
 - **Not built** Refresh All and Refresh Feed on a FreshRSS feed run a FreshRSS sync.
   The app cannot make the server fetch a feed.
-- **Not built** Add FreshRSS Account, Export OPML and Enter API Password join the list in the Behavior > Actions line that starts "The menus, the toolbar, the list header and the context menu of an article row offer only these actions."
+- **Not built** Add FreshRSS Account and Enter API Password join the list in the Behavior > Actions line that starts "The menus, the toolbar, the list header and the context menu of an article row offer only these actions."
 
 ### Add FreshRSS Account dialog
 

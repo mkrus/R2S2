@@ -1547,6 +1547,7 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
         }
     }
 

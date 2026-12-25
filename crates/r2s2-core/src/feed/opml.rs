@@ -1,3 +1,5 @@
+use crate::model::{Feed, Folder, LOCAL_SOURCE_ID};
+
 /// A folder parsed from an OPML file, containing zero or more feed URLs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpmlFolder {
@@ -65,12 +67,116 @@ pub fn parse_opml(xml: &str) -> Vec<OpmlFolder> {
     folders
 }
 
+/// Write the Local feeds as an OPML document, each in its folder.
+///
+/// Feeds with no folder go at the top level, and a folder with no feed is left out.
+/// Each outline is on its own line, as `parse_opml` needs.
+pub fn write_opml(folders: &[Folder], feeds: &[Feed]) -> String {
+    let local: Vec<&Feed> = feeds.iter().filter(|f| f.source_id == LOCAL_SOURCE_ID).collect();
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n<head>\n<title>R2S2</title>\n</head>\n<body>\n",
+    );
+    for folder in folders {
+        let inside: Vec<_> = local.iter().filter(|f| f.folder_id == Some(folder.id)).collect();
+        if inside.is_empty() {
+            continue;
+        }
+        xml.push_str(&format!("<outline text=\"{}\">\n", escape(&folder.name)));
+        for feed in inside {
+            write_feed(&mut xml, feed);
+        }
+        xml.push_str("</outline>\n");
+    }
+    for feed in &local {
+        if !folders.iter().any(|folder| feed.folder_id == Some(folder.id)) {
+            write_feed(&mut xml, feed);
+        }
+    }
+    xml.push_str("</body>\n</opml>\n");
+    xml
+}
+
+fn write_feed(xml: &mut String, feed: &Feed) {
+    let title = feed.title.as_deref().unwrap_or(&feed.url);
+    xml.push_str(&format!(
+        "<outline type=\"rss\" text=\"{}\" xmlUrl=\"{}\"/>\n",
+        escape(title),
+        escape(&feed.url)
+    ));
+}
+
+/// Escape an attribute value, so that it stays on one line.
+fn escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' => out.push_str("&#9;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            // XML allows no other such character, not even as a reference.
+            c if !xml_allows(c) => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether an XML 1.0 document can hold the character.
+fn xml_allows(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
+}
+
+/// Replace each XML entity and character reference with its character, in one pass.
+/// Any other `&` stays as it is.
+fn decode_entities(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let (c, len) = entity(rest).unwrap_or(('&', 1));
+        out.push(c);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The character of the entity at the start of `text`, and the length of the entity.
+fn entity(text: &str) -> Option<(char, usize)> {
+    let end = text.find(';')?;
+    let c = match &text[1..end] {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        name => {
+            let number = name.strip_prefix('#')?;
+            let (digits, radix) = match number.strip_prefix('x') {
+                Some(hex) => (hex, 16),
+                None => (number, 10),
+            };
+            // `from_str_radix` also takes a sign.
+            if !digits.chars().all(|c| c.is_digit(radix)) {
+                return None;
+            }
+            char::from_u32(u32::from_str_radix(digits, radix).ok()?).filter(|&c| xml_allows(c))?
+        }
+    };
+    Some((c, end + 1))
+}
+
 /// Extract the value of a named attribute from an XML tag string.
 fn attr(tag: &str, name: &str) -> Option<String> {
     let needle = format!("{name}=\"");
     let start = tag.find(&needle)? + needle.len();
     let end = tag[start..].find('"')? + start;
-    Some(tag[start..end].to_string())
+    Some(decode_entities(&tag[start..end]))
 }
 
 #[cfg(test)]
@@ -141,5 +247,86 @@ mod tests {
     #[test]
     fn empty_opml_returns_empty() {
         assert!(parse_opml("<opml><body></body></opml>").is_empty());
+    }
+
+    fn folder(id: i64, source_id: i64, name: &str) -> Folder {
+        Folder { id, source_id, name: name.into(), position: 0 }
+    }
+
+    fn feed(source_id: i64, folder_id: Option<i64>, title: Option<&str>, url: &str) -> Feed {
+        Feed {
+            id: 0,
+            source_id,
+            folder_id,
+            url: url.into(),
+            title: title.map(Into::into),
+            site_url: None,
+            etag: None,
+            last_modified: None,
+            icon_attempted_at: None,
+            position: 0,
+        }
+    }
+
+    fn parsed(name: Option<&str>, urls: &[&str]) -> OpmlFolder {
+        OpmlFolder { name: name.map(Into::into), feed_urls: urls.iter().map(|u| u.to_string()).collect() }
+    }
+
+    #[test]
+    fn export_holds_each_local_feed_in_its_folder_and_no_other_feed() {
+        let folders = [folder(1, 1, "Tech"), folder(2, 1, "Empty"), folder(3, 2, "Remote")];
+        let feeds = [
+            feed(1, Some(1), Some("A"), "https://a.example/feed"),
+            feed(1, None, None, "https://b.example/feed"),
+            feed(2, Some(3), Some("C"), "https://c.example/feed"),
+            feed(2, None, Some("D"), "https://d.example/feed"),
+            feed(1, Some(1), Some("E"), "https://e.example/feed"),
+        ];
+        let xml = write_opml(&folders, &feeds);
+        assert_eq!(
+            parse_opml(&xml),
+            [
+                parsed(Some("Tech"), &["https://a.example/feed", "https://e.example/feed"]),
+                parsed(None, &["https://b.example/feed"]),
+            ]
+        );
+        assert!(!xml.contains("Empty") && !xml.contains("Remote"), "{xml}");
+        assert!(xml.contains(r#"text="https://b.example/feed""#), "a feed with no title: {xml}");
+    }
+
+    #[test]
+    fn export_and_import_keep_special_characters() {
+        let name = "R&D <\"new\"> d'été 日本 &amp;\nnext";
+        let url = "https://example.com/ü?a=1&b=<2>&c=\"3\"&d=&amp;";
+        let folders = [folder(1, 1, name)];
+        let feeds = [feed(1, Some(1), Some("x\"/> <outline"), url)];
+        let xml = write_opml(&folders, &feeds);
+        assert_eq!(parse_opml(&xml), [parsed(Some(name), &[url])]);
+        assert!(xml.contains("R&amp;D &lt;&quot;new&quot;&gt;"), "{xml}");
+    }
+
+    #[test]
+    fn export_drops_characters_that_xml_does_not_allow() {
+        let folders = [folder(1, 1, "a\u{1}b\u{fffe}c\u{ffff}d")];
+        let feeds = [feed(1, Some(1), None, "https://a.example/feed")];
+        assert!(write_opml(&folders, &feeds).contains(r#"text="abcd""#));
+    }
+
+    #[test]
+    fn import_keeps_a_bad_numeric_reference_as_written() {
+        let decoded = |value: &str| attr(&format!("<outline text=\"{value}\"/>"), "text").unwrap();
+        for bad in ["&#+38;", "&#x+26;", "&#-38;", "&#0;", "&#1;", "&#x1F;", "&#xD800;", "&#xFFFE;", "&#65535;"] {
+            assert_eq!(decoded(bad), bad);
+        }
+        assert_eq!(decoded("&#9;&#10;&#13;&#xFFFD;&#x10000;"), "\t\n\r\u{fffd}\u{10000}");
+    }
+
+    #[test]
+    fn import_decodes_each_entity_once() {
+        let decoded = |value: &str| attr(&format!("<outline text=\"{value}\"/>"), "text").unwrap();
+        assert_eq!(decoded("&amp;amp;"), "&amp;");
+        assert_eq!(decoded("&lt;&gt;&quot;&apos;&#38;&#x26;&#xe9;&#233;"), "<>\"'&&éé");
+        assert_eq!(decoded("a&b &copy; &#; &#xZ; &#1114112; & ;"), "a&b &copy; &#; &#xZ; &#1114112; & ;");
+        assert_eq!(decoded("?a=1&b=2&amp;c=3&"), "?a=1&b=2&c=3&");
     }
 }

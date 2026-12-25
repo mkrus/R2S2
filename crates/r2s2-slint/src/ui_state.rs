@@ -112,6 +112,7 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_refresh_all_action(window_action(a.refresh_all));
     window.set_refresh_feed_action(window_action(a.refresh_feed));
     window.set_unread_filter_action(window_action(a.toggle_unread_filter));
+    window.set_export_opml_action(window_action(a.export_opml));
     let t = &ui.tooltips;
     window.set_toolbar_tips(ToolbarTips {
         refresh_all: tip_text(&t.refresh_all),
@@ -193,6 +194,7 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
         };
         apply(&window, &ui(inputs.clone()));
         assert!(window.get_sync_running());
@@ -219,6 +221,7 @@ mod tests {
                 article_link_ok: false,
                 open_unread_below: false,
                 open_feed_unread: false,
+                local_has_feed: false,
             }),
         );
 
@@ -248,6 +251,7 @@ mod tests {
             article_link_ok: false,
             open_unread_below,
             open_feed_unread: false,
+            local_has_feed: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -272,6 +276,7 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
         };
 
         apply(&window, &ui(inputs(Some(3))));
@@ -296,6 +301,7 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread,
+            local_has_feed: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -320,6 +326,7 @@ mod tests {
             article_link_ok,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -344,6 +351,7 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
         };
         assert!(!window.get_unread_only());
 
@@ -391,6 +399,7 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
         };
 
         assert_eq!(
@@ -418,6 +427,7 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
         };
 
         apply(&window, &ui(inputs));

@@ -20,6 +20,8 @@ pub struct ActionInputs {
     pub open_unread_below: bool,
     /// True when the open article has a feed with an unread article.
     pub open_feed_unread: bool,
+    /// True when the Local source has a feed.
+    pub local_has_feed: bool,
 }
 
 /// Whether an action can run, and why not.
@@ -64,6 +66,7 @@ pub struct Actions {
     pub refresh_all: ActionState,
     pub refresh_feed: ActionState,
     pub toggle_unread_filter: ActionState,
+    pub export_opml: ActionState,
 }
 
 const SYNC_RUNNING: &str = "A sync is running.";
@@ -110,6 +113,7 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
             *selection == Selection::None,
             "Select a feed, folder or source first.",
         ),
+        export_opml: ActionState::when(inputs.local_has_feed),
     }
 }
 
@@ -128,6 +132,7 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
         }
     }
 
@@ -177,6 +182,7 @@ mod tests {
             article_link_ok: _,
             open_unread_below: _,
             open_feed_unread: _,
+            local_has_feed: _,
         } = inputs();
         let on = actions(&with_selection(Selection::Feed(1)));
         assert!(on.remove_feed.enabled);
@@ -341,6 +347,13 @@ mod tests {
         ] {
             assert_eq!(move_feed(selection.clone()), ActionState { enabled: false, reason: "" }, "{selection:?}");
         }
+    }
+
+    #[test]
+    fn export_opml_needs_a_local_feed_and_gives_no_reason() {
+        assert_eq!(actions(&inputs()).export_opml, ActionState { enabled: false, reason: "" });
+        let on = actions(&ActionInputs { local_has_feed: true, ..inputs() }).export_opml;
+        assert_eq!(on, ActionState { enabled: true, reason: "" });
     }
 
     #[test]

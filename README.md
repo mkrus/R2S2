@@ -10,7 +10,7 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
 ## Features
 
 - Reads RSS, Atom and JSON feeds.
-- Groups feeds in folders, and imports OPML files.
+- Groups feeds in folders, and imports OPML files, and exports the Local feeds as one.
 - Moves a feed to another folder of its source, by dragging its row onto a folder, or with Move to Folder in the Edit menu and in the context menu of a feed.
 - Shows three panes: the sidebar with folders and feeds, the article list, and the article view.
 - Stars the open article with the Star button in the article view, the Article menu, or S.

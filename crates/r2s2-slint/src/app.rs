@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -19,6 +20,7 @@ use r2s2_core::article_images::{
 use r2s2_core::db::SqliteStore;
 use r2s2_core::feed::fetcher::HttpFetcher;
 use r2s2_core::feed::icon::HttpIconFetcher;
+use r2s2_core::feed::opml::write_opml;
 use r2s2_core::feed::parser::redacted;
 use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
 use r2s2_core::model::{Article, Feed, Selection, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
@@ -29,8 +31,8 @@ use crate::layout::{self, PaneLayout};
 use crate::rich_text;
 use crate::ui_state::{self, PaneTexts};
 use crate::{
-    AddFeedDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, FeedListItem, MoveTarget, PaneWidths,
-    RenameFolderDialog, SidebarKind,
+    AddFeedDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, FeedListItem, MessageDialog, MoveTarget,
+    PaneWidths, RenameFolderDialog, SidebarKind,
 };
 
 /// Apply an update from the sync loop, then copy the app state to the window.
@@ -436,6 +438,12 @@ impl AppState {
             article_link_ok: open_link.is_some_and(is_web_link),
             open_unread_below: self.open_unread_below(),
             open_feed_unread: self.open_feed_unread(),
+            local_has_feed: self
+                .source_states
+                .iter()
+                .filter(|ss| ss.source.id == LOCAL_SOURCE_ID)
+                .flat_map(|ss| &ss.folder_states)
+                .any(|fs| !fs.feeds.is_empty()),
         }
     }
 
@@ -1537,6 +1545,55 @@ fn import_opml_in_window(state: &RefCell<AppState>, window: &AppWindow, xml: &st
     s.import_opml(xml);
     window.invoke_cancel_drag();
     ui_state::refresh(window, &s);
+}
+
+/// Write a file through a temporary file in its folder.
+/// A failure leaves a file that was there before as it was.
+fn replace_file(path: &Path, contents: &str) -> io::Result<()> {
+    let nanos = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let temporary = path.with_file_name(format!(".r2s2-{}-{nanos}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&temporary)?;
+    let written = copy_permissions(path, &file)
+        .and_then(|()| file.write_all(contents.as_bytes()))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err()
+        && let Err(e) = std::fs::remove_file(&temporary)
+    {
+        log::warn!("replace_file: remove the temporary file: {e}");
+    }
+    written
+}
+
+/// Give `file` the permissions of the file at `path`, if there is one.
+fn copy_permissions(path: &Path, file: &std::fs::File) -> io::Result<()> {
+    match std::fs::metadata(path) {
+        Ok(old) => file.set_permissions(old.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Write the Local feeds to an OPML file.
+fn export_opml(store: &SqliteStore, path: &Path) -> anyhow::Result<()> {
+    let xml = write_opml(&store.get_folders()?, &store.get_feeds()?);
+    Ok(replace_file(path, &xml)?)
+}
+
+type MessageDialogHolder = Rc<RefCell<Option<MessageDialog>>>;
+
+/// Export to the chosen file, and show a dialog when that fails.
+fn export_opml_in_window(state: &RefCell<AppState>, window: &AppWindow, holder: &MessageDialogHolder, path: &Path) {
+    let Err(e) = export_opml(&state.borrow().store, path) else { return };
+    log::warn!("export_opml: {e:#}");
+    let Ok(dialog) = MessageDialog::new() else { return };
+    dialog.set_heading("R2S2 could not save the OPML file.".into());
+    dialog.set_detail(format!("{e:#}").into());
+    dialog.show().ok();
+    center_dialog_on_parent(window, &dialog, 380.0, 150.0);
+    if let Some(old) = holder.borrow_mut().replace(dialog) {
+        old.hide().ok();
+    }
 }
 
 /// What a removal dialog removes.
@@ -3338,6 +3395,31 @@ pub fn run() -> anyhow::Result<()> {
 
                 if let Some(win) = window_weak.upgrade() {
                     import_opml_in_window(&state, &win, &xml);
+                }
+            }).ok();
+        }
+    });
+
+    let export_message: MessageDialogHolder = Rc::new(RefCell::new(None));
+
+    window.on_export_opml({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let state = state.clone();
+            let window_weak = window_weak.clone();
+            let export_message = export_message.clone();
+            slint::spawn_local(async move {
+                let Some(file) = rfd::AsyncFileDialog::new()
+                    .set_title("Export OPML")
+                    .add_filter("OPML", &["opml"])
+                    .set_file_name("R2S2.opml")
+                    .save_file()
+                    .await
+                else { return };
+
+                if let Some(win) = window_weak.upgrade() {
+                    export_opml_in_window(&state, &win, &export_message, file.path());
                 }
             }).ok();
         }
@@ -6385,6 +6467,177 @@ mod tests {
         assert_eq!(s.selected_article, Some(b1));
     }
 
+    // ── Export OPML ───────────────────────────────────────────────────────────
+
+    /// A folder for one test, removed at its end.
+    fn export_folder() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn file_names(folder: &Path) -> Vec<String> {
+        std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
+    #[test]
+    fn export_writes_the_local_feeds_and_replaces_an_old_file() {
+        let state = RefCell::new(test_state());
+        two_unfiled_sources(&mut state.borrow_mut());
+        let folder = export_folder();
+        let path = folder.path().join("feeds.opml");
+        std::fs::write(&path, "old").unwrap();
+        let window = crate::ui_test::new_window();
+        let holder = MessageDialogHolder::default();
+
+        export_opml_in_window(&state, &window, &holder, &path);
+
+        let xml = std::fs::read_to_string(&path).unwrap();
+        assert!(xml.contains("https://a.example/feed"), "{xml}");
+        assert!(!xml.contains("https://b.example/feed"), "a feed of another source: {xml}");
+        assert_eq!(file_names(folder.path()), ["feeds.opml"]);
+        assert!(holder.borrow().is_none(), "no dialog after a good export");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_export_leaves_the_old_file_and_shows_the_reason() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = RefCell::new(test_state());
+        let folder = export_folder();
+        let path = folder.path().join("feeds.opml");
+        std::fs::write(&path, "old").unwrap();
+        let set_mode = |mode| std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        let window = crate::ui_test::new_window();
+        let holder = MessageDialogHolder::default();
+
+        set_mode(0o555);
+        export_opml_in_window(&state, &window, &holder, &path);
+        set_mode(0o755);
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        let holder = holder.borrow();
+        let dialog = holder.as_ref().expect("the dialog opens");
+        assert!(dialog.window().is_visible());
+        assert_eq!(dialog.get_heading(), "R2S2 could not save the OPML file.");
+        assert!(dialog.get_detail().contains("Permission denied"), "{}", dialog.get_detail());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_keeps_the_permissions_of_the_old_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = export_folder();
+        let path = folder.path().join("feeds.opml");
+        std::fs::write(&path, "old").unwrap();
+        for mode in [0o600, 0o664] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+
+            replace_file(&path, "new").unwrap();
+
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, mode);
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_store_error_shows_its_cause() {
+        let state = RefCell::new(test_state());
+        let folder = export_folder();
+        let database = folder.path().join("test.db");
+        state.borrow_mut().store = SqliteStore::open(&database).unwrap();
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch("ALTER TABLE folders RENAME TO gone")
+            .unwrap();
+        let window = crate::ui_test::new_window();
+        let holder = MessageDialogHolder::default();
+
+        export_opml_in_window(&state, &window, &holder, &folder.path().join("feeds.opml"));
+
+        let detail = holder.borrow().as_ref().expect("the dialog opens").get_detail();
+        assert!(detail.starts_with("collect folders: no such table"), "{detail}");
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
+        let folder = export_folder();
+        let path = folder.path().join("feeds.opml");
+        std::fs::create_dir_all(path.join("inside")).unwrap();
+
+        assert!(replace_file(&path, "new").is_err());
+
+        assert_eq!(file_names(folder.path()), ["feeds.opml"]);
+    }
+
+    #[test]
+    fn done_and_escape_close_the_export_message() {
+        let state = RefCell::new(test_state());
+        let folder = export_folder();
+        let path = folder.path().join("missing").join("feeds.opml");
+        let window = crate::ui_test::new_window();
+        let holder = MessageDialogHolder::default();
+        let open = || {
+            export_opml_in_window(&state, &window, &holder, &path);
+            let holder = holder.borrow();
+            let dialog = holder.as_ref().expect("the dialog opens");
+            dialog.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+            assert!(dialog.get_done_has_focus());
+            dialog.clone_strong()
+        };
+
+        let dialog = open();
+        i_slint_backend_testing::ElementQuery::from_root(&dialog)
+            .match_accessible_label("Done")
+            .find_first()
+            .expect("a Done button")
+            .invoke_accessible_default_action();
+        assert!(!dialog.window().is_visible());
+
+        let dialog = open();
+        let escape: SharedString = slint::platform::Key::Escape.into();
+        dialog.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: escape });
+        assert!(!dialog.window().is_visible());
+    }
+
+    #[test]
+    fn export_is_enabled_only_while_the_local_source_has_a_feed() {
+        let fixture = menu_fixture(test_state());
+        let runs = Rc::new(Cell::new(0));
+        fixture.window.on_export_opml({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        let other = fixture.state.borrow().store.insert_source(SourceKind::Local, "Other").unwrap();
+        fixture.state.borrow().store.insert_feed_in_source("https://b.example/feed", None, other).unwrap();
+        let refresh = || {
+            fixture.state.borrow_mut().reload_sidebar();
+            ui_state::refresh(&fixture.window, &fixture.state.borrow());
+        };
+
+        refresh();
+        fixture.click("File", "Export OPML…");
+        assert_eq!(runs.get(), 0, "only another source has a feed");
+
+        fixture.state.borrow().store.insert_feed("https://a.example/feed", None).unwrap();
+        refresh();
+        fixture.click("File", "Export OPML…");
+        assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn a_stored_url_with_an_entity_does_not_change_at_an_import() {
+        let mut s = test_state();
+        let stored = "https://example.com/feed?a=1&amp;b=2";
+        s.store.insert_feed(stored, None).unwrap();
+
+        s.import_opml(&format!("<outline xmlUrl=\"{stored}\"/>\n"));
+
+        let mut urls: Vec<String> = s.store.get_feeds().unwrap().into_iter().map(|f| f.url).collect();
+        urls.sort();
+        assert_eq!(urls, ["https://example.com/feed?a=1&amp;b=2", "https://example.com/feed?a=1&b=2"]);
+    }
+
     // ── Menus ─────────────────────────────────────────────────────────────────
 
     /// The state of a window test: the app state, the window with its dialogs, and the window shown.
@@ -6438,8 +6691,10 @@ mod tests {
             crate::ui_test::open_menu(&fixture.window, menu);
             labels(&fixture.window, "MenuItemBase::label")
         };
-        assert_eq!(items("File"), ["Add Feed…", "Import OPML…", "Quit"]);
-        assert!(labels(&fixture.window, "MenuItemBase::shortcut")[2].ends_with('Q'));
+        assert_eq!(items("File"), ["Add Feed…", "Import OPML…", "Export OPML…", "Quit"]);
+        assert!(labels(&fixture.window, "MenuItemBase::shortcut")[3].ends_with('Q'));
+        let file: Vec<_> = article_menu_entries(&fixture.window).into_iter().map(|(title, _)| title).collect();
+        assert_eq!(file, ["Add Feed…", "Import OPML…", "Export OPML…", SEPARATOR, "Quit"]);
         assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Move to Folder", "Remove Source"]);
         assert_eq!(
             items("View"),
