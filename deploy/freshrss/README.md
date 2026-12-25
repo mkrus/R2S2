@@ -189,23 +189,67 @@ Never turn on Funnel.
 
 ## First setup in the web page
 
-All of this is **[owner]**, at `https://<name>.<tailnet>.ts.net`.
+### In the web page
+
+**[owner]**, at `https://<name>.<tailnet>.ts.net`.
 No agent sees a password.
 
 1. Finish the setup page.
    Select SQLite, and create one user with its password.
-2. In the system configuration, set the maximum number of accounts to 1.
-   This closes registration.
-3. In the authentication configuration, turn on "Allow API access".
-4. In the profile, set the API password.
-5. In the archiving configuration, set "Do not automatically refresh more often than" to 15 minutes.
-   The cron job runs every 15 minutes, but FreshRSS also has this minimum time for each feed.
-6. Set the base URL of the instance to `https://<name>.<tailnet>.ts.net`.
-   If the web page has no such field, run this on the server:
+2. In the authentication configuration, turn on "Allow API access".
+3. In the profile, set the API password.
 
-   ```sh
-   podman exec --user www-data freshrss cli/reconfigure.php --base-url https://<name>.<tailnet>.ts.net
-   ```
+### The refresh time
+
+The cron job runs every 15 minutes, but FreshRSS also has a minimum time between two fetches of a feed.
+The lowest value that the web page offers is 20 minutes, which gives a fetch every 30 minutes.
+So set 14 minutes in the configuration of the user.
+**[agent, approval]**, on the server:
+
+```sh
+podman exec -i --user www-data freshrss php <<'PHP'
+<?php
+foreach (glob('data/users/*/config.php') as $file) {
+    if (basename(dirname($file))[0] === '_') {
+        continue;
+    }
+    $text = preg_replace("/('ttl_default' => )\d+/", '${1}840', file_get_contents($file));
+    file_put_contents($file, $text);
+    $config = include $file;
+    echo $config['ttl_default'], "\n";
+}
+PHP
+```
+
+It must print `840`.
+The web page then shows "840s" in the archiving configuration.
+Do not select another value there.
+Never print a configuration file, because it holds password hashes.
+
+### Account limit and base URL
+
+There is nothing to set.
+FreshRSS allows one account by default, which closes registration.
+The setup page takes the base URL from the address that you used.
+**[agent, approval]**, check both, on the server:
+
+```sh
+podman exec -i --user www-data freshrss php <<'PHP'
+<?php
+$config = include 'data/config.php';
+echo $config['limits']['max_registrations'] ?? 1, "\n";
+echo preg_match('#^https://[^/]+\.ts\.net(/|$)#', $config['base_url']) ? "base URL ok\n" : "base URL wrong\n";
+PHP
+```
+
+It must print `1` and `base URL ok`.
+The check does not print the address, so the tailnet name stays out of the output.
+If the base URL is wrong, correct it, and run the check again.
+**[owner]**, on the server:
+
+```sh
+podman exec --user www-data freshrss cli/reconfigure.php --base-url https://<name>.<tailnet>.ts.net
+```
 
 ## Checks
 
