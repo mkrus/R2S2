@@ -1548,6 +1548,8 @@ mod tests {
             open_unread_below: false,
             open_feed_unread: false,
             local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
         }
     }
 

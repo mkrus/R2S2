@@ -5,11 +5,18 @@ Code: `crates/r2s2-core` and `crates/r2s2-slint`.
 
 ## Behavior
 
-The app has no FreshRSS source.
+The app has at most one FreshRSS account, which adds a FreshRSS source.
+The app signs in over the Google Reader API.
+No FreshRSS sync exists, so the source has no feed.
+The menu items, the dialogs, the source header and the disabled actions are in [main-window.md](main-window.md#add-freshrss-account-dialog).
+
+- The app keeps the sign-in token in its SQLite database.
+  It does not store the API password.
+- The Local source stays.
 
 ## Planned
 
-The menu items, the dialog, the source header, the disabled actions and Remove Source are in [main-window.md](main-window.md#planned).
+The message block and Remove Source are in [main-window.md](main-window.md#planned).
 The server of the owner is in [freshrss-server.md](freshrss-server.md).
 
 ### Client and login
@@ -19,16 +26,10 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
   The same host on another port counts as the same host.
   Every other redirect fails.
   A refused redirect counts as an answer that is not from FreshRSS.
-  The dialogs and the message block show the [main-window.md](main-window.md#planned) texts for no FreshRSS API.
-- **Not built** The app keeps the sign-in token in its SQLite database.
-  It does not store the API password.
-  This changes the [main-window.md](main-window.md#database) Database lines "The database has schema version 4." and "When the app opens a database with an older version, it updates the database step by step to version 4."
-  A source can then also be a FreshRSS source.
-  The step to version 3 does not change, so its line "After it, `sources` has only the columns `id`, `kind`, `name` and `expanded`, and `kind` can only be `local`." stays true for that step.
+  The [dialogs](main-window.md#add-freshrss-account-dialog) and the [message block](main-window.md#planned) show their texts for no FreshRSS API.
 
 ### Feeds and sources
 
-- **Not built** The Local source stays.
 - **Not built** A feed URL is in one source only.
   A feed that goes to FreshRSS leaves the Local source.
 - **Not built** When a FreshRSS sync finds a server feed that the app does not have yet, and its URL is in the Local source,

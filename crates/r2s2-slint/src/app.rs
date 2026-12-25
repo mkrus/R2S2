@@ -22,8 +22,12 @@ use r2s2_core::feed::fetcher::HttpFetcher;
 use r2s2_core::feed::icon::HttpIconFetcher;
 use r2s2_core::feed::opml::write_opml;
 use r2s2_core::feed::parser::redacted;
+use r2s2_core::freshrss::account::{spawn_account_thread, AccountCommand, SignInResult};
+use r2s2_core::freshrss::api::{status_name, web_address, FreshRssError, HttpFreshRssApi};
 use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
-use r2s2_core::model::{Article, Feed, Selection, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
+use r2s2_core::model::{
+    Article, Feed, FreshRssAccount, Selection, SourceKind, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID,
+};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
 use crate::actions::ActionInputs;
@@ -31,8 +35,8 @@ use crate::layout::{self, PaneLayout};
 use crate::rich_text;
 use crate::ui_state::{self, PaneTexts};
 use crate::{
-    AddFeedDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, FeedListItem, MessageDialog, MoveTarget,
-    PaneWidths, RenameFolderDialog, SidebarKind,
+    AddAccountDialog, AddFeedDialog, ApiPasswordDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, ErrorField,
+    FeedListItem, MessageDialog, MoveTarget, PaneWidths, RenameFolderDialog, SidebarKind,
 };
 
 /// Apply an update from the sync loop, then copy the app state to the window.
@@ -444,7 +448,22 @@ impl AppState {
                 .filter(|ss| ss.source.id == LOCAL_SOURCE_ID)
                 .flat_map(|ss| &ss.folder_states)
                 .any(|fs| !fs.feeds.is_empty()),
+            has_account: self.source_states.iter().any(|ss| ss.source.kind == SourceKind::FreshRss),
+            selection_in_freshrss: self.selection_source().is_some_and(|id| self.is_freshrss(id)),
         }
+    }
+
+    /// The source of the selected feed, folder or source header.
+    fn selection_source(&self) -> Option<i64> {
+        match self.selected {
+            Selection::Source(source_id) | Selection::Folder { source_id, .. } => Some(source_id),
+            Selection::Feed(feed_id) => self.listed_feed(feed_id).map(|f| f.source_id),
+            Selection::Starred | Selection::None => None,
+        }
+    }
+
+    fn is_freshrss(&self, source_id: i64) -> bool {
+        self.source_states.iter().any(|ss| ss.source.id == source_id && ss.source.kind == SourceKind::FreshRss)
     }
 
     /// The index of the last unread row of the list, or -1 with none.
@@ -1223,7 +1242,11 @@ impl AppState {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /// Return the folder_id to assign to a newly added feed based on current selection.
+/// A selection in the FreshRSS source gives none, because the feed goes to the Local source.
 fn current_folder_id(s: &AppState) -> Option<i64> {
+    if s.selection_source().is_some_and(|id| s.is_freshrss(id)) {
+        return None;
+    }
     match s.selected {
         Selection::Folder { folder_id, .. } if folder_id != UNFILED_FOLDER_ID => Some(folder_id),
         Selection::Feed(feed_id) => s
@@ -1508,6 +1531,7 @@ fn connect_move_feed(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 
 /// Add a feed by its URL in the folder of the selection, and ask the sync loop to fetch it.
 /// Then select the feed, as a click on its row does.
+/// A FreshRSS feed is only selected, because the app never fetches it from its site.
 /// An empty URL does nothing.
 fn add_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, url: &str) {
     if url.is_empty() {
@@ -1519,12 +1543,15 @@ fn add_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, url: &str) 
         match core_add_feed(url, folder_id, &s.store) {
             Ok(id) => {
                 s.reload_sidebar();
-                let listed = s.listed_feed(id).is_some();
+                let source = s.listed_feed(id).map(|f| f.source_id);
+                let listed = source.is_some();
                 if listed {
                     s.expand_to_feed(id);
                 }
                 window.invoke_cancel_drag();
-                s.send_command(SyncCommand::AddFeed(url.to_string()));
+                if !source.is_some_and(|source| s.is_freshrss(source)) {
+                    s.send_command(SyncCommand::AddFeed(url.to_string()));
+                }
                 ui_state::refresh(window, &s);
                 listed.then_some(id)
             }
@@ -1594,6 +1621,312 @@ fn export_opml_in_window(state: &RefCell<AppState>, window: &AppWindow, holder: 
     if let Some(old) = holder.borrow_mut().replace(dialog) {
         old.hide().ok();
     }
+}
+
+// ── FreshRSS sign-in ─────────────────────────────────────────────────────────
+
+const NOT_A_WEB_ADDRESS: &str = "This is not a web address. Enter an address such as https://rss.example.com.";
+
+/// The dialog that a sign-in runs from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignInKind {
+    AddAccount,
+    ApiPassword,
+}
+
+/// The error text of a failed sign-in, and the field of the Add dialog that it is about.
+fn sign_in_error(error: FreshRssError, kind: SignInKind) -> (String, ErrorField) {
+    let add = kind == SignInKind::AddAccount;
+    let (text, field) = match error {
+        FreshRssError::SignInRefused if add => {
+            ("Sign-in failed. Check the user and the API password.", ErrorField::Password)
+        }
+        FreshRssError::SignInRefused => ("Sign-in failed. Check the API password.", ErrorField::Password),
+        FreshRssError::Unreachable if add => {
+            ("R2S2 cannot reach the server. Check the address and your connection.", ErrorField::Url)
+        }
+        FreshRssError::Unreachable => ("R2S2 cannot reach the server. Check your connection.", ErrorField::Url),
+        FreshRssError::NotFreshRss => (
+            "No FreshRSS API answers at this address. Check the address, and that FreshRSS allows API access.",
+            ErrorField::Url,
+        ),
+        FreshRssError::Certificate => {
+            ("R2S2 cannot trust the certificate of this server, so it did not sign in.", ErrorField::Url)
+        }
+        FreshRssError::ServerStatus(503) => (
+            "The server answered with error 503. Check that FreshRSS allows API access.",
+            ErrorField::SignIn,
+        ),
+        FreshRssError::ServerStatus(code) => {
+            let name = status_name(code).map(|name| format!(" ({name})")).unwrap_or_default();
+            return (format!("The server answered with error {code}{name}. Try again later."), ErrorField::SignIn);
+        }
+    };
+    (text.to_string(), field)
+}
+
+/// The open sign-in dialog.
+enum SignInDialog {
+    /// With the address and the user of the sign-in that runs.
+    Add(AddAccountDialog, Option<(String, String)>),
+    /// With the source that it signs in again.
+    Password(ApiPasswordDialog, i64),
+}
+
+impl SignInDialog {
+    /// Clear the password, hide the dialog and drop it.
+    fn close(self) {
+        let hidden = match &self {
+            Self::Add(dialog, _) => {
+                dialog.set_password(SharedString::new());
+                dialog.hide()
+            }
+            Self::Password(dialog, _) => {
+                dialog.set_password(SharedString::new());
+                dialog.hide()
+            }
+        };
+        if let Err(e) = hidden {
+            log::warn!("hide the sign-in dialog: {e}");
+        }
+    }
+}
+
+/// The sign-in dialog, and the sign-in that it waits for.
+struct SignIns {
+    tx: tmpsc::UnboundedSender<AccountCommand>,
+    /// The number of the last sign-in or cancel.
+    /// Only a result with this number counts, so a late one saves nothing.
+    generation: Cell<u64>,
+    dialog: RefCell<Option<SignInDialog>>,
+}
+
+impl SignIns {
+    fn send(&self, command: AccountCommand) {
+        if self.tx.send(command).is_err() {
+            log::warn!("account thread has stopped; command dropped");
+        }
+    }
+
+    /// Stop the sign-in that runs, so that its result saves nothing.
+    fn cancel(&self) {
+        self.generation.set(self.generation.get() + 1);
+        self.send(AccountCommand::Cancel);
+    }
+
+    fn start(&self, server_url: String, username: String, password: String) {
+        self.generation.set(self.generation.get() + 1);
+        let generation = self.generation.get();
+        self.send(AccountCommand::SignIn { generation, server_url, username, password });
+    }
+
+    /// Show a new dialog in place of the old one, and stop the sign-in of the old one.
+    fn replace(&self, dialog: SignInDialog) {
+        self.cancel();
+        let old = self.dialog.borrow_mut().replace(dialog);
+        if let Some(old) = old {
+            old.close();
+        }
+    }
+
+    /// Close the open dialog, so that no password stays in memory.
+    /// The caller holds no borrow of `dialog`.
+    fn close(&self) {
+        let old = self.dialog.borrow_mut().take();
+        if let Some(old) = old {
+            old.close();
+        }
+    }
+
+    /// Sign in to the address that the Add dialog holds.
+    fn submit_account(&self, typed: &str, username: &str, password: &str) {
+        let mut open = self.dialog.borrow_mut();
+        let Some(SignInDialog::Add(dialog, running)) = open.as_mut() else { return };
+        let Some(address) = web_address(typed) else {
+            dialog.invoke_show_error(NOT_A_WEB_ADDRESS.into(), ErrorField::Url);
+            return;
+        };
+        dialog.invoke_start_check();
+        *running = Some((address.clone(), username.to_string()));
+        self.start(address, username.to_string(), password.to_string());
+    }
+
+    /// Sign in again with the address and the user of the account.
+    fn submit_password(&self, state: &RefCell<AppState>, password: &str) {
+        let open = self.dialog.borrow();
+        let Some(SignInDialog::Password(dialog, source_id)) = open.as_ref() else { return };
+        let account = state.borrow().account();
+        let Some(account) = account.filter(|account| account.source_id == *source_id) else {
+            drop(open);
+            self.close();
+            return;
+        };
+        dialog.invoke_start_check();
+        self.start(account.server_url, account.username, password.to_string());
+    }
+}
+
+impl AppState {
+    fn account(&self) -> Option<FreshRssAccount> {
+        self.store
+            .get_freshrss_account()
+            .inspect_err(|e| log::warn!("get_freshrss_account: {e}"))
+            .ok()
+            .flatten()
+    }
+}
+
+/// Save a sign-in that the open dialog waits for, or show why it failed.
+fn apply_sign_in(state: &RefCell<AppState>, window: &AppWindow, sign_ins: &SignIns, done: SignInResult) {
+    if done.generation != sign_ins.generation.get() {
+        return;
+    }
+    let open = sign_ins.dialog.borrow();
+    match open.as_ref() {
+        Some(SignInDialog::Add(dialog, Some((address, username)))) => {
+            let token = match done.result {
+                Ok(token) => token,
+                Err(e) => {
+                    let (text, field) = sign_in_error(e, SignInKind::AddAccount);
+                    dialog.invoke_show_error(text.into(), field);
+                    return;
+                }
+            };
+            let mut s = state.borrow_mut();
+            if let Err(e) = s.store.add_freshrss_account(address, username, &token) {
+                log::warn!("add_freshrss_account: {e:#}");
+                dialog.invoke_show_error(format!("R2S2 could not save the account: {e:#}").into(), ErrorField::SignIn);
+                return;
+            }
+            s.reload_sidebar();
+            window.invoke_cancel_drag();
+            ui_state::refresh(window, &s);
+            drop(open);
+            sign_ins.close();
+        }
+        Some(SignInDialog::Password(dialog, source_id)) => match done.result {
+            Ok(token) => {
+                let saved = state.borrow().store.set_freshrss_token(*source_id, &token);
+                match saved {
+                    // With the account gone, there is nothing to save.
+                    Ok(_) => {
+                        drop(open);
+                        sign_ins.close();
+                    }
+                    Err(e) => {
+                        log::warn!("set_freshrss_token: {e:#}");
+                        dialog.invoke_show_error(format!("R2S2 could not save the account: {e:#}").into());
+                    }
+                }
+            }
+            Err(e) => dialog.invoke_show_error(sign_in_error(e, SignInKind::ApiPassword).0.into()),
+        },
+        Some(SignInDialog::Add(_, None)) | None => {}
+    }
+}
+
+/// Open the Add FreshRSS Account dialog.
+fn open_add_account(state: &Rc<RefCell<AppState>>, window: &AppWindow, sign_ins: &Rc<SignIns>) {
+    if state.borrow().account().is_some() {
+        return;
+    }
+    let Ok(dialog) = AddAccountDialog::new() else { return };
+    dialog.on_is_plain_http(|typed| is_plain_http(&typed));
+    dialog.on_sign_in({
+        let sign_ins = Rc::downgrade(sign_ins);
+        move |address, username, password| {
+            if let Some(sign_ins) = sign_ins.upgrade() {
+                sign_ins.submit_account(&address, &username, &password);
+            }
+        }
+    });
+    dialog.on_cancelled(cancel_callback(sign_ins));
+    dialog.window().on_close_requested({
+        let mut cancel = cancel_callback(sign_ins);
+        move || {
+            cancel();
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    dialog.show().ok();
+    center_dialog_on_parent(window, &dialog, 440.0, 300.0);
+    sign_ins.replace(SignInDialog::Add(dialog, None));
+}
+
+/// Open the Enter API Password dialog of the account.
+fn open_api_password(state: &Rc<RefCell<AppState>>, window: &AppWindow, sign_ins: &Rc<SignIns>) {
+    let Some(account) = state.borrow().account() else { return };
+    let Ok(dialog) = ApiPasswordDialog::new() else { return };
+    dialog.set_plain_http(is_plain_http(&account.server_url));
+    dialog.set_server_url(account.server_url.into());
+    dialog.set_user(account.username.into());
+    dialog.on_sign_in({
+        let state = state.clone();
+        let sign_ins = Rc::downgrade(sign_ins);
+        move |password| {
+            if let Some(sign_ins) = sign_ins.upgrade() {
+                sign_ins.submit_password(&state, &password);
+            }
+        }
+    });
+    dialog.on_cancelled(cancel_callback(sign_ins));
+    dialog.window().on_close_requested({
+        let mut cancel = cancel_callback(sign_ins);
+        move || {
+            cancel();
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    dialog.show().ok();
+    center_dialog_on_parent(window, &dialog, 440.0, 180.0);
+    sign_ins.replace(SignInDialog::Password(dialog, account.source_id));
+}
+
+/// What Cancel, Escape and the close button of a sign-in dialog do.
+fn cancel_callback(sign_ins: &Rc<SignIns>) -> impl FnMut() + 'static {
+    let sign_ins = Rc::downgrade(sign_ins);
+    move || {
+        if let Some(sign_ins) = sign_ins.upgrade() {
+            sign_ins.cancel();
+            sign_ins.close();
+        }
+    }
+}
+
+/// Whether an address is not encrypted.
+fn is_plain_http(typed: &str) -> bool {
+    typed.trim_start().get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+}
+
+/// Connect the two sign-in items of the File menu and of the FreshRSS header.
+/// The callbacks keep the returned handle alive.
+fn connect_sign_in(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    tx: tmpsc::UnboundedSender<AccountCommand>,
+) -> Rc<SignIns> {
+    let sign_ins = Rc::new(SignIns { tx, generation: Cell::new(0), dialog: RefCell::new(None) });
+    window.on_add_freshrss_account({
+        let state = state.clone();
+        let sign_ins = sign_ins.clone();
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(win) = window_weak.upgrade() {
+                open_add_account(&state, &win, &sign_ins);
+            }
+        }
+    });
+    window.on_enter_api_password({
+        let state = state.clone();
+        let sign_ins = sign_ins.clone();
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(win) = window_weak.upgrade() {
+                open_api_password(&state, &win, &sign_ins);
+            }
+        }
+    });
+    sign_ins
 }
 
 /// What a removal dialog removes.
@@ -2537,11 +2870,13 @@ fn build_feed_items(
         folder_id: -2,
         move_targets: ModelRc::default(),
         url: SharedString::default(),
+        remote: false,
         block_start: -1,
         block_len: 0,
     }];
 
     for ss in source_states {
+        let remote = ss.source.kind == SourceKind::FreshRss;
         if multi_source {
             items.push(FeedListItem {
                 kind: SidebarKind::Source,
@@ -2561,6 +2896,7 @@ fn build_feed_items(
                 folder_id: -2,
                 move_targets: ModelRc::default(),
                 url: SharedString::default(),
+                remote,
                 block_start: -1,
                 block_len: 0,
             });
@@ -2584,6 +2920,7 @@ fn build_feed_items(
                     folder_id: state.folder.id as i32,
                     move_targets: ModelRc::default(),
                     url: SharedString::default(),
+                    remote,
                     block_start,
                     block_len,
                 });
@@ -2601,6 +2938,7 @@ fn build_feed_items(
                         folder_id: feed.folder_id.unwrap_or(UNFILED_FOLDER_ID) as i32,
                         move_targets: targets.clone(),
                         url: feed.url.as_str().into(),
+                        remote,
                         block_start,
                         block_len,
                     }));
@@ -3464,6 +3802,24 @@ pub fn run() -> anyhow::Result<()> {
         }
     })?;
 
+    // ── FreshRSS sign-in ──────────────────────────────────────────────────────
+
+    let (tx_account, rx_account) = tmpsc::unbounded_channel();
+    let sign_ins = connect_sign_in(&window, &state, tx_account);
+    let mut rx_signed_in = spawn_account_thread(Arc::new(HttpFreshRssApi::new()?), rx_account);
+
+    slint::spawn_local({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        async move {
+            while let Some(done) = rx_signed_in.recv().await {
+                if let Some(window) = window_weak.upgrade() {
+                    apply_sign_in(&state, &window, &sign_ins, done);
+                }
+            }
+        }
+    })?;
+
     // ── Article images ────────────────────────────────────────────────────────
 
     let image_cache = ImageCache::new(images_dir());
@@ -3534,8 +3890,6 @@ fn import_failed_message(url: &str, error: &dyn Display) -> String {
 
 #[cfg(test)]
 mod tests {
-    use r2s2_core::model::SourceKind;
-
     use super::*;
 
     #[test]
@@ -6691,10 +7045,25 @@ mod tests {
             crate::ui_test::open_menu(&fixture.window, menu);
             labels(&fixture.window, "MenuItemBase::label")
         };
-        assert_eq!(items("File"), ["Add Feed…", "Import OPML…", "Export OPML…", "Quit"]);
-        assert!(labels(&fixture.window, "MenuItemBase::shortcut")[3].ends_with('Q'));
+        assert_eq!(
+            items("File"),
+            ["Add Feed…", "Import OPML…", "Export OPML…", "Add FreshRSS Account…", "Enter API Password…", "Quit"]
+        );
+        assert!(labels(&fixture.window, "MenuItemBase::shortcut")[5].ends_with('Q'));
         let file: Vec<_> = article_menu_entries(&fixture.window).into_iter().map(|(title, _)| title).collect();
-        assert_eq!(file, ["Add Feed…", "Import OPML…", "Export OPML…", SEPARATOR, "Quit"]);
+        assert_eq!(
+            file,
+            [
+                "Add Feed…",
+                "Import OPML…",
+                "Export OPML…",
+                SEPARATOR,
+                "Add FreshRSS Account…",
+                "Enter API Password…",
+                SEPARATOR,
+                "Quit",
+            ]
+        );
         assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Move to Folder", "Remove Source"]);
         assert_eq!(
             items("View"),
@@ -17202,5 +17571,761 @@ mod tests {
         for unset in [None, cache_home(""), cache_home("relative")] {
             assert_eq!(dir(unset, false), PathBuf::from("/home/u/.cache/R2S2/images"));
         }
+    }
+
+    // ── FreshRSS account ─────────────────────────────────────────────────────
+
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+
+    struct SignInFixture {
+        f: MenuFixture,
+        sign_ins: Rc<SignIns>,
+        account_commands: tmpsc::UnboundedReceiver<AccountCommand>,
+        sync_commands: tmpsc::UnboundedReceiver<SyncCommand>,
+    }
+
+    /// A window with a Local feed in the folder News, with the sign-in items connected.
+    fn sign_in_fixture() -> SignInFixture {
+        let mut s = test_state();
+        let (tx_sync, sync_commands) = tmpsc::unbounded_channel();
+        s.tx_cmd = tx_sync;
+        let news = s.store.insert_folder("News").unwrap();
+        s.store.insert_feed("https://a.example/feed", Some(news)).unwrap();
+        s.reload_sidebar();
+        let f = menu_fixture(s);
+        connect_selection(&f.window, &f.state);
+        f.window.set_feed_items(ModelRc::from(f.state.borrow().feed_model.clone()));
+        let (tx, account_commands) = tmpsc::unbounded_channel();
+        let sign_ins = connect_sign_in(&f.window, &f.state, tx);
+        SignInFixture { f, sign_ins, account_commands, sync_commands }
+    }
+
+    /// A FreshRSS source with a folder "Remote" that holds one feed with one article.
+    struct Remote {
+        source: i64,
+        folder: i64,
+        feed: i64,
+    }
+
+    const REMOTE_URL: &str = "https://remote.example/feed";
+
+    fn add_account(f: &MenuFixture) -> Remote {
+        let remote = {
+            let mut s = f.state.borrow_mut();
+            let source = s.store.add_freshrss_account("https://rss.example.com", "alice", "old-token").unwrap();
+            let folder = s.store.insert_folder_in_source("Remote", source).unwrap();
+            let feed = s.store.insert_feed_in_source(REMOTE_URL, Some(folder), source).unwrap();
+            s.store.upsert_articles(&[article(feed, "r1")]).unwrap();
+            s.reload_sidebar();
+            Remote { source, folder, feed }
+        };
+        ui_state::refresh(&f.window, &f.state.borrow());
+        remote
+    }
+
+    fn active(dialog: &impl ComponentHandle) {
+        dialog.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+    }
+
+    fn press(dialog: &impl ComponentHandle, key: slint::platform::Key) {
+        let text: SharedString = key.into();
+        dialog.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        dialog.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+    }
+
+    impl SignInFixture {
+        fn add_dialog(&self) -> AddAccountDialog {
+            match self.sign_ins.dialog.borrow().as_ref() {
+                Some(SignInDialog::Add(dialog, _)) => dialog.clone_strong(),
+                _ => panic!("no Add dialog"),
+            }
+        }
+
+        fn password_dialog(&self) -> ApiPasswordDialog {
+            match self.sign_ins.dialog.borrow().as_ref() {
+                Some(SignInDialog::Password(dialog, _)) => dialog.clone_strong(),
+                _ => panic!("no password dialog"),
+            }
+        }
+
+        fn open_add(&self) -> AddAccountDialog {
+            self.f.click("File", "Add FreshRSS Account…");
+            let dialog = self.add_dialog();
+            active(&dialog);
+            dialog
+        }
+
+        fn open_password(&self) -> ApiPasswordDialog {
+            self.f.click("File", "Enter API Password…");
+            let dialog = self.password_dialog();
+            active(&dialog);
+            dialog
+        }
+
+        /// The sign-ins since the last call: generation, address, user and password.
+        fn sent(&mut self) -> Vec<(u64, String, String, String)> {
+            std::iter::from_fn(|| self.account_commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    AccountCommand::SignIn { generation, server_url, username, password } => {
+                        Some((generation, server_url, username, password))
+                    }
+                    AccountCommand::Cancel => None,
+                })
+                .collect()
+        }
+
+        /// Fill the Add dialog, press Enter, and return the generation of the sign-in.
+        fn submit(&mut self, dialog: &AddAccountDialog) -> u64 {
+            dialog.set_server_url("rss.example.com/".into());
+            dialog.set_user("alice".into());
+            dialog.set_password("secret-pass".into());
+            press(dialog, slint::platform::Key::Return);
+            let sent = self.sent();
+            assert_eq!(sent.len(), 1, "one sign-in");
+            sent[0].0
+        }
+
+        fn answer(&self, generation: u64, result: Result<&str, FreshRssError>) {
+            let done = SignInResult { generation, result: result.map(String::from) };
+            apply_sign_in(&self.f.state, &self.f.window, &self.sign_ins, done);
+        }
+
+        fn account(&self) -> Option<FreshRssAccount> {
+            self.f.state.borrow().account()
+        }
+
+        fn headers(&self) -> Vec<String> {
+            let s = self.f.state.borrow();
+            s.feed_model.iter().filter(|i| i.kind == SidebarKind::Source).map(|i| i.title.to_string()).collect()
+        }
+    }
+
+    fn labels_of(dialog: &impl ComponentHandle) -> Vec<String> {
+        ElementQuery::from_root(dialog)
+            .match_predicate(|_| true)
+            .find_all()
+            .iter()
+            .filter_map(|e| e.accessible_label())
+            .map(String::from)
+            .collect()
+    }
+
+    fn element(dialog: &impl ComponentHandle, role: AccessibleRole, label: &str) -> ElementHandle {
+        ElementQuery::from_root(dialog)
+            .match_predicate({
+                let label = label.to_string();
+                move |e| e.accessible_role() == Some(role) && e.accessible_label().is_some_and(|l| l == label.as_str())
+            })
+            .find_first()
+            .unwrap_or_else(|| panic!("no {role:?} {label}"))
+    }
+
+    fn button_enabled(dialog: &impl ComponentHandle, label: &str) -> bool {
+        element(dialog, AccessibleRole::Button, label).accessible_enabled() != Some(false)
+    }
+
+    fn field_description(dialog: &impl ComponentHandle, label: &str) -> String {
+        element(dialog, AccessibleRole::TextInput, label).accessible_description().unwrap_or_default().into()
+    }
+
+    const WARNING: &str = "This address is not encrypted. Others on the network can read your password and articles.";
+
+    #[test]
+    fn the_add_dialog_has_its_texts_and_the_focus_on_the_url() {
+        let fx = sign_in_fixture();
+        let dialog = fx.open_add();
+
+        let labels = labels_of(&dialog);
+        for text in [
+            "Server URL:",
+            "User:",
+            "API password:",
+            "Set in your FreshRSS profile. Not the web password.",
+            "Your Local feeds",
+            "A Local feed that is also on the server moves to FreshRSS, with its articles and its read and starred marks.",
+            "Cancel",
+            "Sign In",
+        ] {
+            assert!(labels.iter().any(|l| l == text), "no {text:?} in {labels:?}");
+        }
+        assert!(!labels.iter().any(|l| l == WARNING || l == "Signing in…"), "{labels:?}");
+        let url = element(&dialog, AccessibleRole::TextInput, "Server URL:");
+        assert_eq!(url.accessible_placeholder_text().as_deref(), Some("https://rss.example.com"));
+        assert!(dialog.get_url_has_focus());
+    }
+
+    #[test]
+    fn sign_in_is_enabled_only_when_each_field_has_text() {
+        let mut fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        for (url, user, password) in [("", "u", "p"), ("a", "", "p"), ("a", "u", "")] {
+            dialog.set_server_url(url.into());
+            dialog.set_user(user.into());
+            dialog.set_password(password.into());
+            assert!(!button_enabled(&dialog, "Sign In"), "{url:?} {user:?} {password:?}");
+            press(&dialog, slint::platform::Key::Return);
+        }
+        assert!(fx.sent().is_empty());
+
+        dialog.set_password("p".into());
+        assert!(button_enabled(&dialog, "Sign In"));
+    }
+
+    #[test]
+    fn an_http_address_warns_before_sign_in() {
+        let fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        let warns = |typed: &str| {
+            dialog.set_server_url(typed.into());
+            labels_of(&dialog).iter().any(|l| l == WARNING)
+        };
+        assert!(warns("http://nas.local"));
+        assert!(warns(" HTTP://nas.local"));
+        for typed in ["https://nas.local", "nas.local", "http:/", ""] {
+            assert!(!warns(typed), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn enter_signs_in_with_the_web_address_and_shows_the_check() {
+        let mut fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        dialog.set_server_url("rss.example.com/reader/".into());
+        dialog.set_user("alice".into());
+        dialog.set_password("secret-pass".into());
+
+        press(&dialog, slint::platform::Key::Return);
+
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            (sent[0].1.as_str(), sent[0].2.as_str(), sent[0].3.as_str()),
+            ("https://rss.example.com/reader", "alice", "secret-pass")
+        );
+        assert!(dialog.get_busy());
+        assert!(dialog.get_cancel_has_focus());
+        for label in ["Server URL:", "User:", "API password:"] {
+            let field = element(&dialog, AccessibleRole::TextInput, label);
+            assert_eq!(field.accessible_enabled(), Some(false), "{label}");
+        }
+        assert!(!button_enabled(&dialog, "Sign In"));
+        let progress = element(&dialog, AccessibleRole::Text, "Signing in…");
+        assert_eq!(progress.accessible_live_region(), Some(i_slint_backend_testing::AccessibleLiveness::Polite));
+        assert!(fx.account().is_none(), "nothing is saved before the answer");
+    }
+
+    #[test]
+    fn a_bad_address_shows_its_error_and_sends_nothing() {
+        let mut fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        dialog.set_server_url("https://user:pass@rss.example.com".into());
+        dialog.set_user("alice".into());
+        dialog.set_password("p".into());
+
+        press(&dialog, slint::platform::Key::Return);
+
+        assert!(fx.sent().is_empty());
+        assert_eq!(dialog.get_error(), "This is not a web address. Enter an address such as https://rss.example.com.");
+        assert!(dialog.get_url_has_focus());
+    }
+
+    #[test]
+    fn each_failure_shows_its_text_and_moves_the_focus_and_saves_nothing() {
+        use FreshRssError::*;
+        #[derive(Debug, PartialEq)]
+        enum Focus {
+            Url,
+            Password,
+            SignIn,
+        }
+        let cases = [
+            (SignInRefused, "Sign-in failed. Check the user and the API password.", Focus::Password),
+            (Unreachable, "R2S2 cannot reach the server. Check the address and your connection.", Focus::Url),
+            (
+                NotFreshRss,
+                "No FreshRSS API answers at this address. Check the address, and that FreshRSS allows API access.",
+                Focus::Url,
+            ),
+            (Certificate, "R2S2 cannot trust the certificate of this server, so it did not sign in.", Focus::Url),
+            (
+                ServerStatus(503),
+                "The server answered with error 503. Check that FreshRSS allows API access.",
+                Focus::SignIn,
+            ),
+            (
+                ServerStatus(500),
+                "The server answered with error 500 (Internal Server Error). Try again later.",
+                Focus::SignIn,
+            ),
+            (ServerStatus(599), "The server answered with error 599. Try again later.", Focus::SignIn),
+        ];
+        let mut fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        for (cause, text, focus) in cases {
+            let generation = fx.submit(&dialog);
+
+            fx.answer(generation, Err(cause));
+
+            assert_eq!(dialog.get_error(), text);
+            assert!(!dialog.get_busy() && dialog.window().is_visible(), "{cause:?}");
+            let focused = (dialog.get_url_has_focus(), dialog.get_password_has_focus(), dialog.get_sign_in_has_focus());
+            let wanted = (focus == Focus::Url, focus == Focus::Password, focus == Focus::SignIn);
+            assert_eq!(focused, wanted, "{cause:?}");
+            let shown = element(&dialog, AccessibleRole::Text, text);
+            assert_eq!(shown.accessible_live_region(), Some(i_slint_backend_testing::AccessibleLiveness::Polite));
+            let described = |label| field_description(&dialog, label);
+            assert_eq!(described("Server URL:"), if focus == Focus::Url { text } else { "" }, "{cause:?}");
+            assert_eq!(described("API password:"), if focus == Focus::Password { text } else { "" }, "{cause:?}");
+            assert!(fx.account().is_none(), "{cause:?}");
+            assert!(fx.headers().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_successful_sign_in_saves_the_account_and_shows_both_headers() {
+        let mut fx = sign_in_fixture();
+        assert!(fx.headers().is_empty(), "no header without an account");
+        let dialog = fx.open_add();
+        let generation = fx.submit(&dialog);
+
+        fx.answer(generation, Ok("the-token"));
+
+        assert!(!dialog.window().is_visible());
+        let account = fx.account().expect("an account");
+        assert_eq!(
+            (account.server_url.as_str(), account.username.as_str(), account.auth_token.as_str()),
+            ("https://rss.example.com", "alice", "the-token")
+        );
+        assert_eq!(fx.headers(), ["Local", "FreshRSS"]);
+        assert!(!fx.f.window.get_add_account_action().enabled);
+        assert!(fx.f.window.get_enter_password_action().enabled);
+    }
+
+    #[test]
+    fn a_sign_in_that_cannot_be_saved_shows_why() {
+        let mut fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        let generation = fx.submit(&dialog);
+        // A second account breaks the one-account index.
+        fx.f.state.borrow().store.add_freshrss_account("https://other.example", "u", "t").unwrap();
+
+        fx.answer(generation, Ok("the-token"));
+
+        let error = dialog.get_error();
+        assert!(error.starts_with("R2S2 could not save the account: "), "{error}");
+        assert!(dialog.window().is_visible() && !dialog.get_busy());
+    }
+
+    #[test]
+    fn a_new_token_that_cannot_be_saved_shows_why() {
+        let mut fx = sign_in_fixture();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("test.db");
+        fx.f.state.borrow_mut().store = SqliteStore::open(&path).unwrap();
+        add_account(&fx.f);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TRIGGER fail BEFORE UPDATE ON freshrss_accounts BEGIN SELECT RAISE(ABORT, 'no'); END;")
+            .unwrap();
+        let dialog = fx.open_password();
+        dialog.set_password("p".into());
+        press(&dialog, slint::platform::Key::Return);
+        let generation = fx.sent().remove(0).0;
+
+        fx.answer(generation, Ok("new-token"));
+
+        let error = dialog.get_error();
+        assert!(error.starts_with("R2S2 could not save the account: "), "{error}");
+        assert!(dialog.window().is_visible() && !dialog.get_busy());
+        assert_eq!(fx.account().unwrap().auth_token, "old-token");
+    }
+
+    #[test]
+    fn every_way_out_of_the_add_dialog_drops_the_password() {
+        type Way = (&'static str, fn(&mut SignInFixture, &AddAccountDialog));
+        let ways: [Way; 5] = [
+            ("success", |fx, d| {
+                let generation = fx.submit(d);
+                fx.answer(generation, Ok("token"));
+            }),
+            ("Cancel", |_, d| element(d, AccessibleRole::Button, "Cancel").invoke_accessible_default_action()),
+            ("Escape", |_, d| press(d, slint::platform::Key::Escape)),
+            ("close", |_, d| d.window().dispatch_event(slint::platform::WindowEvent::CloseRequested)),
+            // A new dialog replaces this one.
+            ("replace", |fx, _| fx.f.window.invoke_add_freshrss_account()),
+        ];
+        for (name, way) in ways {
+            let mut fx = sign_in_fixture();
+            let dialog = fx.open_add();
+            dialog.set_password("secret-pass".into());
+
+            way(&mut fx, &dialog);
+
+            assert_eq!(dialog.get_password(), "", "{name}");
+            assert!(!dialog.window().is_visible(), "{name}");
+            let held = fx.sign_ins.dialog.borrow().is_some();
+            assert_eq!(held, name == "replace", "{name}");
+        }
+    }
+
+    #[test]
+    fn every_way_out_of_the_password_dialog_drops_the_password() {
+        type Way = (&'static str, fn(&mut SignInFixture, &ApiPasswordDialog, i64));
+        let ways: [Way; 6] = [
+            ("success", |fx, d, _| {
+                press(d, slint::platform::Key::Return);
+                let generation = fx.sent().remove(0).0;
+                fx.answer(generation, Ok("token"));
+            }),
+            ("Cancel", |_, d, _| element(d, AccessibleRole::Button, "Cancel").invoke_accessible_default_action()),
+            ("Escape", |_, d, _| press(d, slint::platform::Key::Escape)),
+            ("close", |_, d, _| d.window().dispatch_event(slint::platform::WindowEvent::CloseRequested)),
+            ("replace", |fx, _, _| fx.f.window.invoke_enter_api_password()),
+            ("account gone", |fx, d, source| {
+                remove_source_in_window(&fx.f.state, &fx.f.window, source as i32);
+                press(d, slint::platform::Key::Return);
+            }),
+        ];
+        for (name, way) in ways {
+            let mut fx = sign_in_fixture();
+            let remote = add_account(&fx.f);
+            let dialog = fx.open_password();
+            dialog.set_password("secret-pass".into());
+
+            way(&mut fx, &dialog, remote.source);
+
+            assert_eq!(dialog.get_password(), "", "{name}");
+            assert!(!dialog.window().is_visible(), "{name}");
+            let held = fx.sign_ins.dialog.borrow().is_some();
+            assert_eq!(held, name == "replace", "{name}");
+        }
+    }
+
+    #[test]
+    fn no_column_of_the_database_holds_the_password() {
+        let mut fx = sign_in_fixture();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("test.db");
+        fx.f.state.borrow_mut().store = SqliteStore::open(&path).unwrap();
+        let dialog = fx.open_add();
+        let generation = fx.submit(&dialog);
+
+        fx.answer(generation, Ok("the-token"));
+
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let tables: Vec<String> = db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let mut values = String::new();
+        for table in tables {
+            let mut stmt = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            let columns = stmt.column_count();
+            let mut rows = stmt.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                for column in 0..columns {
+                    values.push_str(&format!("{:?} ", row.get_ref(column).unwrap().as_str()));
+                }
+            }
+        }
+        assert!(values.contains("the-token"), "{values}");
+        assert!(!values.contains("secret-pass"), "{values}");
+    }
+
+    #[test]
+    fn cancel_escape_and_the_close_button_stop_the_check_and_save_nothing() {
+        type Way = (&'static str, fn(&AddAccountDialog));
+        let ways: [Way; 3] = [
+            ("Cancel", |d| element(d, AccessibleRole::Button, "Cancel").invoke_accessible_default_action()),
+            ("Escape", |d| press(d, slint::platform::Key::Escape)),
+            ("close", |d| d.window().dispatch_event(slint::platform::WindowEvent::CloseRequested)),
+        ];
+        for (name, way) in ways {
+            let mut fx = sign_in_fixture();
+            let dialog = fx.open_add();
+            let generation = fx.submit(&dialog);
+
+            way(&dialog);
+
+            assert!(!dialog.window().is_visible(), "{name}");
+            let cancels = std::iter::from_fn(|| fx.account_commands.try_recv().ok())
+                .filter(|c| matches!(c, AccountCommand::Cancel))
+                .count();
+            assert_eq!(cancels, 1, "{name}");
+            fx.answer(generation, Ok("late"));
+            assert!(fx.account().is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_answer_to_a_replaced_dialog_saves_nothing() {
+        let mut fx = sign_in_fixture();
+        let first = fx.open_add();
+        let old = fx.submit(&first);
+        let second = fx.open_add();
+        assert!(!first.window().is_visible());
+        let new = fx.submit(&second);
+
+        fx.answer(old, Ok("old"));
+        assert!(fx.account().is_none());
+
+        fx.answer(new, Ok("new"));
+        assert_eq!(fx.account().unwrap().auth_token, "new");
+    }
+
+    #[test]
+    fn the_password_dialog_names_the_account_and_focuses_the_password() {
+        let fx = sign_in_fixture();
+        add_account(&fx.f);
+        let dialog = fx.open_password();
+
+        let labels = labels_of(&dialog);
+        for text in ["Server URL:", "https://rss.example.com", "User:", "alice", "API password:", "Cancel", "Sign In"] {
+            assert!(labels.iter().any(|l| l == text), "no {text:?} in {labels:?}");
+        }
+        assert!(!labels.iter().any(|l| l == WARNING), "{labels:?}");
+        assert!(dialog.get_password_has_focus());
+        assert!(!button_enabled(&dialog, "Sign In"));
+    }
+
+    #[test]
+    fn the_password_dialog_warns_for_an_http_address() {
+        let fx = sign_in_fixture();
+        fx.f.state.borrow().store.add_freshrss_account("http://nas.local", "alice", "t").unwrap();
+        fx.f.state.borrow_mut().reload_sidebar();
+        ui_state::refresh(&fx.f.window, &fx.f.state.borrow());
+
+        let dialog = fx.open_password();
+
+        assert!(labels_of(&dialog).iter().any(|l| l == WARNING));
+    }
+
+    #[test]
+    fn a_new_password_saves_the_token_only_on_success_and_keeps_the_data() {
+        let mut fx = sign_in_fixture();
+        let remote = add_account(&fx.f);
+        let dialog = fx.open_password();
+        dialog.set_password("secret-pass".into());
+        press(&dialog, slint::platform::Key::Return);
+        let (generation, address, user, password) = fx.sent().remove(0);
+        assert_eq!(
+            (address.as_str(), user.as_str(), password.as_str()),
+            ("https://rss.example.com", "alice", "secret-pass")
+        );
+        assert!(dialog.get_busy() && dialog.get_cancel_has_focus());
+
+        fx.answer(generation, Err(FreshRssError::SignInRefused));
+        assert_eq!(dialog.get_error(), "Sign-in failed. Check the API password.");
+        assert!(dialog.get_password_has_focus());
+        assert_eq!(field_description(&dialog, "API password:"), "Sign-in failed. Check the API password.");
+        assert_eq!(fx.account().unwrap().auth_token, "old-token");
+
+        press(&dialog, slint::platform::Key::Return);
+        let generation = fx.sent().remove(0).0;
+        fx.answer(generation, Err(FreshRssError::Unreachable));
+        assert_eq!(dialog.get_error(), "R2S2 cannot reach the server. Check your connection.");
+        assert!(dialog.get_password_has_focus());
+
+        press(&dialog, slint::platform::Key::Return);
+        let generation = fx.sent().remove(0).0;
+        fx.answer(generation, Ok("new-token"));
+        assert!(!dialog.window().is_visible());
+        let account = fx.account().unwrap();
+        assert_eq!((account.source_id, account.auth_token.as_str()), (remote.source, "new-token"));
+        let s = fx.f.state.borrow();
+        assert_eq!(s.store.get_articles_for_feed(remote.feed).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn escape_on_the_password_dialog_saves_nothing() {
+        let mut fx = sign_in_fixture();
+        add_account(&fx.f);
+        let dialog = fx.open_password();
+        dialog.set_password("p".into());
+        press(&dialog, slint::platform::Key::Return);
+        let generation = fx.sent().remove(0).0;
+
+        press(&dialog, slint::platform::Key::Escape);
+        fx.answer(generation, Ok("late"));
+
+        assert!(!dialog.window().is_visible());
+        assert_eq!(fx.account().unwrap().auth_token, "old-token");
+    }
+
+    #[test]
+    fn the_account_items_follow_the_account() {
+        let fx = sign_in_fixture();
+        let enabled = || {
+            crate::ui_test::open_menu(&fx.f.window, "File");
+            let entries = article_menu_entries(&fx.f.window);
+            crate::ui_test::close_menu(&fx.f.window);
+            let of = |title: &str| entries.iter().find(|(t, _)| t == title).expect("the item").1;
+            (of("Add FreshRSS Account…"), of("Enter API Password…"))
+        };
+        assert_eq!(enabled(), (true, false), "without an account");
+
+        add_account(&fx.f);
+
+        assert_eq!(enabled(), (false, true), "with an account");
+    }
+
+    /// Right-clicks a sidebar row, and returns the entries of its menu.
+    fn sidebar_context_entries(f: &MenuFixture, kind: SidebarKind, source: i64, id: i64) -> Vec<(String, bool)> {
+        let row = kind_row(&f.state.borrow(), kind, source, id);
+        ElementHandle::find_by_element_id(&f.window, "FeedList::main-area")
+            .nth(row)
+            .expect("the row")
+            .mock_single_click(slint::platform::PointerEventButton::Right);
+        let entries = article_menu_entries(&f.window);
+        crate::ui_test::close_menu(&f.window);
+        entries
+    }
+
+    #[test]
+    fn the_context_menus_of_freshrss_rows() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let entries = |kind, id| sidebar_context_entries(&fx.f, kind, r.source, id);
+        let off = |title: &str| (title.to_string(), false);
+        let on = |title: &str| (title.to_string(), true);
+
+        assert_eq!(
+            entries(SidebarKind::Source, r.source),
+            [on("Enter API Password…"), (SEPARATOR.to_string(), false), on("Remove Source")]
+        );
+        assert_eq!(entries(SidebarKind::Folder, r.folder), [off("Rename Folder…")]);
+        assert_eq!(entries(SidebarKind::Feed, r.feed), [off("Remove Feed"), off("Move to Folder")]);
+    }
+
+    #[test]
+    fn the_header_menu_item_opens_the_password_dialog() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let row = kind_row(&fx.f.state.borrow(), SidebarKind::Source, r.source, r.source);
+        ElementHandle::find_by_element_id(&fx.f.window, "FeedList::main-area")
+            .nth(row)
+            .unwrap()
+            .mock_single_click(slint::platform::PointerEventButton::Right);
+
+        crate::ui_test::click(&crate::ui_test::menu_entry(&fx.f.window, "Enter API Password…"));
+
+        fx.password_dialog();
+    }
+
+    #[test]
+    fn the_edit_menu_cannot_change_freshrss_rows() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let w = &fx.f.window;
+
+        w.invoke_feed_selected(r.feed as i32);
+        ui_state::refresh(w, &fx.f.state.borrow());
+        assert!(!w.get_remove_feed_action().enabled && !w.get_move_feed_action().enabled);
+
+        w.invoke_folder_selected(r.source as i32, r.folder as i32);
+        ui_state::refresh(w, &fx.f.state.borrow());
+        assert!(!w.get_rename_folder_action().enabled);
+
+        w.invoke_source_selected(r.source as i32);
+        ui_state::refresh(w, &fx.f.state.borrow());
+        assert!(w.get_remove_source_action().enabled);
+    }
+
+    #[test]
+    fn a_freshrss_feed_row_does_not_drag() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let (local, remote) = {
+            let s = fx.f.state.borrow();
+            let local = s.store.get_local_feeds().unwrap()[0].id;
+            (row_of_feed(&s, local), row_of_feed(&s, r.feed))
+        };
+        for (name, row, drags) in [("Local", local, true), ("FreshRSS", remote, false)] {
+            let (x, y) = row_point(&fx.f.window, row);
+            crate::ui_test::start_drag(&fx.f.window, x, y);
+            assert_eq!(dragged_feed(&fx.f.window) >= 0, drags, "{name}");
+            crate::ui_test::pointer_release(&fx.f.window, 900.0, 300.0);
+        }
+    }
+
+    #[test]
+    fn add_feed_with_a_freshrss_selection_adds_to_local_unfiled() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        for (selection, url) in [
+            (Selection::Source(r.source), "https://one.example/feed"),
+            (Selection::Folder { source_id: r.source, folder_id: r.folder }, "https://two.example/feed"),
+            (Selection::Feed(r.feed), "https://three.example/feed"),
+        ] {
+            fx.f.state.borrow_mut().selected = selection.clone();
+
+            add_feed_in_window(&fx.f.state, &fx.f.window, url);
+
+            let s = fx.f.state.borrow();
+            let feed = s.store.get_feeds().unwrap().into_iter().find(|f| f.url == url).expect("the feed");
+            assert_eq!((feed.source_id, feed.folder_id), (LOCAL_SOURCE_ID, None), "{selection:?}");
+        }
+    }
+
+    #[test]
+    fn add_feed_of_a_freshrss_url_selects_it_and_fetches_nothing() {
+        let mut fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+
+        add_feed_in_window(&fx.f.state, &fx.f.window, REMOTE_URL);
+
+        let s = fx.f.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(r.feed));
+        assert_eq!(s.store.get_feeds().unwrap().len(), 2);
+        assert!(commands(&mut fx.sync_commands).is_empty());
+    }
+
+    #[test]
+    fn an_import_puts_its_folders_and_feeds_in_the_local_source() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        fx.f.state.borrow_mut().selected = Selection::Source(r.source);
+
+        import_opml_in_window(
+            &fx.f.state,
+            &fx.f.window,
+            "<outline text=\"Remote\">\n<outline xmlUrl=\"https://new.example/feed\"/>\n</outline>\n",
+        );
+
+        let s = fx.f.state.borrow();
+        let feed = s.store.get_feeds().unwrap().into_iter().find(|f| f.url == "https://new.example/feed").unwrap();
+        let folder = s.store.get_folders().unwrap().into_iter().find(|f| Some(f.id) == feed.folder_id).unwrap();
+        assert_eq!((feed.source_id, folder.source_id), (LOCAL_SOURCE_ID, LOCAL_SOURCE_ID));
+    }
+
+    #[test]
+    fn remove_source_removes_the_account() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+
+        remove_source_in_window(&fx.f.state, &fx.f.window, r.source as i32);
+
+        assert!(fx.account().is_none());
+        assert!(fx.headers().is_empty());
+        assert!(fx.f.window.get_add_account_action().enabled);
+        assert_eq!(fx.f.state.borrow().store.get_feeds().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_sign_in_for_a_removed_account_saves_nothing() {
+        let mut fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let dialog = fx.open_password();
+        dialog.set_password("p".into());
+        remove_source_in_window(&fx.f.state, &fx.f.window, r.source as i32);
+
+        press(&dialog, slint::platform::Key::Return);
+
+        assert!(fx.sent().is_empty());
+        assert!(!dialog.window().is_visible());
+        assert!(fx.account().is_none());
     }
 }

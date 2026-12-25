@@ -113,6 +113,8 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_refresh_feed_action(window_action(a.refresh_feed));
     window.set_unread_filter_action(window_action(a.toggle_unread_filter));
     window.set_export_opml_action(window_action(a.export_opml));
+    window.set_add_account_action(window_action(a.add_account));
+    window.set_enter_password_action(window_action(a.enter_password));
     let t = &ui.tooltips;
     window.set_toolbar_tips(ToolbarTips {
         refresh_all: tip_text(&t.refresh_all),
@@ -195,6 +197,8 @@ mod tests {
             open_unread_below: false,
             open_feed_unread: false,
             local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
         };
         apply(&window, &ui(inputs.clone()));
         assert!(window.get_sync_running());
@@ -222,6 +226,8 @@ mod tests {
                 open_unread_below: false,
                 open_feed_unread: false,
                 local_has_feed: false,
+                has_account: false,
+                selection_in_freshrss: false,
             }),
         );
 
@@ -252,6 +258,8 @@ mod tests {
             open_unread_below,
             open_feed_unread: false,
             local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -277,6 +285,8 @@ mod tests {
             open_unread_below: false,
             open_feed_unread: false,
             local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
         };
 
         apply(&window, &ui(inputs(Some(3))));
@@ -302,6 +312,8 @@ mod tests {
             open_unread_below: false,
             open_feed_unread,
             local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -327,6 +339,8 @@ mod tests {
             open_unread_below: false,
             open_feed_unread: false,
             local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -352,6 +366,8 @@ mod tests {
             open_unread_below: false,
             open_feed_unread: false,
             local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
         };
         assert!(!window.get_unread_only());
 
@@ -400,6 +416,8 @@ mod tests {
             open_unread_below: false,
             open_feed_unread: false,
             local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
         };
 
         assert_eq!(
@@ -428,6 +446,8 @@ mod tests {
             open_unread_below: false,
             open_feed_unread: false,
             local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
         };
 
         apply(&window, &ui(inputs));

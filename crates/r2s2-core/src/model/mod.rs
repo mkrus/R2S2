@@ -10,12 +10,14 @@ pub const LOCAL_SOURCE_ID: i64 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceKind {
     Local,
+    FreshRss,
 }
 
 impl SourceKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             SourceKind::Local => "local",
+            SourceKind::FreshRss => "freshrss",
         }
     }
 }
@@ -25,6 +27,7 @@ impl std::str::FromStr for SourceKind {
     fn from_str(s: &str) -> anyhow::Result<Self> {
         match s {
             "local" => Ok(SourceKind::Local),
+            "freshrss" => Ok(SourceKind::FreshRss),
             other => anyhow::bail!("unknown source kind: {other}"),
         }
     }
@@ -37,6 +40,17 @@ pub struct Source {
     pub kind: SourceKind,
     pub name: String,
     pub expanded: bool,
+}
+
+/// The login of a FreshRSS source.
+/// It has no `Debug`, so the token cannot reach a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FreshRssAccount {
+    pub source_id: i64,
+    /// The web address of the server, without the API path.
+    pub server_url: String,
+    pub username: String,
+    pub auth_token: String,
 }
 
 /// A feed folder (maps to an OPML outline group).

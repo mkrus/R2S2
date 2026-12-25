@@ -8,7 +8,7 @@ use anyhow::Context;
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 
-use crate::model::{Article, Feed, Folder, Source, SourceKind};
+use crate::model::{Article, Feed, Folder, FreshRssAccount, Source, SourceKind};
 use crate::store::FeedMetaUpdate;
 
 /// Wraps a SQLite connection and exposes all persistence operations.
@@ -39,12 +39,33 @@ impl SqliteStore {
         queries::insert_source(&self.conn, kind, name)
     }
 
+    /// Delete a source with its login, feeds, folders and articles, all or nothing.
     pub fn delete_source(&self, source_id: i64) -> anyhow::Result<()> {
-        queries::delete_source(&self.conn, source_id)
+        let tx = self.conn.unchecked_transaction().context("begin delete_source")?;
+        queries::delete_source(&tx, source_id)?;
+        tx.commit().context("commit delete_source")
     }
 
     pub fn set_source_expanded(&self, source_id: i64, expanded: bool) -> anyhow::Result<()> {
         queries::set_source_expanded(&self.conn, source_id, expanded)
+    }
+
+    // ── FreshRSS account ─────────────────────────────────────────────────────
+
+    /// Add the FreshRSS source and its login in one transaction.
+    pub fn add_freshrss_account(&self, server_url: &str, username: &str, auth_token: &str) -> anyhow::Result<i64> {
+        let tx = self.conn.unchecked_transaction().context("begin add_freshrss_account")?;
+        let source_id = queries::insert_freshrss_account(&tx, server_url, username, auth_token)?;
+        tx.commit().context("commit add_freshrss_account")?;
+        Ok(source_id)
+    }
+
+    pub fn get_freshrss_account(&self) -> anyhow::Result<Option<FreshRssAccount>> {
+        queries::get_freshrss_account(&self.conn)
+    }
+
+    pub fn set_freshrss_token(&self, source_id: i64, auth_token: &str) -> anyhow::Result<bool> {
+        queries::set_freshrss_token(&self.conn, source_id, auth_token)
     }
 
     // ── Folders ───────────────────────────────────────────────────────────────
@@ -73,6 +94,10 @@ impl SqliteStore {
 
     pub fn get_feeds(&self) -> anyhow::Result<Vec<Feed>> {
         queries::get_feeds(&self.conn)
+    }
+
+    pub fn get_local_feeds(&self) -> anyhow::Result<Vec<Feed>> {
+        queries::get_local_feeds(&self.conn)
     }
 
     pub fn get_feed_icons(&self) -> anyhow::Result<Vec<(i64, Vec<u8>)>> {

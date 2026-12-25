@@ -132,7 +132,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - The window uses Slint's `MenuBar`, with four menus: File, Edit, View and Article.
   On macOS it is the native menu bar.
-- File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O), Export OPML…, a separator and Quit (Control+Q).
+- File holds, in this order: "Add Feed…" (Control+N), "Import OPML…" (Control+Shift+O), "Export OPML…", a separator,
+  "Add FreshRSS Account…", "Enter API Password…", a separator, and "Quit" (Control+Q).
   Export OPML… has no shortcut key.
   Quit saves everything that closing the window saves, then closes the app.
 - Edit holds Rename Folder…, Remove Feed, Move to Folder and Remove Source.
@@ -187,9 +188,16 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Add Feed, Import OPML, Quit and Reset Pane Widths are always enabled.
   So are the sidebar item and the images item.
 - Export OPML is disabled while the Local source has no feed.
+- "Add FreshRSS Account…" opens the [Add FreshRSS Account dialog](#add-freshrss-account-dialog).
+  It is disabled while an account exists.
+- "Enter API Password…" opens the [Enter API Password dialog](#enter-api-password-dialog), which signs in again.
+  The app saves the new sign-in only when it succeeds.
+  The local data stays.
+  It is disabled while no account exists.
 - The Edit items stay enabled while the sidebar is hidden.
 - A menu item is disabled while its action cannot run.
-- A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML…, Export OPML… and Rename Folder….
+- A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML…, Export OPML…, Add FreshRSS Account…,
+  Enter API Password… and Rename Folder….
   Remove Feed and Remove Source have none, because a confirmation asks for no input.
 
 ### Toolbar
@@ -244,7 +252,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Actions
 
 - The menus, the toolbar, the list header and the context menu of an article row offer only these actions.
-  Add Feed, Import OPML, Export OPML, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Copy Article URL, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle, the images toggle and Reset Pane Widths.
+  Add Feed, Import OPML, Export OPML, Add FreshRSS Account, Enter API Password, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Copy Article URL, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle, the images toggle and Reset Pane Widths.
   Search is not part of this area.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
@@ -257,7 +265,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   No menu item and no status line shows the reason, because only a toolbar button and a header button have a tooltip.
   The toolbar button or header button of a disabled action has a tooltip with the reason, as the Toolbar section says.
 - The app offers no Feedly login.
-  The local source (id 1) is the only source that the app makes, so the sidebar shows no source header.
+  The app makes the local source (id 1), and a FreshRSS source for a FreshRSS account.
 - Remove Feed and Remove Source ask for confirmation first, from the menus and the context menu.
   A small dialog names the feed or the source that the action acts on, and says what goes with it.
   It has Remove and Cancel buttons.
@@ -273,6 +281,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Each is disabled unless the selected row is of its kind: a feed, a folder or a source.
   Remove Source is also disabled for the local source (id 1), as the context menu is.
   Rename Folder is also disabled for the synthetic "Unfiled" folder (id -1), in the menus and the context menu.
+- Remove Feed, Move to Folder and Rename Folder are disabled for the feeds and folders of the FreshRSS source.
+  That covers the menus and the context menus.
 - Move to Folder in the Edit menu acts on the selected feed, and is disabled unless the selected row is a feed.
   In the context menu it acts on the row that the menu opened on, and does not change the selection.
   A disabled item shows no reason, as the line "No menu item and no status line shows the reason" says for every menu item.
@@ -325,6 +335,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Sidebar
 
 - The sidebar lists the Starred row, then sources, folders and feeds as one flat list.
+  An account adds a source with the name "FreshRSS" next to the Local source, so the sidebar shows both source headers.
   A source header shows only when there are two or more sources.
   The Starred row is not a source header.
 - The sidebar has a fixed row "Starred" above the first source.
@@ -370,6 +381,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A click on the selected row is not a step, and loads the list again.
   A key step opens no article, and marks nothing read.
 - The context menu of a row holds Remove Source, Rename Folder…, or Remove Feed then Move to Folder, by row kind.
+  The context menu of the FreshRSS source header holds "Enter API Password…", a separator, and "Remove Source".
   Move to Folder is a submenu, and the Menu bar section states its entries.
   The local source (id 1) has no context menu.
   For the "Unfiled" folder, Rename Folder… is shown disabled.
@@ -511,6 +523,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - While another pane is the focused pane, the selected row shows on gray.
   Its title is in the text color, and its unread count, chevron and folder icon are in the secondary text color.
 - A feed row can be dragged onto a folder, to move the feed to that folder.
+  A feed row of the FreshRSS source cannot be dragged.
   Only feed rows can be dragged.
   A source row, a folder row, the row of the "Unfiled" folder and the Starred row cannot.
   The targets are a folder other than "Unfiled", the "Unfiled" folder of the same source, and a feed row inside a folder, except the folder that holds the feed.
@@ -1046,6 +1059,67 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   While a toolbar button, a header button or the Star button has focus, Left Arrow and Right Arrow move the pane focus.
   On a focused splitter they move the splitter.
 
+### Add FreshRSS Account dialog
+
+- The dialog has the title "Add FreshRSS Account", and the buttons "Cancel" and "Sign In".
+  Its fields are "Server URL:", "User:" and "API password:", each with its label beside it.
+  The URL field has the placeholder "https://rss.example.com".
+  Under the password is the text "Set in your FreshRSS profile. Not the web password."
+  Any FreshRSS server works.
+- The URL field takes the web address of FreshRSS, and the app adds the API path.
+  An address with no scheme gets `https://`.
+  An address that holds a user name or a password is refused as not a web address.
+  So is one that starts with `http:` or `https:` and no `//`.
+- A box over the buttons has the heading "Your Local feeds", and says what happens to them:
+  "A Local feed that is also on the server moves to FreshRSS, with its articles and its read and starred marks."
+- An `http://` address is allowed.
+  While the URL field starts with `http://`, the dialog warns, before "Sign In" too:
+  "This address is not encrypted. Others on the network can read your password and articles."
+- The app signs in to the server before it saves the account.
+  When the sign-in fails, the dialog shows an error, and the app saves nothing.
+  It does not store the API password.
+- The app has at most one FreshRSS account.
+- The app refuses a server certificate that the system does not trust, and offers no way to accept it.
+  That holds for every request to the server.
+- The error texts of the dialog are these.
+  - Not a web address: "This is not a web address. Enter an address such as https://rss.example.com."
+  - Sign-in refused: "Sign-in failed. Check the user and the API password."
+  - Unreachable: "R2S2 cannot reach the server. Check the address and your connection."
+  - No FreshRSS API: "No FreshRSS API answers at this address. Check the address, and that FreshRSS allows API access."
+  - Certificate failure: "R2S2 cannot trust the certificate of this server, so it did not sign in."
+  - Error 503: "The server answered with error 503. Check that FreshRSS allows API access."
+  - Another server error, with its status and name: "The server answered with error 500 (Internal Server Error). Try again later."
+    A status with no name shows the number only.
+
+### Enter API Password dialog
+
+- The dialog has the title "Enter API Password", and the buttons "Cancel" and "Sign In".
+  It names the "Server URL:" and the "User:" as plain text that wraps, and has one field, "API password:".
+  For an `http://` address it shows the warning of the Add dialog.
+- A failed sign-in shows an error.
+  A refused sign-in says "Sign-in failed. Check the API password."
+  An unreachable server says "R2S2 cannot reach the server. Check your connection."
+  The other causes have the texts of the Add dialog.
+
+### Both sign-in dialogs
+
+- "Sign In" is disabled until each field of the dialog has text.
+- When the app cannot save a sign-in, the dialog shows "R2S2 could not save the account:" and the reason.
+- While the app checks the sign-in, the dialog shows "Signing in…" with a spinner.
+  The fields are disabled, and "Cancel" has the focus.
+  Cancel or Escape stops the check, saves nothing and closes the dialog.
+- The initial focus is on the URL field in the Add dialog, and on the password field in the other.
+  Enter signs in while "Sign In" is enabled.
+  Escape acts as Cancel.
+- After a failure, the focus goes to the field that the error is about.
+  In the Add dialog that is the URL for a bad address, an unreachable server, no FreshRSS API and a certificate failure.
+  It is the password for a refused sign-in, and "Sign In" for a server error.
+  In the Enter API Password dialog it is the password field.
+- The error text and the progress text are polite live regions.
+  The focused field also has the error as its accessible description.
+- A dialog takes its height from its content, and grows when a warning or an error appears.
+  Its text wraps, and is never cut.
+
 ### OPML
 
 - "Export OPML…" asks for a file, and writes an OPML file that holds each feed of the Local source, in its folder.
@@ -1069,8 +1143,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The View menu sends them.
 - Add Feed and an OPML import ignore white space around a feed URL.
   The core saves the URL without it, and fetches the new feed at once.
-- Add Feed puts a new feed in the local source (id 1).
+- Add Feed and Import OPML always put new feeds in the local source (id 1).
   The folder rules below hold for a selection in that source.
+  With a selection in the FreshRSS source, Add Feed puts a new feed in "Unfiled" of the Local source.
   A new feed goes to the folder of the selection.
   That is the selected folder, or the folder of the selected feed.
   With nothing selected, or with the Starred row, a source or the "Unfiled" folder selected, the feed goes to "Unfiled".
@@ -1090,6 +1165,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - A feed that the app already has is a feed whose stored URL is the same text as the address, without the white space around it.
   The feed table has a `UNIQUE` constraint on the URL.
   Such a feed keeps its folder, and Add Feed fetches it again.
+  A feed of the FreshRSS source is different: Add Feed selects it, adds nothing, and fetches nothing from its site.
 
 ### Sync status
 
@@ -1144,8 +1220,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Database
 
-- The database has schema version 4.
-  When the app opens a database with an older version, it updates the database step by step to version 4.
+- The database has schema version 5.
+  When the app opens a database with an older version, it updates the database step by step to version 5.
   Each step sets its own version number.
   The step to version 3 is one transaction, with its version number.
   That step deletes each Feedly source, with its folders, feeds, articles and tokens.
@@ -1157,6 +1233,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   It adds the stored icon and the time of the last icon attempt to `feeds`.
   Existing feeds get no icon and no attempt time, and keep all other values.
   If the step to version 4 fails, the database stays at version 3, and the app stops with the error.
+- The step to version 5 is one transaction, with its version number.
+  A source can then also be a FreshRSS source, and there is at most one.
+  The app never gives the id of a removed source to a new one.
+  The step adds the table for the account, which holds the server address, the user and the sign-in token.
+  It also adds the columns that the FreshRSS sync uses on feeds and articles.
+  Existing rows keep all their values, and get nothing in the new columns.
+  If the step to version 5 fails, the database stays at version 4, and the app stops with the error.
 - At start, the app reads the stored icon of each feed that has one.
   A stored icon that does not load as an image is logged and left out.
 
@@ -1318,96 +1401,10 @@ Where the design differs from a rule here, the rule holds.
 
 ### Menu bar and actions
 
-- **Not built** File also has "Add FreshRSS Account…" and "Enter API Password…".
-  This changes the Behavior > Menu bar line "File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O), Export OPML…, a separator and Quit (Control+Q)."
-  It also changes the line "A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML…, Export OPML… and Rename Folder…."
-- **Not built** The File menu holds, in this order: "Add Feed…", "Import OPML…", "Export OPML…", a separator,
-  "Add FreshRSS Account…", "Enter API Password…", a separator, and "Quit".
-- **Not built** The context menu of the FreshRSS source header holds "Enter API Password…", a separator, and "Remove Source".
-- **Not built** "Add FreshRSS Account…" opens the dialog below.
-  It is disabled while an account exists.
-- **Not built** "Enter API Password…" opens the Enter API Password dialog below, which signs in again.
-  The app saves the new sign-in only when it succeeds.
-  The local data and the pending marks stay.
-  It is disabled while no account exists.
-  This changes the Behavior > Sidebar line "The context menu of a row holds Remove Source, Rename Folder…, or Remove Feed then Move to Folder, by row kind."
-- **Not built** Add Feed and Import OPML always put new feeds in the Local source.
-  With a selection in the FreshRSS source, Add Feed puts a new feed in "Unfiled" of the Local source.
-  This changes the Behavior > Refresh line "With nothing selected, or with the Starred row, a source or the \"Unfiled\" folder selected, the feed goes to \"Unfiled\"."
-- **Not built** Add Feed with a URL that is already in the FreshRSS source selects that feed.
-  It adds nothing, and fetches nothing from the site of the feed.
-  This changes the Behavior > Refresh line "Such a feed keeps its folder, and Add Feed fetches it again."
-- **Not built** Remove Feed, Move to Folder and Rename Folder are disabled for the feeds and folders of the FreshRSS source.
-  That covers the menus and the context menus.
-  A feed row of that source cannot be dragged.
-  This changes the Behavior > Actions lines "Each is disabled unless the selected row is of its kind: a feed, a folder or a source." and "Move to Folder in the Edit menu acts on the selected feed, and is disabled unless the selected row is a feed."
-  It also changes the Behavior > Sidebar line "A feed row can be dragged onto a folder, to move the feed to that folder."
 - **Not built** Refresh All and Refresh Feed on a FreshRSS feed run a FreshRSS sync.
   The app cannot make the server fetch a feed.
-- **Not built** Add FreshRSS Account and Enter API Password join the list in the Behavior > Actions line that starts "The menus, the toolbar, the list header and the context menu of an article row offer only these actions."
-
-### Add FreshRSS Account dialog
-
-- **Not built** The dialog has the title "Add FreshRSS Account", and the buttons "Cancel" and "Sign In".
-  Its fields are "Server URL:", "User:" and "API password:", each with its label beside it.
-  The URL field has the placeholder "https://rss.example.com".
-  Under the password is the text "Set in your FreshRSS profile. Not the web password."
-  Any FreshRSS server works.
-- **Not built** The URL field takes the web address of FreshRSS, and the app adds the API path.
-  An address with no scheme gets `https://`.
-  An address that holds a user name or a password is refused as not a web address.
-- **Not built** A box over the buttons has the heading "Your Local feeds", and says what happens to them:
-  "A Local feed that is also on the server moves to FreshRSS, with its articles and its read and starred marks."
-- **Not built** An `http://` address is allowed.
-  While the URL field starts with `http://`, the dialog warns, before "Sign In" too:
-  "This address is not encrypted. Others on the network can read your password and articles."
-- **Not built** The app signs in to the server before it saves the account.
-  When the sign-in fails, the dialog shows an error, and the app saves nothing.
-- **Not built** The app has at most one FreshRSS account.
-- **Not built** The app refuses a server certificate that the system does not trust, and offers no way to accept it.
-  That holds for every request to the server.
-- **Not built** The error texts of the dialog are these.
-  - Not a web address: "This is not a web address. Enter an address such as https://rss.example.com."
-  - Sign-in refused: "Sign-in failed. Check the user and the API password."
-  - Unreachable: "R2S2 cannot reach the server. Check the address and your connection."
-  - No FreshRSS API: "No FreshRSS API answers at this address. Check the address, and that FreshRSS allows API access."
-  - Certificate failure: "R2S2 cannot trust the certificate of this server, so it did not sign in."
-  - Error 503: "The server answered with error 503. Check that FreshRSS allows API access."
-  - Another server error, with its status and name: "The server answered with error 500 (Internal Server Error). Try again later."
-    A status with no name shows the number only.
-
-### Enter API Password dialog
-
-- **Not built** The dialog has the title "Enter API Password", and the buttons "Cancel" and "Sign In".
-  It names the "Server URL:" and the "User:" as plain text that wraps, and has one field, "API password:".
-  For an `http://` address it shows the warning of the Add dialog.
-- **Not built** A failed sign-in shows an error.
-  A refused sign-in says "Sign-in failed. Check the API password."
-  An unreachable server says "R2S2 cannot reach the server. Check your connection."
-  The other causes have the texts of the Add dialog.
-
-### Both sign-in dialogs
-
-- **Not built** "Sign In" is disabled until each field of the dialog has text.
-- **Not built** While the app checks the sign-in, the dialog shows "Signing in…" with a spinner.
-  The fields are disabled, and "Cancel" has the focus.
-  Cancel or Escape stops the check, saves nothing and closes the dialog.
-- **Not built** The initial focus is on the URL field in the Add dialog, and on the password field in the other.
-  Enter signs in while "Sign In" is enabled.
-  Escape acts as Cancel.
-- **Not built** After a failure, the focus goes to the field that the error is about.
-  In the Add dialog that is the URL for a bad address, an unreachable server, no FreshRSS API and a certificate failure.
-  It is the password for a refused sign-in, and "Sign In" for a server error.
-  In the Enter API Password dialog it is the password field.
-- **Not built** The error text and the progress text are polite live regions.
-  The focused field also has the error as its accessible description.
-- **Not built** A dialog takes its height from its content, and grows when a warning or an error appears.
-  Its text wraps, and is never cut.
-
 ### Sidebar
 
-- **Not built** An account adds a source with the name "FreshRSS" next to the Local source, so the sidebar shows both source headers.
-  This changes the Behavior > Actions line "The local source (id 1) is the only source that the app makes, so the sidebar shows no source header."
 - **Not built** After a FreshRSS sync that fails, a message block shows under the FreshRSS source header.
   The causes are a sign-in error, a server error and an unreachable server.
   The block goes at the next FreshRSS sync that succeeds.

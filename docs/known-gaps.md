@@ -22,12 +22,6 @@ Each gap below is known and open.
   WCAG 2.5.8 asks for 24 pixels.
   The keys and Reset Pane Widths are the other ways to set a width.
 
-## Add Feed
-
-- With a folder of a second source selected, or a feed in one, Add Feed saves the feed in the local source with the folder id of the other source.
-  The sidebar shows no row for it, and Add Feed selects nothing.
-  The app makes no second source.
-
 ## Appearance
 
 - On macOS, the text is tighter than the same text in a native app.
@@ -190,7 +184,7 @@ Each gap below is known and open.
 
 ## Menus
 
-- On macOS, the menu bar shows only the app menu while the Add Feed, Rename Folder or Remove dialog has focus.
+- On macOS, the menu bar shows only the app menu while the Add Feed, Rename Folder, Remove or FreshRSS sign-in dialog has focus.
   The app menu has the title "R2S2" in the bundle, and "r2s2" in the plain binary.
   Slint gives each window its own menu bar, and each dialog is a window with no `MenuBar`.
   A native macOS app keeps its menus while a dialog is open, and disables the items that do not apply.

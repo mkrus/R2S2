@@ -2,7 +2,7 @@ use anyhow::Context;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::model::{Article, Feed, Folder, Source, SourceKind, UNFILED_FOLDER_ID};
+use crate::model::{Article, Feed, Folder, FreshRssAccount, Source, SourceKind, UNFILED_FOLDER_ID};
 use crate::store::FeedMetaUpdate;
 
 // ── Sources ───────────────────────────────────────────────────────────────────
@@ -66,6 +66,57 @@ pub fn set_source_expanded(conn: &Connection, source_id: i64, expanded: bool) ->
     Ok(())
 }
 
+// ── FreshRSS account ─────────────────────────────────────────────────────────
+
+/// The source name of a FreshRSS account.
+const FRESHRSS_NAME: &str = "FreshRSS";
+
+/// Add the FreshRSS source and its login, and return the source id.
+/// The caller holds a transaction, so that no source stays without its login.
+pub fn insert_freshrss_account(
+    conn: &Connection,
+    server_url: &str,
+    username: &str,
+    auth_token: &str,
+) -> anyhow::Result<i64> {
+    let source_id = insert_source(conn, SourceKind::FreshRss, FRESHRSS_NAME)?;
+    conn.execute(
+        "INSERT INTO freshrss_accounts (source_id, server_url, username, auth_token) VALUES (?1, ?2, ?3, ?4)",
+        params![source_id, server_url, username, auth_token],
+    )
+    .context("insert_freshrss_account")?;
+    Ok(source_id)
+}
+
+pub fn get_freshrss_account(conn: &Connection) -> anyhow::Result<Option<FreshRssAccount>> {
+    conn.query_row(
+        "SELECT source_id, server_url, username, auth_token FROM freshrss_accounts",
+        [],
+        |r| {
+            Ok(FreshRssAccount {
+                source_id: r.get(0)?,
+                server_url: r.get(1)?,
+                username: r.get(2)?,
+                auth_token: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .context("get_freshrss_account")
+}
+
+/// Store the token of a new sign-in.
+/// Returns false when the account is gone.
+pub fn set_freshrss_token(conn: &Connection, source_id: i64, auth_token: &str) -> anyhow::Result<bool> {
+    let changed = conn
+        .execute(
+            "UPDATE freshrss_accounts SET auth_token = ?2 WHERE source_id = ?1",
+            params![source_id, auth_token],
+        )
+        .context("set_freshrss_token")?;
+    Ok(changed == 1)
+}
+
 // ── Folders ──────────────────────────────────────────────────────────────────
 
 pub fn get_folders(conn: &Connection) -> anyhow::Result<Vec<Folder>> {
@@ -116,12 +167,21 @@ pub fn rename_folder(conn: &Connection, folder_id: i64, name: &str) -> anyhow::R
 // ── Feeds ─────────────────────────────────────────────────────────────────────
 
 pub fn get_feeds(conn: &Connection) -> anyhow::Result<Vec<Feed>> {
+    feeds_where(conn, "1")
+}
+
+/// The feeds that the app fetches from their sites: those of the Local sources.
+pub fn get_local_feeds(conn: &Connection) -> anyhow::Result<Vec<Feed>> {
+    feeds_where(conn, "source_id IN (SELECT id FROM sources WHERE kind = 'local')")
+}
+
+fn feeds_where(conn: &Connection, condition: &str) -> anyhow::Result<Vec<Feed>> {
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT id, source_id, folder_id, url, title, site_url, etag, last_modified, position,
                     icon_attempted_at
-             FROM feeds ORDER BY position, id",
-        )
+             FROM feeds WHERE {condition} ORDER BY position, id"
+        ))
         .context("prepare get_feeds")?;
     let rows = stmt
         .query_map([], |r| {
@@ -1270,5 +1330,100 @@ mod tests {
         let in_tech: Vec<i64> =
             get_feeds(&db).unwrap().into_iter().filter(|f| f.folder_id == Some(tech)).map(|f| f.id).collect();
         assert_eq!(in_tech, [ids[0], ids[1], moved, ids[2]]);
+    }
+
+    /// A store with a Local feed, and a FreshRSS account with a folder, a feed and an article.
+    fn store_with_account() -> (crate::db::SqliteStore, i64) {
+        let store = crate::db::SqliteStore::open_in_memory().unwrap();
+        store.insert_feed("https://local.example/feed", None).unwrap();
+        let source = store.add_freshrss_account("https://rss.example.com", "user", "token").unwrap();
+        let folder = store.insert_folder_in_source("News", source).unwrap();
+        let feed = store.insert_feed_in_source("https://remote.example/feed", Some(folder), source).unwrap();
+        store
+            .upsert_articles(&[Article {
+                id: 0,
+                feed_id: feed,
+                guid: "g".into(),
+                title: None,
+                link: None,
+                body: None,
+                published_at: None,
+                is_read: false,
+                is_starred: true,
+            }])
+            .unwrap();
+        (store, source)
+    }
+
+    fn urls(feeds: Vec<Feed>) -> Vec<String> {
+        feeds.into_iter().map(|f| f.url).collect()
+    }
+
+    #[test]
+    fn an_account_is_a_freshrss_source_with_its_login() {
+        let (store, source) = store_with_account();
+        let sources = store.get_sources().unwrap();
+        assert_eq!(sources.len(), 2);
+        assert_eq!((sources[1].id, &sources[1].kind, sources[1].name.as_str()), (source, &SourceKind::FreshRss, "FreshRSS"));
+        let account = store.get_freshrss_account().unwrap().expect("an account");
+        assert_eq!(account.source_id, source);
+        assert_eq!(account.server_url, "https://rss.example.com");
+        assert_eq!((account.username.as_str(), account.auth_token.as_str()), ("user", "token"));
+
+        assert!(store.add_freshrss_account("https://other.example.com", "u", "t").is_err());
+        assert_eq!(store.get_sources().unwrap().len(), 2, "no source stays without a login");
+
+        assert!(store.set_freshrss_token(source, "new").unwrap());
+        assert_eq!(store.get_freshrss_account().unwrap().unwrap().auth_token, "new");
+        assert!(!store.set_freshrss_token(source + 1, "lost").unwrap());
+    }
+
+    #[test]
+    fn the_local_feeds_leave_out_the_freshrss_feeds() {
+        let (store, _) = store_with_account();
+        assert_eq!(urls(store.get_local_feeds().unwrap()), ["https://local.example/feed"]);
+        assert_eq!(store.get_feeds().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn delete_source_removes_the_data_and_the_login_of_the_source() {
+        let (store, source) = store_with_account();
+
+        store.delete_source(source).unwrap();
+
+        assert!(store.get_freshrss_account().unwrap().is_none());
+        assert_eq!(urls(store.get_feeds().unwrap()), ["https://local.example/feed"]);
+        assert!(store.get_folders().unwrap().is_empty());
+        assert!(store.get_starred_articles(&[]).unwrap().is_empty());
+        assert_eq!(store.get_sources().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_account_that_cannot_be_saved_leaves_no_source() {
+        let store = crate::db::SqliteStore::open_in_memory().unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail BEFORE INSERT ON freshrss_accounts BEGIN SELECT RAISE(ABORT, 'no'); END;",
+            )
+            .unwrap();
+
+        assert!(store.add_freshrss_account("https://rss.example.com", "u", "t").is_err());
+
+        assert_eq!(store.get_sources().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_source_that_cannot_be_deleted_keeps_its_data() {
+        let (store, source) = store_with_account();
+        let before = (urls(store.get_feeds().unwrap()), store.get_folders().unwrap().len());
+        store
+            .conn
+            .execute_batch("CREATE TRIGGER fail BEFORE DELETE ON sources BEGIN SELECT RAISE(ABORT, 'no'); END;")
+            .unwrap();
+
+        assert!(store.delete_source(source).is_err());
+
+        assert_eq!((urls(store.get_feeds().unwrap()), store.get_folders().unwrap().len()), before);
     }
 }

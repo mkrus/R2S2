@@ -1,0 +1,103 @@
+// The parts that the two FreshRSS sign-in dialogs share.
+import { Button, Palette, Spinner } from "std-widgets.slint";
+
+// The field that a sign-in error is about.
+// It takes the focus.
+export enum ErrorField {
+    none,
+    url,
+    password,
+    sign-in,
+}
+
+export component FormText inherits Text {
+    color: Palette.foreground;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+// A warning or an error.
+// The icon gives the shape, so color carries no meaning.
+export component Notice inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 6px;
+    VerticalLayout {
+        alignment: start;
+        padding-top: 1px;
+        Image {
+            accessible-role: none;
+            source: @image-url("icons/lucide/triangle-alert.svg");
+            colorize: Palette.foreground;
+            width: 14px;
+            height: 14px;
+        }
+    }
+    FormText {
+        text: root.text;
+        horizontal-stretch: 1;
+        accessible-role: AccessibleRole.text;
+        accessible-live-region: polite;
+    }
+}
+
+// The label beside a field.
+export component LabeledRow inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 8px;
+    FormText {
+        text: root.label;
+        width: 92px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        wrap: no-wrap;
+    }
+    @children
+}
+
+// The progress at the left, then Cancel and Sign In.
+export component SignInButtons inherits HorizontalLayout {
+    in property <bool> busy;
+    in property <bool> ready;
+    out property <bool> cancel-has-focus: cancel-button.has-focus;
+    out property <bool> sign-in-has-focus: sign-in-button.has-focus;
+    callback cancel();
+    callback sign-in();
+
+    public function focus-cancel() {
+        cancel-button.focus();
+    }
+    public function focus-sign-in() {
+        sign-in-button.focus();
+    }
+
+    spacing: 8px;
+    padding-top: 4px;
+    if root.busy : Spinner {
+        indeterminate: true;
+        width: 20px;
+        height: 20px;
+    }
+    progress := FormText {
+        text: root.busy ? "Signing in…" : "";
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        accessible-role: AccessibleRole.text;
+        accessible-live-region: polite;
+    }
+    cancel-button := Button {
+        text: "Cancel";
+        min-width: 80px;
+        clicked => {
+            root.cancel();
+        }
+    }
+    sign-in-button := Button {
+        text: "Sign In";
+        min-width: 80px;
+        primary: root.ready;
+        enabled: root.ready;
+        clicked => {
+            root.sign-in();
+        }
+    }
+}

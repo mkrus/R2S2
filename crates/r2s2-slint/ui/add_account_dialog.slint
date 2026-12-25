@@ -1,0 +1,158 @@
+import { LineEdit, Palette } from "std-widgets.slint";
+import { EscapeScope, Sel } from "common.slint";
+import { ErrorField, FormText, LabeledRow, Notice, SignInButtons } from "account_forms.slint";
+
+export component AddAccountDialog inherits Dialog {
+    title: "Add FreshRSS Account";
+    // The height comes from the content, and grows with a warning or an error.
+    min-width: 440px;
+    preferred-width: 440px;
+    // Dialog takes no padding from the style metrics.
+    padding: 16px;
+
+    // The server URL, the user and the API password.
+    callback sign-in(string, string, string);
+    // Cancel or Escape.
+    callback cancelled();
+    // Rust implements it: whether the address is not encrypted.
+    pure callback is-plain-http(string) -> bool;
+
+    in-out property <string> server-url <=> url.text;
+    in-out property <string> user <=> user-field.text;
+    in-out property <string> password <=> password-field.text;
+    out property <bool> busy;
+    out property <string> error;
+    out property <ErrorField> error-field;
+    out property <bool> url-has-focus: url.has-focus;
+    out property <bool> password-has-focus: password-field.has-focus;
+    out property <bool> cancel-has-focus <=> buttons.cancel-has-focus;
+    out property <bool> sign-in-has-focus <=> buttons.sign-in-has-focus;
+
+    property <bool> ready: !root.busy && url.text != "" && user-field.text != "" && password-field.text != "";
+
+    forward-focus: url;
+
+    // Disables the fields while the app checks the sign-in.
+    public function start-check() {
+        root.error = "";
+        root.error-field = ErrorField.none;
+        root.busy = true;
+        buttons.focus-cancel();
+    }
+
+    public function show-error(text: string, field: ErrorField) {
+        root.busy = false;
+        root.error = text;
+        root.error-field = field;
+        if (field == ErrorField.url) {
+            url.focus();
+        } else if (field == ErrorField.password) {
+            password-field.focus();
+        } else if (field == ErrorField.sign-in) {
+            buttons.focus-sign-in();
+        }
+    }
+
+    function submit() {
+        if (root.ready) {
+            root.sign-in(url.text, user-field.text, password-field.text);
+        }
+    }
+
+    function cancel() {
+        root.hide();
+        root.cancelled();
+    }
+
+    EscapeScope {
+        escaped => {
+            root.cancel();
+        }
+
+        VerticalLayout {
+            spacing: 10px;
+
+            LabeledRow {
+                label: "Server URL:";
+                url := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "https://rss.example.com";
+                    enabled: !root.busy;
+                    accessible-label: "Server URL:";
+                    accessible-description: root.error-field == ErrorField.url ? root.error : "";
+                    accepted => {
+                        root.submit();
+                    }
+                }
+            }
+            if root.is-plain-http(url.text) : HorizontalLayout {
+                padding-left: 100px;
+                Notice {
+                    text: "This address is not encrypted. Others on the network can read your password and articles.";
+                }
+            }
+            LabeledRow {
+                label: "User:";
+                user-field := LineEdit {
+                    horizontal-stretch: 1;
+                    enabled: !root.busy;
+                    accessible-label: "User:";
+                    accepted => {
+                        root.submit();
+                    }
+                }
+            }
+            LabeledRow {
+                label: "API password:";
+                password-field := LineEdit {
+                    horizontal-stretch: 1;
+                    input-type: InputType.password;
+                    enabled: !root.busy;
+                    accessible-label: "API password:";
+                    accessible-description: root.error-field == ErrorField.password ? root.error : "";
+                    accepted => {
+                        root.submit();
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-left: 100px;
+                FormText {
+                    text: "Set in your FreshRSS profile. Not the web password.";
+                    color: Sel.secondary;
+                    font-size: 12px;
+                }
+            }
+            Rectangle {
+                border-width: 1px;
+                border-color: Palette.border;
+                border-radius: 6px;
+                background: Palette.alternate-background;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 4px;
+                    FormText {
+                        text: "Your Local feeds";
+                        font-weight: 700;
+                    }
+                    FormText {
+                        text: "A Local feed that is also on the server moves to FreshRSS, with its articles and its read and starred marks.";
+                    }
+                }
+            }
+            if root.error != "" : Notice {
+                text: root.error;
+            }
+            buttons := SignInButtons {
+                busy: root.busy;
+                ready: root.ready;
+                cancel => {
+                    root.cancel();
+                }
+                sign-in => {
+                    root.submit();
+                }
+            }
+        }
+    }
+}

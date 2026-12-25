@@ -27,6 +27,7 @@ export component FeedList {
     callback rename-folder(int, string);
     callback remove-feed(int);
     callback move-feed(int, int);
+    callback enter-api-password();
     // A feed row dropped on a folder: the feed id and the folder id.
     callback feed-moved(int, int);
 
@@ -216,6 +217,13 @@ export component FeedList {
                         ContextMenuArea {
                             enabled: row.has-context-menu;
                             Menu {
+                                if item.kind == SidebarKind.source && item.remote : MenuItem {
+                                    title: "Enter API Password…";
+                                    activated => {
+                                        root.enter-api-password();
+                                    }
+                                }
+                                if item.kind == SidebarKind.source && item.remote : MenuSeparator {}
                                 if item.kind == SidebarKind.source : MenuItem {
                                     title: "Remove Source";
                                     activated => {
@@ -225,19 +233,21 @@ export component FeedList {
                                 if item.kind == SidebarKind.folder : MenuItem {
                                     title: "Rename Folder…";
                                     // Id -1 is the Unfiled folder.
-                                    enabled: item.id != -1;
+                                    enabled: item.id != -1 && !item.remote;
                                     activated => {
                                         root.rename-folder(item.id, item.title);
                                     }
                                 }
                                 if item.kind == SidebarKind.feed : MenuItem {
                                     title: "Remove Feed";
+                                    enabled: !item.remote;
                                     activated => {
                                         root.remove-feed(item.id);
                                     }
                                 }
                                 if item.kind == SidebarKind.feed : Menu {
                                     title: "Move to Folder";
+                                    enabled: !item.remote;
                                     for target in item.move-targets : MenuItem {
                                         title: target.title;
                                         enabled: target.id != item.folder-id;
@@ -248,9 +258,9 @@ export component FeedList {
                                 }
                             }
 
-                            // Only a feed row drags, and a click or a right click still reaches the row.
+                            // Only a Local feed row drags, and a click or a right click still reaches the row.
                             drag-area := DragArea {
-                                enabled: item.kind == SidebarKind.feed;
+                                enabled: item.kind == SidebarKind.feed && !item.remote;
                                 allow-move: true;
                                 data: DragApi.text-to-transfer(item.url);
                                 drag-image: row.drag-picture;

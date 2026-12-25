@@ -126,12 +126,12 @@ async fn run_sync<F: FeedFetcher + 'static, I: IconFetcher>(
                     Some(SyncCommand::RefreshFeed(id)) => {
                         synced(&tx_ui, async {
                             icons.forget_settled();
-                            match store.get_feeds() {
+                            match store.get_local_feeds() {
                                 Ok(feeds) => match feeds.into_iter().find(|f| f.id == id) {
                                     Some(feed) => {
                                         refresh_feed(&feed, &store, &*fetcher, &mut icons, true, &tx_ui).await
                                     }
-                                    None => log::warn!("sync: RefreshFeed: no feed found with id {id}"),
+                                    None => log::warn!("sync: RefreshFeed: no Local feed with id {id}"),
                                 },
                                 Err(e) => log::error!("sync: RefreshFeed: get_feeds failed: {e}"),
                             }
@@ -141,7 +141,7 @@ async fn run_sync<F: FeedFetcher + 'static, I: IconFetcher>(
                     Some(SyncCommand::AddFeed(url)) => {
                         synced(&tx_ui, async {
                             icons.forget_settled();
-                            match store.get_feeds() {
+                            match store.get_local_feeds() {
                                 Ok(feeds) => {
                                     if let Some(feed) = feeds.into_iter().find(|f| f.url == url.trim()) {
                                         refresh_feed(&feed, &store, &*fetcher, &mut icons, false, &tx_ui).await;
@@ -184,7 +184,7 @@ async fn refresh_all<F: FeedFetcher + 'static, I: IconFetcher>(
 ) {
     icons.forget_settled();
     let Ok(feeds) = store
-        .get_feeds()
+        .get_local_feeds()
         .inspect_err(|e| log::error!("sync: get_feeds failed: {e}"))
     else {
         return;
@@ -483,9 +483,9 @@ fn send_or_log(tx: &tmpsc::UnboundedSender<UiUpdate>, update: UiUpdate) {
     }
 }
 
-/// The log line for an added feed that is not in the store.
+/// The log line for an added feed that the Local source does not have.
 fn missing_feed_message(url: &str) -> String {
-    format!("sync: AddFeed: no feed found with url {}", redacted(url))
+    format!("sync: AddFeed: no Local feed with url {}", redacted(url))
 }
 
 #[cfg(test)]
@@ -589,6 +589,34 @@ mod tests {
         assert_eq!(run.fetcher.most_in_flight.load(Ordering::SeqCst), PARALLEL_FETCHES);
         // Each result reaches the feed that it was fetched for.
         assert_eq!(run.titles, run.urls);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_freshrss_feed_is_never_fetched_from_its_site() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        store.insert_feed("https://local.example/feed", None).unwrap();
+        let source = store.add_freshrss_account("https://rss.example.com", "u", "t").unwrap();
+        let remote = store.insert_feed_in_source("https://remote.example/feed", None, source).unwrap();
+        let fetcher = Arc::new(CountingFetcher::default());
+        let (tx_cmd, rx_cmd) = tmpsc::unbounded_channel();
+        let (tx_ui, _rx_ui) = tmpsc::unbounded_channel();
+        for command in [
+            SyncCommand::RefreshFeed(remote),
+            SyncCommand::AddFeed("https://remote.example/feed".into()),
+            SyncCommand::RefreshAll,
+        ] {
+            tx_cmd.send(command).unwrap();
+        }
+
+        let sync = run_sync(store, fetcher.clone(), Arc::new(NoIcons), rx_cmd, tx_ui);
+        let stop = async move {
+            tokio::time::sleep(Duration::from_mins(16)).await;
+            drop(tx_cmd);
+        };
+        tokio::join!(sync, stop);
+
+        // The Local feed: the first refresh, Refresh All and the timed refresh.
+        assert_eq!(fetcher.fetches.load(Ordering::SeqCst), 3);
     }
 
     /// What the UI sees of a run: the two sync events, and any other update.
