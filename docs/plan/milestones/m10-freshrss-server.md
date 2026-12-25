@@ -1,6 +1,6 @@
 # Milestone 10: FreshRSS server
 
-Spec: `docs/spec/freshrss-server.md`, every **Not built** rule under "Planned" (`165f916`).
+Spec: `docs/spec/freshrss-server.md`, every **Not built** rule under "Planned" (`165f916`, `0fd7772`).
 Design: none, because the server adds no R2S2 screen.
 Issue: none, as the owner decided.
 Decision record: none (the project has none).

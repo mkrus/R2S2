@@ -1,6 +1,6 @@
 # Milestone 11: FreshRSS source
 
-Spec: `docs/spec/freshrss.md` and `docs/spec/main-window.md`, every **Not built** rule under "Planned" (`165f916`, `83a9f60`, `93a0c21`, `0fd7772`).
+Spec: `docs/spec/freshrss.md` and `docs/spec/main-window.md`, every **Not built** rule under "Planned" (`165f916`, `83a9f60`, `93a0c21`, `0fd7772`, `811a4bd`, `2cfb5d2`).
 Design: [design B](../../design/freshrss/README.md#design-b-a-block-under-the-header) (`818732d`).
 Issue: none, as the owner decided.
 Decision record: none (the project has none).
@@ -89,7 +89,7 @@ One transaction, as `migrate_v3`.
 - `feeds` gets `remote_id TEXT`.
 - `articles` gets `remote_id INTEGER`, and an index on `(feed_id, remote_id)`.
 - `articles` also gets `read_pending`, `star_pending` and `move_unmatched`, each `INTEGER NOT NULL DEFAULT 0`.
-  `move_unmatched` marks a Local article of a moved or joined feed that found no server article.
+  `move_unmatched` marks a Local article of a moved feed that found no server article.
   Only such an article can match at a later sync.
 
 Existing rows: each source, folder, feed and article keeps every value.
@@ -167,10 +167,10 @@ One sync does these in order.
 2. Read the whole feed list.
    An empty list while the source has feeds fails the sync.
 3. Read the id lists: all unread, all starred, and read ids of the last 30 days.
-   For each feed that moves or joins (step 4), also read all the ids of that feed, with no time limit.
+   For each feed that moves (step 4), also read all the ids of that feed, with no time limit.
 4. Read the contents of the ids that the database does not hold.
    A read article with a publish time older than 30 days is dropped.
-   An article of a moving or joining feed is never dropped, so it can match, and it shows in the feed.
+   An article of a moving feed is never dropped, so it can match, and it shows in the feed.
 5. For a stored article that left the unread or starred list, ask the server for its contents.
    When it is gone, the article was purged.
    It keeps its state, loses its `remote_id` and its pending flags, and gets no more marks.
@@ -186,14 +186,21 @@ An empty list with no such feed is a good sync.
 The write:
 
 - The account row must still exist, else the results are dropped.
-- A server feed matches a stored FreshRSS feed by URL.
-  Each URL match is made first.
-  A server feed left over matches a stored feed left over by `remote_id`.
-- Each match writes the listed URL and `remote_id`.
-  So a `remote_id` match stores a changed URL.
+- A server feed matches a stored FreshRSS feed, one to one, in this order:
+  1. the same URL and the same `remote_id`;
+  2. the same `remote_id`, when its stored URL is not in the list,
+     and the stored feed that has the listed URL has a `remote_id` that is not in the list;
+  3. the same URL;
+  4. the same `remote_id`.
+- Rule 2 covers a dropped feed whose URL another feed takes.
+  The feed that changed keeps its articles, and the dropped one goes.
+- Each match writes the listed URL and `remote_id`, except a URL that is in Local.
 - The write deletes the unlisted feeds before it writes a URL, because `url` is unique.
-- A new server feed whose URL is in Local is skipped (step 3), or moves (step 4).
-- A stored FreshRSS feed whose new URL is in Local keeps its old URL (step 3), or the Local feed joins it (step 4).
+- A server feed with no match is new.
+  A new one whose URL is in Local is skipped (step 3), or moves (step 4).
+- A stored FreshRSS feed whose new URL is in Local keeps its old URL.
+  The Local feed stays, and no sync merges the two.
+  When the Local feed goes, the next sync writes the new URL.
 - Folders follow the server categories by name.
   The feeds of the category "Uncategorized" get no folder, so they show in "Unfiled".
   A folder of this source that no listed feed uses goes.
@@ -223,7 +230,8 @@ Refresh Feed forces the attempt.
 ### Move of Local feeds (step 4)
 
 Inside the same transaction.
-A feed moves or joins only when step 3 of this sync read all its ids.
+A feed moves only when step 3 of this sync read all its ids.
+Only a new server feed moves a Local feed.
 A Local feed that the user adds during the sync waits for the next one.
 
 - The two URLs must be exactly the same text.
@@ -238,16 +246,6 @@ A Local feed that the user adds during the sync waits for the next one.
 - A later sync matches a new server article only against articles with `move_unmatched`, by the same rule.
   A match clears the column.
   A purged article never gets it, so a new article cannot merge into it.
-
-**Join**, when the URL of a FreshRSS feed changed to the URL of a Local feed:
-
-- The FreshRSS feed row stays, with its id and icon.
-- The Local articles change to that feed, the Local feed goes, and then the URL is written.
-- The server side of the match is the stored server articles of the feed and the new ones.
-- For a matched pair, the Local row stays and the stored server row goes.
-  The Local row takes the state and the pending flags of the server row.
-  It then gets its own flags, as in a move.
-- A selected Local feed, or an open article whose row goes, clears or moves to the row that stays.
 - A selection of the moved feed or of its Local folder stays on a row that exists, or clears.
 - A Local folder that the move empties stays.
 
@@ -277,10 +275,13 @@ The plain `ConfirmRemoveDialog` stays for feeds.
   The sync thread sets pending marks too, in a move or a later match.
   So the event loop alone cannot close the gap.
 - "Remove" with no pending mark uses the same function.
-- The account row gets `removing` while the send runs.
-  A sync write that finds it moves and joins no feed.
-  Cancel clears it, and so does the start of the app.
-  See open question 1.
+- The account row gets `removing` from the time the confirmation opens.
+  The app sets it before it reads the name and the counts for the dialog.
+  A sync write reads it inside its transaction, and then moves no Local feed.
+- Each way out clears it: Cancel, Escape, the window close button, Quit, and a removal dialog that replaces this one.
+  `confirm_removal` hides an old dialog with no close event, so it clears the column itself.
+- The start of the app clears it, which covers a crash.
+- The dialog of the FreshRSS source opens this way with no pending mark too.
 - One 10 second timer covers the whole send.
 - The send does not wait for the sync loop.
   Both can send the same mark.
@@ -367,8 +368,10 @@ The recorded shapes of `api-facts.md` give the fixtures, with made-up data.
 | A later match takes only `move_unmatched` articles | `sync.rs` | core | 4 |
 | A starred Local article older than 30 days matches a read server article, and gets its star; the other older articles of the feed stay | `sync.rs` | core | 4 |
 | A `remote_id` match stores the changed URL | `sync.rs` | core | 3 |
-| A changed URL that is a Local URL: the old URL stays (step 3), then the Local feed joins, no article is lost, and marks go out | `sync.rs`, `app.rs` | core, app | 3, 4 |
-| Within FreshRSS: two feeds that swap URLs, and a feed that takes the URL of an unlisted one, write with no unique error | `sync.rs` | core | 3 |
+| A dropped feed and a second feed that takes its URL: the second keeps its articles, and the dropped one goes | `sync.rs` | core | 3 |
+| A renumbered list with the same URLs keeps each feed's articles | `sync.rs` | core | 3 |
+| A changed URL that is a Local URL: the old URL stays, also after a second sync, both feeds keep their articles, and the new URL arrives when the Local feed goes | `sync.rs` | core | 3, 4 |
+| Two feeds that swap URLs write with no unique error | `sync.rs` | core | 3 |
 | A Local feed added during a sync moves at the next sync | `sync.rs` | core | 4 |
 | A URL that differs by scheme, case or a trailing slash does not match, and nothing is lost | `sync.rs` | core | 4 |
 | A selection and an open article survive the move | `app.rs` | app | 4 |
@@ -382,7 +385,8 @@ The recorded shapes of `api-facts.md` give the fixtures, with made-up data.
 | Remove checks again; no mark gives an immediate delete | `app.rs` | app | 6 |
 | A mark during the send goes out before the delete | `app.rs` | app | 6 |
 | A flag that a second connection sets after the last send stops the delete, and goes out | `queries.rs`, `app.rs` | core, app | 6 |
-| A sync write moves no feed while `removing` is set; Cancel and a start clear it | `sync.rs`, `app.rs` | core, app | 6 |
+| A sync write moves no feed while `removing` is set | `sync.rs` | core | 6 |
+| The column is set when the confirmation opens; Cancel, Escape, close, Quit, a replacing dialog and a start clear it | `app.rs`, `ui_test.rs` | app, window | 6 |
 | Cancel, Escape, close and Quit keep the source and the unsent marks | `ui_test.rs`, `app.rs` | window, app | 6 |
 | The 10 second limit; each failed send heading and cause; the source is gone | `app.rs`, `ui_test.rs` | app, window | 6 |
 | No second removal dialog while it sends | `ui_test.rs` | window | 6 |
@@ -447,14 +451,14 @@ Owner checks run the app with `HOME=<folder>`, not on the owner's data.
   That covers "A feed list that fails or is incomplete", "Uncategorized" and no second fetch of a stored article.
   The empty list rule names the message block, so it moves in step 5.
 - A server feed whose URL is in Local does not show yet.
-  A feed whose URL changed to a Local URL keeps its old URL until step 4.
+  A feed whose URL changed to a Local URL keeps its old URL.
 - Owner check: sync against the server with test feeds; a mark in each direction; offline and back.
 
 ### Step 4: `feat(core): Move Local feeds that FreshRSS has to FreshRSS`
 
 - Files: `freshrss/sync.rs`, `db/queries.rs`, `app.rs`.
 - Spec move: "A feed URL is in one source only" and the move rules, the exact URL text included.
-  That covers the unique-link match, the older articles and the join on a URL change.
+  That covers the unique-link match, the older articles and the old URL that stays.
 - Owner check: on a test home folder, export, import, connect, and look at one moved feed.
 
 ### Step 5: `feat(slint): Show FreshRSS errors under the source header`
@@ -504,9 +508,10 @@ For the documentation agent.
   Some feeds give each article the same link, so only the guid can match them.
   When the two guids differ, both copies stay.
 - **Older articles of moving feeds** can make the first sync large.
-- **A URL passed between two server feeds** keeps the stored articles with the URL, not with the server feed.
-  A feed that takes the URL of an unsubscribed one keeps the articles of that one, and loses its own older stored ones.
-  Both need two server changes between two syncs.
+- **A changed URL onto a Local URL** shows the feed twice until the user removes the Local one.
+- **Two swapped URLs** on the server keep the stored articles with the URL, not with the server feed.
+- **A restored server that renumbers its feeds and also drops one** can look like a changed URL.
+  Rule 2 of the feed match can then give a stored feed's articles to the wrong feed.
 - **Dialog growth** in Slint is not checked.
 - **Rows of two heights** in the Slint `ListView` are not checked: scroll size, `ensure-row-visible`, and the button when its row scrolls out of view.
   A row out of view can lose its button from the Tab order.
@@ -521,28 +526,21 @@ For the documentation agent.
 
 ## Decisions of the owner
 
-The spec holds these rules (`93a0c21`, `0fd7772`).
+The spec holds these rules (`93a0c21`, `0fd7772`, `811a4bd`, `2cfb5d2`).
 
 - "Uncategorized" feeds show in "Unfiled".
 - An empty feed list while the app has FreshRSS feeds is a failed sync.
 - Redirects are followed on the same host only, another port included, and never from `https` to `http`.
 - A stored article is not fetched again.
-- A Local feed moves only on the exact URL.
+- A Local feed moves only on the exact URL, and only for a server feed that the app does not have yet.
 - No stored URL changes for an entity.
 - A match takes the link only when it is unique on both sides, and else the guid.
-- A server URL that changes to a Local URL joins that Local feed.
+- A server URL that changes to a Local URL leaves both feeds, and the FreshRSS feed keeps its old URL.
+- No sync moves a Local feed from the time the Remove Source confirmation opens until the dialog closes or the send ends.
 - Import OPML decodes XML entities.
 - A server address with a user name or a password is refused.
 - The older server articles that a move gets are kept.
 
 ## Open questions
 
-The plan builds option A until the owner answers.
-
-**1. A sync runs beside the Remove Source send, and finds a Local feed to move.**
-The delete would then take that feed, which the confirmation did not cover.
-
-- A: no move and no join while the send runs.
-  One column in the account table, and two tests.
-- B: leave it.
-  Less code, and a Local feed can go with the source in a window of 10 seconds.
+None.
