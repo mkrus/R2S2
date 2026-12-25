@@ -31,7 +31,8 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
 - **Not built** The Local source stays.
 - **Not built** A feed URL is in one source only.
   A feed that goes to FreshRSS leaves the Local source.
-- **Not built** When a FreshRSS sync finds a server feed whose URL is in the Local source, that Local feed becomes the FreshRSS feed.
+- **Not built** When a FreshRSS sync finds a server feed that the app does not have yet, and its URL is in the Local source,
+  that Local feed becomes the FreshRSS feed.
   It keeps its articles.
   The two URLs must be exactly the same text.
 - **Not built** For such a feed, the app matches each Local article with a server article.
@@ -48,8 +49,8 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
   The app keeps the older server articles that it gets for this match, so they show in the feed.
   This is an exception to the rule below on the read articles of the last 30 days.
 - **Not built** The URL of a FreshRSS feed can change on the server to the exact URL of a Local feed.
-  The Local feed then joins the FreshRSS feed, and no article is lost.
-  Its articles match, and send their marks, as for a Local feed that moves.
+  The app then keeps the old URL for the FreshRSS feed while the Local feed has the new one.
+  The Local feed stays, and no sync merges the two, so the user sees the feed twice.
 - **Not built** The user manages the feeds and folders of the FreshRSS source in the FreshRSS web page.
   A FreshRSS sync brings those changes to the app.
   The app does not add, remove or move feeds on the server, and does not rename folders there.

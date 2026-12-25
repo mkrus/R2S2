@@ -1477,7 +1477,7 @@ These rules change the Behavior > Actions line "It has Remove and Cancel buttons
   This holds for every source.
   This changes the Behavior > Actions lines "Each is disabled unless the selected row is of its kind: a feed, a folder or a source."
   and "Remove Source is also disabled for the local source (id 1), as the context menu is."
-- **Not built** While the send runs, no sync moves a Local feed into the FreshRSS source, or joins one to a FreshRSS feed.
+- **Not built** From the time the confirmation opens until the dialog closes or the send ends, no sync moves a Local feed into the FreshRSS source.
 - **Not built** While it sends, the dialog stays open, with only "Cancel".
   It says "R2S2 stops after 10 seconds at most. Cancel keeps the source.", and shows "Sending 3 marks…" with a spinner.
   The send does not wait for a sync run, and is not a FreshRSS sync.
