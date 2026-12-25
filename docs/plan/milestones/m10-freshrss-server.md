@@ -40,14 +40,21 @@ Given by the coordinator, not checked by the planner:
 
 - The server runs Ubuntu 26.04.
 - Apache serves other sites on ports 80 and 443.
-- Podman, Docker and Tailscale are not installed.
 - 20 GB of disk are free, and there is no swap.
 
-Not checked at all, and each one is checked in step 2 or 3:
+These shape the design:
 
-- the Podman and Tailscale packages for Ubuntu 26.04;
-- the current FreshRSS release and its image settings (`CRON_MIN`, `TRUSTED_PROXY`, the folders in the image);
-- whether Tailscale Serve on port 443 and the Apache listener on 443 work side by side.
+- The other sites run with the user id of the web server in the image.
+  With no user id mapping, such a process can list the FreshRSS data through `/proc`.
+- The web page offers no refresh time under 20 minutes.
+- FreshRSS allows one account by default, and its setup page sets the base URL.
+- The image tag is `1.31.1`.
+
+Not recorded in the repo, so the plan does not count them as checked:
+
+- the public sites beside Tailscale Serve on port 443;
+- the backup and its restore on the server;
+- the start at boot.
 
 ## Who does what
 
@@ -88,6 +95,9 @@ All in `deploy/freshrss/`.
   Step 2 checks that 8081 is free.
 - One volume: `/srv/freshrss/data` to `/var/www/FreshRSS/data`.
   That is the one data folder of the spec.
+- `UIDMap=` and `GIDMap=` give the container the user and group ids 1000000 to 1065535 of the server.
+  No account of the server can hold one of them.
+  `/srv/freshrss` is mode 0700, and the root of the container, id 1000000, owns the data folder.
 - `CRON_MIN` runs the feed refresh every 15 minutes.
 - `Restart=always`, and an `[Install]` section, so that it starts at boot.
 - A `MemoryMax` of 512 MB, because the server has no swap.
@@ -95,10 +105,14 @@ All in `deploy/freshrss/`.
 - No environment variable holds a secret or the tailnet name.
 
 **The 15 minutes need two settings.**
-The cron job starts the refresh.
-FreshRSS also has a per-user minimum time between two fetches of one feed, and its default is longer than 15 minutes (not checked).
-The owner sets it to 15 minutes in the web page.
-The runbook names that setting, and step 2 checks a fetch time twice.
+The cron job starts the refresh every 15 minutes.
+FreshRSS also has a per-user minimum time between two fetches of one feed.
+The web page offers 20 minutes at the lowest, which gives a fetch every 30 minutes.
+So an agent, with approval, sets `ttl_default` to 840 seconds in the user configuration.
+That is below 15 minutes, so each cron run fetches.
+The web page shows "840s", and another choice there undoes it.
+The command prints no configuration file, because the file holds password hashes.
+Step 2 checks a fetch time twice.
 
 **Tailscale.**
 
@@ -142,15 +156,16 @@ The runbook names that setting, and step 2 checks a fetch time twice.
 | # | Action | Who |
 |---|---|---|
 | D0 | Have a Tailscale account, the Mac in the tailnet, MagicDNS and HTTPS certificates on, and pick the neutral machine name | [owner] |
-| D1 | Preflight: OS release, free disk, memory, listeners (`ss -tlnp`), firewall, `apache2ctl -S`, and the HTTP status of each public site from outside | [agent, approval] |
+| D1 | Preflight: OS release, free disk, memory, listeners (`ss -tlnp`), firewall, `apache2ctl -S`, a free user id range, and the HTTP status of each public site from outside | [agent, approval] |
 | D2 | Install Podman with apt | [agent, approval] |
 | D3 | Add the Tailscale repository, and install Tailscale | [agent, approval] |
 | D4 | Run `tailscale up` with the neutral name | [agent, approval] |
 | D5 | Approve the login URL, and turn off key expiry | [owner] |
-| D6 | Create the folders, copy the container unit, reload systemd, start the service | [agent, approval] |
+| D6 | Create the folders with their modes and owner, copy the container unit, reload systemd, start the service, and check that `www-data` cannot read the data through `/proc` | [agent, approval] |
 | D7 | Turn on Tailscale Serve | [agent, approval] |
 | D8 | Finish the FreshRSS setup page: SQLite, one user, its password | [owner] |
-| D9 | Close registration (maximum one account), turn on API access, set the API password, set the refresh time to 15 minutes, set the base URL | [owner] |
+| D9 | Turn on API access, and set the API password | [owner] |
+| D9a | Set the refresh time to 840 seconds; check that the account limit is 1 and that the base URL is right | [agent, approval] |
 | D10 | Install the backup script and timer, run one backup, restore it into a temporary folder, and run `PRAGMA integrity_check` on the database there | [agent, approval] |
 | D11 | Checks, below | [agent, approval] |
 | D12 | Restart the server once, at a time that the owner picks, and check again | [agent, approval] |
@@ -160,6 +175,7 @@ The checks of D11:
 - each public site of D1 gives the same status as before;
 - no port of FreshRSS answers on the public address, from outside the tailnet;
 - `ss -tlnp` shows 8081 on 127.0.0.1 only;
+- `www-data` cannot read the data, by its path or through `/proc`;
 - `tailscale serve status` shows the tailnet only, with no Funnel;
 - the Mac gets the FreshRSS page at the `ts.net` address with a trusted certificate;
 - a feed gets a new fetch time twice, 15 minutes apart;
@@ -203,6 +219,8 @@ It has public feeds only, with these shapes: a folder, a feed in no folder, a UR
 | The same calls with `%2F` in a path, through Tailscale Serve | Whether the client must avoid encoded slashes |
 
 The results go to `deploy/freshrss/api-facts.md`, with no name, no address and no token.
+The run is done.
+It skipped the default category with another language, and had no title or link with `&`.
 Each fact that differs from the plan of milestone 11 goes back to planning before its step 2.
 
 ## Schema, API, privacy
@@ -210,7 +228,9 @@ Each fact that differs from the plan of milestone 11 goes back to planning befor
 - Schema: none. No R2S2 database changes.
 - Public API: none in R2S2.
   The server offers the FreshRSS Google Reader API to the tailnet.
-- New settings on the server: the refresh time, API access, the account limit, the base URL.
+- Settings on the server: the refresh time and API access.
+  The account limit and the base URL are only checked.
+  The API password belongs to the owner.
 - Runbook: new, `deploy/freshrss/README.md`.
   The profile says "Runbooks: none", and step 0 changes that.
 - Environment variables: `CRON_MIN` and `TRUSTED_PROXY` in the container unit.
@@ -229,16 +249,20 @@ The live checks are the test of steps 2 and 3.
 | Podman through Quadlet | the unit has a `[Container]` part; `quadlet` dry run on the server; the service is active | static, live |
 | SQLite and one data folder | one `Volume=` line; after setup, the database is under that folder | static, live |
 | Fixed image version | `check.sh` fails on `latest`, on no tag, and on a tag with one number | static |
-| Fetch every 15 minutes | `CRON_MIN` value; two fetch times | static, live |
+| Fetch every 15 minutes | `CRON_MIN` value; `ttl_default` is 840; two fetch times | static, live |
 | Tailscale only | `PublishPort` starts with `127.0.0.1:`; D11 checks | static, live |
 | No Apache, DNS or certbot change | no such command in the files; public sites answer as before | static, live |
-| One user, registration closed | the register page refuses | live, [owner] |
+| One user, registration closed | the account limit is 1; the register page refuses | live, [owner] |
 | API access on | `probe.sh` signs in | live |
 | The owner types all passwords | no file or command holds a password | static |
 | No secret, tailnet name or IP | `check.sh` scans `deploy/freshrss/` for `ts.net` names, IP addresses other than 127.0.0.1, and `password=` or `token=` values | static |
 | Nightly backup, 14 copies, same server | `check.sh` runs the script on a temporary folder: 15 runs leave 14; a failed `tar` leaves no archive and starts the service; a foreign file stays | static |
 | A backup restores | D10 | live |
 | Version changes by hand, monthly check | the runbook has both parts; no `AutoUpdate=` line | static |
+
+One design check has no spec rule: other sites cannot read the data.
+`check.sh` fails without `UIDMap=` or `GIDMap=`, and without the owner of the data folder.
+The `/proc` check tests it on the server.
 
 The Rust gate (`cargo test --workspace`, clippy) does not change, and runs before the milestone lands.
 
@@ -320,6 +344,7 @@ For the documentation agent.
   R2S2 keeps its own copies of the articles.
 - **Root container.**
   A fault in FreshRSS has more reach than in a rootless container, as the owner accepted.
+  The users of the container have their own ids on the server.
 - **Runs on a live server.**
   Each action has an approval, and the runbook has a removal part.
 - **Size.**
