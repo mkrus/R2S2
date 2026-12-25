@@ -1,0 +1,70 @@
+// Remove Source on the FreshRSS source, the same in all designs.
+// One dialog: the confirmation, the sending state, and the result of a failed send.
+import { Palette } from "std-widgets.slint";
+import { Body, Notice, Frame, Buttons, Panel } from "common.slint";
+
+component Confirm inherits Frame {
+    in property <string> pending;
+    title: "Remove Source";
+    width: 400px;
+    Body { text: "Remove the source “FreshRSS”?"; font-size: 14px; font-weight: 700; }
+    Body { text: "Its feeds, its folders and their articles are removed with it. 2 starred articles go with it. This removes it from R2S2 only."; }
+    if root.pending != "" : Notice { text: root.pending; }
+    Buttons { ok: "Remove"; ok-primary: false; }
+}
+
+component Sending inherits Frame {
+    in property <string> step;
+    title: "Remove Source";
+    width: 400px;
+    Body { text: "Remove the source “FreshRSS”?"; font-size: 14px; font-weight: 700; }
+    Body { text: "R2S2 stops after 10 seconds at most. Cancel keeps the source."; }
+    Buttons { busy: root.step; ok: ""; }
+}
+
+component Failed inherits Frame {
+    in property <string> heading: "3 marks were not sent";
+    in property <string> cause;
+    in property <string> rest: "The source is removed from R2S2. The server keeps the old state of these articles.";
+    title: "Remove Source";
+    width: 400px;
+    Body { text: root.heading; font-size: 14px; font-weight: 700; }
+    Notice { text: root.cause; }
+    Body { text: root.rest; }
+    Buttons { ok: "Done"; cancel: ""; }
+}
+
+export component Removal inherits Window {
+    background: Palette.alternate-background;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 16px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "1. Confirm, 3 marks pending"; Confirm { pending: "3 marks are not sent yet. R2S2 tries to send them first. Marks that it cannot send are lost."; } }
+            Panel { caption: "2. Confirm, 1 mark pending"; Confirm { pending: "1 mark is not sent yet. R2S2 tries to send it first. If it cannot, the mark is lost."; } }
+            Panel { caption: "3. Confirm, no mark pending"; Confirm { } }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "4. Sending"; Sending { step: "Sending 3 marks…"; } }
+            Panel { caption: "5. A mark made during the send"; Sending { step: "Sending 1 more mark…"; } }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "6. Sign-in refused"; Failed { cause: "The server refused the sign-in."; } }
+            Panel { caption: "7. Unreachable"; Failed { cause: "R2S2 could not reach the server."; } }
+            Panel { caption: "8. Server error, part sent"; Failed { heading: "2 of 3 marks were not sent"; cause: "The server answered with error 500 (Internal Server Error)."; } }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "9. Certificate failure"; Failed { cause: "R2S2 cannot trust the certificate of the server."; } }
+            Panel { caption: "10. Time limit, 1 mark"; Failed { heading: "1 mark was not sent"; cause: "The send did not finish in 10 seconds."; rest: "The source is removed from R2S2. The server keeps the old state of this article."; } }
+        }
+    }
+}

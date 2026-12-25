@@ -1,0 +1,160 @@
+// Design A: one short line on the source header, with the full sentence in a tooltip.
+import { Palette } from "std-widgets.slint";
+import { Body, Secondary, AlertIcon, Panel, Sidebar, SideRow } from "common.slint";
+import { AddSet, PasswordSet } from "forms.slint";
+
+export component Dialogs inherits Window {
+    background: Palette.alternate-background;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 16px;
+        alignment: start;
+        AddSet { design: 0; }
+        PasswordSet { design: 0; }
+    }
+}
+
+component List inherits Sidebar {
+    in property <string> message;
+    in property <bool> selected;
+    in property <bool> focused: true;
+    in property <bool> open: true;
+    in property <bool> local-empty;
+    in property <bool> remote-empty;
+    total: root.local-empty ? "57 unread" : root.remote-empty ? "4 unread" : "61 unread";
+    SideRow { kind: 3; title: "Starred"; count: 2; }
+    SideRow { kind: 2; title: "Local"; count: root.local-empty ? 0 : 4; }
+    if !root.local-empty : SideRow { kind: 1; title: "Unfiled"; level: 1; count: 4; }
+    if !root.local-empty : SideRow { title: "Daring Fireball"; level: 2; count: 4; }
+    SideRow { kind: 2; title: "FreshRSS"; count: root.remote-empty ? 0 : 57; message: root.message; selected: root.selected; focused: root.focused; open: root.open; }
+    if root.open && !root.remote-empty : SideRow { kind: 1; title: "Tech"; level: 1; count: 47; }
+    if root.open && !root.remote-empty : SideRow { title: "Hacker News"; level: 2; count: 41; }
+    if root.open && !root.remote-empty : SideRow { title: "Rust Blog"; level: 2; count: 6; }
+    if root.open && !root.remote-empty : SideRow { kind: 1; title: "News"; level: 1; count: 10; }
+    if root.open && !root.remote-empty : SideRow { title: "Ars Technica"; level: 2; count: 10; }
+}
+
+export component Sidebars inherits Window {
+    background: Palette.alternate-background;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 16px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "1. No error"; List { width: 220px; height: 420px; } }
+            Panel { caption: "2. Sign-in, 220"; List { width: 220px; height: 420px; message: "Sign-in failed"; } }
+            Panel { caption: "3. Sign-in, 180"; List { width: 180px; height: 420px; message: "Sign-in failed"; } }
+            Panel { caption: "4. Server, 180"; List { width: 180px; height: 420px; message: "Server error"; } }
+            Panel { caption: "5. Unreachable, 180"; List { width: 180px; height: 420px; message: "Server unreachable"; } }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "6. Selected, focused"; List { width: 180px; height: 420px; message: "Sign-in failed"; selected: true; } }
+            Panel { caption: "7. Selected, unfocused"; List { width: 180px; height: 420px; message: "Sign-in failed"; selected: true; focused: false; } }
+            Panel { caption: "8. Collapsed"; List { width: 180px; height: 420px; message: "Sign-in failed"; open: false; } }
+            Panel { caption: "9. Local has no feed"; List { width: 180px; height: 420px; message: "Server unreachable"; local-empty: true; } }
+            Panel { caption: "10. FreshRSS has no feed"; List { width: 180px; height: 420px; message: "Server error"; remote-empty: true; } }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel {
+                caption: "11. Tooltip, sign-in";
+                Rectangle {
+                    width: 240px;
+                    height: tip0.preferred-height;
+                    background: Palette.alternate-background;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    border-radius: 4px;
+                    tip0 := VerticalLayout {
+                        padding: 8px;
+                        Body { text: "Sign-in failed. Choose File > Enter API Password. Your marks wait until then."; font-size: 12px; }
+                    }
+                }
+            }
+            Panel {
+                caption: "12. Tooltip, server";
+                Rectangle {
+                    width: 240px;
+                    height: tip1.preferred-height;
+                    background: Palette.alternate-background;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    border-radius: 4px;
+                    tip1 := VerticalLayout {
+                        padding: 8px;
+                        Body { text: "The server answered with error 500. Your marks wait for the next sync."; font-size: 12px; }
+                    }
+                }
+            }
+            Panel {
+                caption: "13. Tooltip, unreachable";
+                Rectangle {
+                    width: 240px;
+                    height: tip2.preferred-height;
+                    background: Palette.alternate-background;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    border-radius: 4px;
+                    tip2 := VerticalLayout {
+                        padding: 8px;
+                        Body { text: "R2S2 cannot reach the server. Your marks wait for the next sync."; font-size: 12px; }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel {
+                caption: "14. Tooltip, certificate";
+                Rectangle {
+                    width: 240px;
+                    height: tip3.preferred-height;
+                    background: Palette.alternate-background;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    border-radius: 4px;
+                    tip3 := VerticalLayout {
+                        padding: 8px;
+                        Body { text: "R2S2 cannot trust the server certificate. Your marks wait for the next sync."; font-size: 12px; }
+                    }
+                }
+            }
+            Panel {
+                caption: "15. Tooltip, not FreshRSS";
+                Rectangle {
+                    width: 240px;
+                    height: tip4.preferred-height;
+                    background: Palette.alternate-background;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    border-radius: 4px;
+                    tip4 := VerticalLayout {
+                        padding: 8px;
+                        Body { text: "No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait for the next sync."; font-size: 12px; }
+                    }
+                }
+            }
+            Panel {
+                caption: "16. Tooltip, error 503";
+                Rectangle {
+                    width: 240px;
+                    height: tip5.preferred-height;
+                    background: Palette.alternate-background;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    border-radius: 4px;
+                    tip5 := VerticalLayout {
+                        padding: 8px;
+                        Body { text: "The server answered with error 503. Check that FreshRSS allows API access. Your marks wait for the next sync."; font-size: 12px; }
+                    }
+                }
+            }
+        }
+    }
+}

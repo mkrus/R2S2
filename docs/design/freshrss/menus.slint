@@ -1,0 +1,44 @@
+// The menu items, the same in all three designs.
+import { Palette } from "std-widgets.slint";
+import { Menu, Panel } from "common.slint";
+
+export component Menus inherits Window {
+    background: Palette.background;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 20px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "1. File, no account"; Menu { entries: [
+                { label: "Add Feed…", keys: "⌘N" }, { label: "Import OPML…", keys: "⇧⌘O" }, { label: "Export OPML…" },
+                { label: "Add FreshRSS Account…", sep: true }, { label: "Enter API Password…", off: true },
+                { label: "Quit", keys: "⌘Q", sep: true } ]; } }
+            Panel { caption: "2. File, account"; Menu { entries: [
+                { label: "Add Feed…", keys: "⌘N" }, { label: "Import OPML…", keys: "⇧⌘O" }, { label: "Export OPML…" },
+                { label: "Add FreshRSS Account…", off: true, sep: true }, { label: "Enter API Password…" },
+                { label: "Quit", keys: "⌘Q", sep: true } ]; } }
+            Panel { caption: "3. File, no Local feed"; Menu { entries: [
+                { label: "Add Feed…", keys: "⌘N" }, { label: "Import OPML…", keys: "⇧⌘O" }, { label: "Export OPML…", off: true },
+                { label: "Add FreshRSS Account…", off: true, sep: true }, { label: "Enter API Password…" },
+                { label: "Quit", keys: "⌘Q", sep: true } ]; } }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "4. Edit, FreshRSS feed"; Menu { entries: [
+                { label: "Rename Folder…", off: true }, { label: "Remove Feed", off: true },
+                { label: "Move to Folder", off: true, sub: true }, { label: "Remove Source", off: true } ]; } }
+            Panel { caption: "5. Edit, FreshRSS header"; Menu { entries: [
+                { label: "Rename Folder…", off: true }, { label: "Remove Feed", off: true },
+                { label: "Move to Folder", off: true, sub: true }, { label: "Remove Source" } ]; } }
+            Panel { caption: "6. Context: FreshRSS header"; Menu { entries: [
+                { label: "Enter API Password…" }, { label: "Remove Source", sep: true } ]; } }
+            Panel { caption: "7. Context: its feed"; Menu { entries: [
+                { label: "Remove Feed", off: true }, { label: "Move to Folder", off: true, sub: true } ]; } }
+            Panel { caption: "8. Context: its folder"; Menu { entries: [
+                { label: "Rename Folder…", off: true } ]; } }
+        }
+    }
+}
