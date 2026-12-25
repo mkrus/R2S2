@@ -1,0 +1,74 @@
+// Design C: the source header grows and holds the full sentence.
+import { Palette } from "std-widgets.slint";
+import { Body, Secondary, AlertIcon, Panel, Sidebar, SideRow } from "common.slint";
+import { AddSet, PasswordSet } from "forms.slint";
+
+export component Dialogs inherits Window {
+    background: Palette.alternate-background;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 16px;
+        alignment: start;
+        AddSet { design: 2; }
+        PasswordSet { design: 2; }
+    }
+}
+
+component List inherits Sidebar {
+    in property <string> sentence;
+    in property <bool> selected;
+    in property <bool> focused: true;
+    in property <bool> open: true;
+    in property <bool> local-empty;
+    in property <bool> remote-empty;
+    total: root.local-empty ? "57 unread" : root.remote-empty ? "4 unread" : "61 unread";
+    SideRow { kind: 3; title: "Starred"; count: 2; }
+    SideRow { kind: 2; title: "Local"; count: root.local-empty ? 0 : 4; }
+    if !root.local-empty : SideRow { kind: 1; title: "Unfiled"; level: 1; count: 4; }
+    if !root.local-empty : SideRow { title: "Daring Fireball"; level: 2; count: 4; }
+    SideRow { kind: 2; title: "FreshRSS"; count: root.remote-empty ? 0 : 57; sentence: root.sentence; selected: root.selected; focused: root.focused; open: root.open; }
+    if root.open && !root.remote-empty : SideRow { kind: 1; title: "Tech"; level: 1; count: 47; }
+    if root.open && !root.remote-empty : SideRow { title: "Hacker News"; level: 2; count: 41; }
+    if root.open && !root.remote-empty : SideRow { title: "Rust Blog"; level: 2; count: 6; }
+    if root.open && !root.remote-empty : SideRow { kind: 1; title: "News"; level: 1; count: 10; }
+    if root.open && !root.remote-empty : SideRow { title: "Ars Technica"; level: 2; count: 10; }
+}
+
+export component Sidebars inherits Window {
+    background: Palette.alternate-background;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 16px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "1. No error"; List { width: 220px; height: 500px; } }
+            Panel { caption: "2. Sign-in, 220"; List { width: 220px; height: 500px; sentence: "Sign-in failed. Choose File > Enter API Password. Your marks wait until then."; } }
+            Panel { caption: "3. Sign-in, 180"; List { width: 180px; height: 500px; sentence: "Sign-in failed. Choose File > Enter API Password. Your marks wait until then."; } }
+            Panel { caption: "4. Server, 180"; List { width: 180px; height: 500px; sentence: "The server answered with error 500. Your marks wait for the next sync."; } }
+            Panel { caption: "5. Unreachable, 180"; List { width: 180px; height: 500px; sentence: "R2S2 cannot reach the server. Your marks wait for the next sync."; } }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "6. Selected, focused"; List { width: 180px; height: 500px; sentence: "Sign-in failed. Choose File > Enter API Password. Your marks wait until then."; selected: true; } }
+            Panel { caption: "7. Selected, unfocused"; List { width: 180px; height: 500px; sentence: "Sign-in failed. Choose File > Enter API Password. Your marks wait until then."; selected: true; focused: false; } }
+            Panel { caption: "8. Collapsed"; List { width: 180px; height: 500px; sentence: "Sign-in failed. Choose File > Enter API Password. Your marks wait until then."; open: false; } }
+            Panel { caption: "9. Local has no feed"; List { width: 180px; height: 500px; sentence: "R2S2 cannot reach the server. Your marks wait for the next sync."; local-empty: true; } }
+            Panel { caption: "10. FreshRSS has no feed"; List { width: 180px; height: 500px; sentence: "The server answered with error 500. Your marks wait for the next sync."; remote-empty: true; } }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "11. Long translation"; List { width: 180px; height: 500px; sentence: "Die Anmeldung ist fehlgeschlagen. Wählen Sie Ablage > API-Passwort eingeben. Ihre Markierungen warten so lange."; } }
+        }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Panel { caption: "12. Certificate failure"; List { width: 180px; height: 500px; sentence: "R2S2 cannot trust the server certificate. Your marks wait for the next sync."; } }
+            Panel { caption: "13. Not a FreshRSS answer"; List { width: 180px; height: 500px; sentence: "No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait for the next sync."; } }
+            Panel { caption: "14. Error 503"; List { width: 180px; height: 500px; sentence: "The server answered with error 503. Check that FreshRSS allows API access. Your marks wait for the next sync."; } }
+        }
+    }
+}

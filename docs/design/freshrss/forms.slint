@@ -1,0 +1,163 @@
+// The two sign-in dialogs in all their states.
+// `design`: 0 A, 1 B, 2 C.
+// A: labels above, the takeover notice at the top, errors above the buttons.
+// B: labels beside, the takeover notice in a box, errors above the buttons.
+// C: labels above, the takeover notice above the buttons, each error under its field.
+import { Palette } from "std-widgets.slint";
+import { Body, Secondary, Notice, Frame, Field, SideField, Buttons, Panel } from "common.slint";
+
+// Where design C puts an error: 0 above the buttons, 1 under the URL, 2 under the password.
+export struct State {
+    caption: string,
+    url: string,
+    user: string,
+    pass: string,
+    warning: string,
+    error: string,
+    at: int,
+    busy: bool,
+}
+
+component Takeover inherits Body {
+    text: "A Local feed that is also on the server moves to FreshRSS, with its articles and its read and starred marks.";
+}
+
+component Add inherits Frame {
+    in property <int> design;
+    in property <State> s;
+    property <bool> ready: !root.s.busy && root.s.url != "" && root.s.user != "" && root.s.pass != "";
+    title: "Add FreshRSS Account";
+    width: root.design == 1 ? 440px : 400px;
+
+    if root.design == 0 : Takeover { }
+
+    if root.design != 1 : Field { label: "Server URL"; value: root.s.url; hint: "https://rss.example.com"; editable: !root.s.busy; }
+    if root.design == 1 : SideField { label: "Server URL:"; value: root.s.url; hint: "https://rss.example.com"; editable: !root.s.busy; }
+    if root.design != 1 && root.s.warning != "" : Notice { text: root.s.warning; }
+    if root.design == 1 && root.s.warning != "" : HorizontalLayout { padding-left: 100px; Notice { text: root.s.warning; } }
+    if root.design == 2 && root.s.at == 1 : Notice { text: root.s.error; }
+
+    if root.design != 1 : Field { label: "User"; value: root.s.user; editable: !root.s.busy; }
+    if root.design == 1 : SideField { label: "User:"; value: root.s.user; editable: !root.s.busy; }
+
+    if root.design != 1 : Field { label: "API password"; value: root.s.pass; secret: true; editable: !root.s.busy; }
+    if root.design == 1 : SideField { label: "API password:"; value: root.s.pass; secret: true; editable: !root.s.busy; }
+    if root.design == 2 && root.s.at == 2 : Notice { text: root.s.error; }
+    if root.design != 1 : Secondary { text: "Set the API password in your FreshRSS profile. It is not your web password."; }
+    if root.design == 1 : HorizontalLayout { padding-left: 100px; Secondary { text: "Set in your FreshRSS profile. Not the web password."; } }
+
+    if root.design == 1 : Rectangle {
+        border-width: 1px;
+        border-color: Palette.border;
+        border-radius: 6px;
+        background: Palette.alternate-background;
+        height: note.preferred-height;
+        note := VerticalLayout {
+            padding: 10px;
+            spacing: 4px;
+            Body { text: "Your Local feeds"; font-weight: 700; }
+            Takeover { }
+        }
+    }
+    if root.design == 2 : Takeover { }
+    if root.s.error != "" && (root.design != 2 || root.s.at == 0) : Notice { text: root.s.error; }
+    Buttons { busy: root.s.busy ? "Signing in…" : ""; ok-enabled: root.ready; }
+}
+
+component Password inherits Frame {
+    in property <int> design;
+    in property <State> s;
+    title: "Enter API Password";
+    width: root.design == 1 ? 440px : 400px;
+
+    if root.design != 1 : Body { text: root.s.user + " at " + root.s.url; }
+    if root.design == 1 : HorizontalLayout {
+        spacing: 8px;
+        Body { text: "Server URL:"; width: 92px; horizontal-alignment: right; wrap: no-wrap; }
+        Body { text: root.s.url; horizontal-stretch: 1; wrap: char-wrap; }
+    }
+    if root.design == 1 : HorizontalLayout {
+        spacing: 8px;
+        Body { text: "User:"; width: 92px; horizontal-alignment: right; wrap: no-wrap; }
+        Body { text: root.s.user; horizontal-stretch: 1; }
+    }
+    if root.s.warning != "" : Notice { text: root.s.warning; }
+    if root.design != 1 : Field { label: "API password"; value: root.s.pass; secret: true; editable: !root.s.busy; }
+    if root.design == 1 : SideField { label: "API password:"; value: root.s.pass; secret: true; editable: !root.s.busy; }
+    if root.s.error != "" : Notice { text: root.s.error; }
+    Buttons { busy: root.s.busy ? "Signing in…" : ""; ok-enabled: !root.s.busy && root.s.pass != ""; }
+}
+
+component Cell inherits Panel { }
+
+export component AddSet inherits VerticalLayout {
+    in property <int> design;
+    property <string> good: "https://rss.tail1234.ts.net";
+    property <[[State]]> rows: [
+        [
+            { caption: "1. Empty" },
+            { caption: "2. http:// warning", url: "http://nas.local:8080", user: "mike", pass: "abcdefgh",
+              warning: "This address is not encrypted. Others on the network can read your password and articles." },
+            { caption: "3. Checking", url: root.good, user: "mike", pass: "abcdefgh", busy: true },
+        ],
+        [
+            { caption: "4. Invalid URL", url: "rss..example com", user: "mike", pass: "abcdefgh", at: 1,
+              error: "This is not a web address. Enter an address such as https://rss.example.com." },
+            { caption: "5. Sign-in refused", url: root.good, user: "mike", pass: "abcdefgh", at: 2,
+              error: "Sign-in failed. Check the user and the API password." },
+            { caption: "6. Unreachable, long URL", url: "https://freshrss.a-rather-long-host-name.tail1234.ts.net/reader", user: "mike", pass: "abcdefgh", at: 1,
+              error: "R2S2 cannot reach the server. Check the address and your connection." },
+        ],
+        [
+            { caption: "7. Not a FreshRSS API", url: "https://www.example.com", user: "mike", pass: "abcdefgh", at: 1,
+              error: "No FreshRSS API answers at this address. Check the address, and that FreshRSS allows API access." },
+            { caption: "8. Server error", url: root.good, user: "mike", pass: "abcdefgh",
+              error: "The server answered with error 500 (Internal Server Error). Try again later." },
+            { caption: "9. Certificate failure", url: "https://nas.local", user: "mike", pass: "abcdefgh", at: 1,
+              error: "R2S2 cannot trust the certificate of this server, so it did not sign in." },
+        ],
+        [
+            { caption: "9b. Error 503", url: root.good, user: "mike", pass: "abcdefgh",
+              error: "The server answered with error 503. Check that FreshRSS allows API access." },
+        ],
+    ];
+    spacing: 16px;
+    for row in root.rows : HorizontalLayout {
+        spacing: 16px;
+        alignment: start;
+        for s in row : Cell {
+            caption: s.caption;
+            Add { design: root.design; s: s; }
+        }
+    }
+}
+
+export component PasswordSet inherits VerticalLayout {
+    in property <int> design;
+    property <string> good: "https://rss.tail1234.ts.net";
+    property <[[State]]> rows: [
+        [
+            { caption: "10. Password: empty", url: root.good, user: "mike" },
+            { caption: "11. Password: checking", url: root.good, user: "mike", pass: "abcdefgh", busy: true },
+            { caption: "12. Password: refused", url: root.good, user: "mike", pass: "abcdefgh",
+              error: "Sign-in failed. Check the API password." },
+        ],
+        [
+            { caption: "13. Password: unreachable", url: root.good, user: "mike", pass: "abcdefgh",
+              error: "R2S2 cannot reach the server. Check your connection." },
+            { caption: "14. Password: server error", url: root.good, user: "mike", pass: "abcdefgh",
+              error: "The server answered with error 500 (Internal Server Error). Try again later." },
+            { caption: "15. Password: http://", url: "http://nas.local:8080", user: "mike", pass: "abcdefgh",
+              warning: "This address is not encrypted. Others on the network can read your password and articles." },
+        ],
+    ];
+    spacing: 16px;
+    for row in root.rows : HorizontalLayout {
+        spacing: 16px;
+        alignment: start;
+        for s in row : Cell {
+            caption: s.caption;
+            Password { design: root.design; s: s; }
+        }
+    }
+}
