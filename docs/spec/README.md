@@ -30,3 +30,5 @@ Each spec file has these parts, in this order:
 |---|---|
 | [main-window.md](main-window.md) | The main window: menus, toolbar, and the three panes |
 | [macos-app.md](macos-app.md) | The macOS app bundle, its signing and its app icon |
+| [freshrss.md](freshrss.md) | The FreshRSS source: its login, its sync and its marks |
+| [freshrss-server.md](freshrss-server.md) | The FreshRSS server of the owner: deployment, access, backups and updates |

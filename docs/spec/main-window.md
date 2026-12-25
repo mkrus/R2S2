@@ -1292,4 +1292,71 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ## Planned
 
-No rule is planned.
+The rules of the FreshRSS account and its sync are in [freshrss.md](freshrss.md).
+That file defines "FreshRSS sync" and "pending mark".
+
+### Menu bar and actions
+
+- **Not built** File also has "Add FreshRSS Account…", "Export OPML…" and "Enter API Password…".
+  This changes the Behavior > Menu bar line "File holds Add Feed… (Control+N), Import OPML… (Control+Shift+O) and Quit (Control+Q)."
+  It also changes the line "A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML… and Rename Folder…."
+- **Not built** "Add FreshRSS Account…" opens the dialog below.
+  It is disabled while an account exists.
+- **Not built** "Export OPML…" writes an OPML file that holds each feed of the Local source, in its folder.
+  The owner imports that file in the FreshRSS web page, to move the feeds to the server.
+  The item is disabled while the Local source has no feed.
+- **Not built** "Enter API Password…" asks for the FreshRSS API password again, and signs in.
+  The app saves the new sign-in only when it succeeds.
+  When it fails, the dialog shows an error, as for Add FreshRSS Account.
+  The local data and the pending marks stay.
+  It is in File, and in the context menu of the FreshRSS source header.
+  It is disabled while no account exists.
+  This changes the Behavior > Sidebar line "The context menu of a row holds Remove Source, Rename Folder…, or Remove Feed then Move to Folder, by row kind."
+- **Not built** Add Feed and Import OPML always put new feeds in the Local source.
+  With a selection in the FreshRSS source, Add Feed puts a new feed in "Unfiled" of the Local source.
+  This changes the Behavior > Refresh line "With nothing selected, or with the Starred row, a source or the \"Unfiled\" folder selected, the feed goes to \"Unfiled\"."
+- **Not built** Add Feed with a URL that is already in the FreshRSS source selects that feed.
+  It adds nothing, and fetches nothing from the site of the feed.
+  This changes the Behavior > Refresh line "Such a feed keeps its folder, and Add Feed fetches it again."
+- **Not built** Remove Feed, Move to Folder and Rename Folder are disabled for the feeds and folders of the FreshRSS source.
+  That covers the menus and the context menus.
+  A feed row of that source cannot be dragged.
+  This changes the Behavior > Actions lines "Each is disabled unless the selected row is of its kind: a feed, a folder or a source." and "Move to Folder in the Edit menu acts on the selected feed, and is disabled unless the selected row is a feed."
+  It also changes the Behavior > Sidebar line "A feed row can be dragged onto a folder, to move the feed to that folder."
+- **Not built** Refresh All and Refresh Feed on a FreshRSS feed run a FreshRSS sync.
+  The app cannot make the server fetch a feed.
+- **Not built** Add FreshRSS Account, Export OPML and Enter API Password join the list in the Behavior > Actions line that starts "The menus, the toolbar, the list header and the context menu of an article row offer only these actions."
+
+### Add FreshRSS Account dialog
+
+- **Not built** The dialog asks for a server URL, a user and an API password.
+  Any FreshRSS server works.
+- **Not built** Before the user confirms, the dialog says what happens to Local feeds.
+  A Local feed whose URL is also on the server moves to the FreshRSS source, with its articles.
+- **Not built** The app signs in to the server before it saves the account.
+  When the sign-in fails, the dialog shows an error, and the app saves nothing.
+- **Not built** The app has at most one FreshRSS account.
+- **Not built** An `http://` server URL is allowed, and the dialog shows a warning for it.
+
+### Sidebar
+
+- **Not built** An account adds a FreshRSS source next to the Local source, so the sidebar shows both source headers.
+  This changes the Behavior > Actions line "The local source (id 1) is the only source that the app makes, so the sidebar shows no source header."
+- **Not built** The header of the FreshRSS source shows a message after a FreshRSS sync that fails.
+  The causes are a sign-in error, a server error and an unreachable server.
+  The message goes at the next FreshRSS sync that succeeds.
+  This changes the Behavior > Sync status lines "A sync error stays in the log." and "The window shows no error.", for these errors.
+
+### Starred list
+
+- **Not built** A FreshRSS sync that stars articles adds them to a shown Starred list, at their place in its order.
+  A row whose star the sync removes stays, shown unstarred, as after Unstar.
+  The Starred count and the header count change at once.
+  This changes the Behavior > Article list line "A sync that adds articles does not reload the Starred list, because a new article is never starred."
+
+### Remove Source
+
+- **Not built** Remove Source on the FreshRSS source first tries to send the pending marks.
+  When that fails, the app says so.
+  It then deletes the local data of the source and the stored login.
+  It deletes nothing on the server.
