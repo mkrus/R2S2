@@ -57,13 +57,12 @@ Each server action in the runbook has one of these marks.
 - **[owner]**: the owner does it, because it needs a login, a password or a web page.
 
 No agent sees a password, an auth token or the tailnet name in an output that it keeps.
-The committed files use `<server>` and `<tailnet>`, and no ssh alias and no IP address.
+The committed files use `<server>`, `<name>` and `<tailnet>`, and no ssh alias and no IP address.
 
 ## Write paths
 
-No role in the profile's "Write paths" table may write `deploy/`.
-See open question 1.
-The plan assumes option A: the owner adds `deploy/` to the Coding row before step 1.
+The owner decided that the Coding row of the profile's "Write paths" gets `deploy/`.
+The coordinator makes that edit in `.claude/agent-profile.md`, before step 1.
 
 ## Design
 
@@ -82,6 +81,7 @@ All in `deploy/freshrss/`.
 
 **The container unit.**
 
+- It is a rootful Quadlet unit, as the owner decided.
 - The image is `docker.io/freshrss/freshrss` with a full release tag, never `latest` and never a major tag alone.
   Step 1 takes the newest release on that day.
 - `PublishPort=127.0.0.1:8081:80`.
@@ -105,7 +105,10 @@ The runbook names that setting, and step 2 checks a fetch time twice.
 
 - It comes from Tailscale's apt repository, with its signing key in a keyring file.
   No `curl | sh`.
-- `tailscale up --accept-dns=false`, so that the server's own name lookup does not change.
+- `tailscale up --accept-dns=false --hostname=<name>`.
+  The server's own name lookup does not change.
+  `<name>` is a neutral machine name that the owner picks, and not the host name.
+  A certificate puts it in the public logs.
 - `tailscale serve --bg http://127.0.0.1:8081` serves `https://<server>.<tailnet>.ts.net`.
   Funnel stays off.
 - The owner turns on MagicDNS and HTTPS certificates in the tailnet, and turns off key expiry for this machine.
@@ -139,11 +142,11 @@ The runbook names that setting, and step 2 checks a fetch time twice.
 
 | # | Action | Who |
 |---|---|---|
-| D0 | Have a Tailscale account, the Mac in the tailnet, MagicDNS and HTTPS certificates on | [owner] |
+| D0 | Have a Tailscale account, the Mac in the tailnet, MagicDNS and HTTPS certificates on, and pick the neutral machine name | [owner] |
 | D1 | Preflight: OS release, free disk, memory, listeners (`ss -tlnp`), firewall, `apache2ctl -S`, and the HTTP status of each public site from outside | [agent, approval] |
 | D2 | Install Podman with apt | [agent, approval] |
 | D3 | Add the Tailscale repository, and install Tailscale | [agent, approval] |
-| D4 | Run `tailscale up` | [agent, approval] |
+| D4 | Run `tailscale up` with the neutral name | [agent, approval] |
 | D5 | Approve the login URL, and turn off key expiry | [owner] |
 | D6 | Create the folders, copy the container unit, reload systemd, start the service | [agent, approval] |
 | D7 | Turn on Tailscale Serve | [agent, approval] |
@@ -174,7 +177,7 @@ The start at boot is then not checked, and the report says so.
 
 The owner runs `probe.sh` on the Mac, because it needs the API password.
 It reads the password with no echo, keeps the token in memory, and prints neither.
-It replaces the server name with `<server>` in its output, so the output can go to an agent.
+It replaces the server address with `https://<name>.<tailnet>.ts.net` in its output, so the output can go to an agent.
 It uses `curl` and `python3 -I`, and stores no file with a secret.
 
 Before it runs, the owner imports a test OPML file that `deploy/freshrss/` holds (`probe.opml`).
@@ -186,7 +189,9 @@ It has public feeds only, with these shapes: a folder, a feed in no folder, a UR
 | The API with "Allow API access" off: status and body. The owner turns it on again. | The 503 rule |
 | A wrong path, and a plain web page: status and body | "No FreshRSS API" |
 | `token` | Sending marks |
-| `subscription/list`: the id, `url`, `htmlUrl`, the categories, and the name of the default category | Feeds, folders, site links |
+| `subscription/list`: the id, `url`, `htmlUrl`, the categories | Feeds, folders, site links |
+| The default category: its label and id, also with another language in the web page | "Uncategorized" shows in "Unfiled" |
+| Which requests answer with a redirect | The redirect rule |
 | Each `url` against the imported OPML, byte for byte, `&` included | The move of a Local feed |
 | `stream/items/ids` for unread, starred and read, with `ot`, `n` and `c` | The sync sets and paging |
 | What `ot` compares: the publish time or the fetch time | The 30 days |
@@ -207,7 +212,7 @@ Each fact that differs from the plan of milestone 11 goes back to planning befor
 - Runbook: new, `deploy/freshrss/README.md`.
 - Environment variables: `CRON_MIN` and `TRUSTED_PROXY` in the container unit.
 - Privacy: an HTTPS certificate puts the machine name and the tailnet name in the public certificate logs.
-  See open question 3.
+  The machine name is neutral, and the repo holds neither name.
 - The server now holds the owner's subscriptions and read state, on an unencrypted local disk.
 
 ## Tests that must exist
@@ -241,7 +246,7 @@ Each has `metadata.stage` and `metadata.step`.
 
 | Task | `metadata.stage` | `metadata.step` |
 |---|---|---|
-| Owner: the `deploy/` write path and D0 (step 0) | `build` | `s0` |
+| The `deploy/` write path (coordinator) and D0 (owner), step 0 | `build` | `s0` |
 | Build step 1 | `build` | `s1` |
 | Verify step 1 (`check.sh`) | `verify` | `s1` |
 | Report step 1 | `report` | `s1` |
@@ -262,11 +267,10 @@ Milestone 11 step 1 (Export OPML) needs no server, and can run beside these step
 
 ## Delivery
 
-### Step 0: before the first commit (owner)
+### Step 0: before the first commit
 
-- Answer open questions 1 to 3.
-- Under option A, add `deploy/` to the Coding row of the profile's "Write paths", or approve that the coordinator does it.
-- D0.
+- The coordinator adds `deploy/` to the Coding row of the profile's "Write paths".
+- The owner does D0.
 
 ### Step 1: `build(deploy): Add the FreshRSS server files and runbook`
 
@@ -312,8 +316,7 @@ For the documentation agent.
   A lost disk loses the server data, as the owner decided.
   R2S2 keeps its own copies of the articles.
 - **Root container.**
-  A fault in FreshRSS has more reach than in a rootless container.
-  See open question 2.
+  A fault in FreshRSS has more reach than in a rootless container, as the owner accepted.
 - **Runs on a live server.**
   Each action has an approval, and the runbook has a removal part.
 - **Size.**
@@ -321,32 +324,13 @@ For the documentation agent.
   A cheaper design is a runbook with no scripts.
   It gives no test for the backup, so the plan does not take it.
 
+## Decisions of the owner
+
+- The Coding role writes `deploy/`.
+- Podman runs a rootful Quadlet unit.
+- The server gets a neutral Tailscale machine name.
+  The repo holds no tailnet name.
+
 ## Open questions
 
-The plan builds option A until the owner answers.
-
-**1. Who writes `deploy/`?**
-No role in the profile may.
-
-- A: the Coding row gets `deploy/`.
-  One profile line, and the usual review covers these files.
-- B: the coordinator writes the files itself, and a reviewer reads them.
-  No profile change, but the diff check against the table reports them.
-
-**2. Which Podman mode?**
-
-- A: a rootful Quadlet unit.
-  The least setup.
-  The container engine runs as root.
-- B: a rootless unit of its own user.
-  Less reach for a fault.
-  It needs a system user, lingering, subordinate ids, and other paths in the runbook and the backup.
-
-**3. Which machine name does Tailscale get?**
-The name goes into the public certificate logs.
-
-- A: the host name of the server.
-  Nothing to set, and the name shows that this server is in a tailnet.
-- B: a neutral name that the owner picks, with `tailscale up --hostname`.
-  The logs then say less.
-  The address is not the server name.
+None.

@@ -1,6 +1,6 @@
 # Milestone 11: FreshRSS source
 
-Spec: `docs/spec/freshrss.md` and `docs/spec/main-window.md`, every **Not built** rule under "Planned" (`165f916`, `83a9f60`).
+Spec: `docs/spec/freshrss.md` and `docs/spec/main-window.md`, every **Not built** rule under "Planned" (`165f916`, `83a9f60`, `93a0c21`).
 Design: [design B](../../design/freshrss/README.md#design-b-a-block-under-the-header) (`818732d`).
 Issue: none, as the owner decided.
 Decision record: none (the project has none).
@@ -109,13 +109,16 @@ New folder `crates/r2s2-core/src/freshrss/`: `mod.rs`, `api.rs`, `sync.rs`, `acc
   Stream names go in the query or the body, never as `%2F` in the path.
 - Bodies are form encoded with `url::form_urlencoded`.
   New dependencies: `serde` and `serde_json`, which `Cargo.lock` already holds.
-- One error type with these causes: sign-in refused, unreachable, certificate, not FreshRSS, server status (503 included).
+- One error type with these causes: sign-in refused, unreachable, certificate, not FreshRSS, server status (503 included), empty feed list.
   The dialogs, the block and the failed send all read it.
 - A certificate that the system does not trust fails.
   The code never turns a check off.
   New dev-dependency for the test: a small TLS server (`rcgen` and `tokio-rustls`).
-- A redirect is followed only to the same host, and never from `https` to `http`.
-  See open question 3.
+- The client turns off the redirects of `reqwest`, and follows them itself.
+  It follows only to the same host, on any port, and never from `https` to `http`.
+  Every other redirect is "not FreshRSS".
+  It sends the same method, body and `Authorization` header again, with at most 5 redirects.
+  `reqwest` alone turns a redirected `POST` into a `GET` for 301, 302 and 303, so a sign-in would fail.
 - No log line holds the password, the token or the user info of an address.
 
 ### Sign-in and the dialogs (step 2)
@@ -156,6 +159,7 @@ One sync does these in order.
 1. Send the pending marks, grouped by action, in batches.
    An accepted batch clears a flag only while the article still has the sent value.
 2. Read the whole feed list.
+   An empty list while the source has feeds fails the sync.
 3. Read the id lists: all unread, all starred, and read ids of the last 30 days.
 4. Read the contents of the ids that the database does not hold.
    A read article with a publish time older than 30 days is dropped.
@@ -168,6 +172,8 @@ One sync does these in order.
 The app writes only after each request of steps 2 to 5 succeeded and parsed in full.
 One entry with no id or no URL fails the whole list.
 A failed or partial list deletes no feed and no folder.
+An empty list while the source has FreshRSS feeds is the error "empty feed list", and writes nothing.
+An empty list with no such feed is a good sync.
 
 The write:
 
@@ -175,9 +181,12 @@ The write:
 - A server feed matches a stored FreshRSS feed by URL, else by `remote_id`.
 - A server feed whose URL is in Local is skipped (step 3), or moves (step 4).
 - Folders follow the server categories by name.
+  The feeds of the category "Uncategorized" get no folder, so they show in "Unfiled".
   A folder of this source that no listed feed uses goes.
 - A stored FreshRSS feed that the list does not have is deleted, its articles with it.
 - A server article has `guid` set to its server id, so it cannot collide with a kept Local guid.
+- A stored article is not read again, so a later change of its title or content does not arrive.
+  Only its read and starred state change.
 - Titles go through `title_to_plain_text`, and bodies through `html_to_display_text`.
 - A stored state takes the server state only where the flag is 0, in the SQL itself.
   The UI thread can make a mark while the sync reads the server.
@@ -201,6 +210,8 @@ Refresh Feed forces the attempt.
 
 Inside the same transaction.
 
+- The two URLs must be exactly the same text.
+  No stored URL changes, in the move or in `migrate_v5`.
 - The Local feed changes its source, folder, `remote_id` and title.
   It keeps its id, its articles and its icon.
 - Matching is one to one.
@@ -285,7 +296,8 @@ The recorded shapes of `api-facts.md` give the fixtures, with made-up data.
 | One account only; no password in any column | `schema.rs`, `app.rs` | core, app | 2 |
 | Address: no scheme, a path, a trailing slash, spaces, user info, `ftp:`, `http:` | `api.rs` | core | 2 |
 | Each cause: 401, 404, an HTML page, 500, 503, a refused connection, a stall, an untrusted certificate | local server | core | 2 |
-| A redirect to another host gets no password and no token | local server | core | 2 |
+| A redirect on the same host is followed, to another port and from `http` to `https`; a `POST` keeps its body and the token | local server, and a unit test of the rule | core | 2 |
+| A redirect to another host, or from `https` to `http`, gets no request, password or token, and gives the no-API text | local server, and a unit test of the rule | core, app | 2 |
 | No log line holds the password or the token | `api.rs` | core | 2 |
 | A failed or cancelled sign-in saves nothing; a late result is dropped | `app.rs` | app | 2 |
 | Dialogs: titles, labels, placeholder, hint, the Local feeds box, "Sign In" enable, initial focus, Enter, Escape, "Signing in…" | `ui_test.rs` | window | 2 |
@@ -306,13 +318,16 @@ The recorded shapes of `api-facts.md` give the fixtures, with made-up data.
 | A purged article stays, and its mark is dropped | `sync.rs` | core | 3 |
 | A failed, cut, or half-parsed feed list deletes nothing; a failed later page writes nothing | `sync.rs` | core | 3 |
 | An unsubscribed feed goes with its starred articles; server folders and moves arrive | `sync.rs` | core | 3 |
+| An empty list with FreshRSS feeds fails and deletes nothing; with none, it succeeds | `sync.rs` | core | 3 |
+| "Uncategorized" feeds show in "Unfiled", and no folder of that name shows | `sync.rs` | core | 3 |
+| A changed title or content of a stored article does not arrive, and its state does | `sync.rs` | core | 3 |
 | Results for a removed account are dropped | `sync.rs` | core | 3 |
 | Site link: a usable `htmlUrl` is stored, else the old one stays; no feed image; icon attempt times and Refresh Feed | loop | core | 3 |
 | The reload keeps selection, filter, kept rows and the open article; a gone selection clears; the Starred list rule | `app.rs`, `ui_test.rs` | app, window | 3 |
 | A moved feed keeps its articles; match by link, by guid, with equal links; marks are pending; unmatched stay with no mark; a later match | `sync.rs` | core | 4 |
-| A move with a server URL of `http` against a Local `https` does not match, and nothing is lost | `sync.rs` | core | 4 |
+| A URL that differs by scheme, case or a trailing slash does not match, and nothing is lost | `sync.rs` | core | 4 |
 | A selection and an open article survive the move | `app.rs` | app | 4 |
-| Block: each cause with heading, sentence and full sentence; it goes after a success; it shows while collapsed; a certificate and a not-FreshRSS answer map as the table says | `ui_test.rs` | window | 5 |
+| Block: each cause with heading, sentence and full sentence, the empty list too; it goes after a success; it shows while collapsed; a certificate, a refused redirect and a not-FreshRSS answer map as the table says | `ui_test.rs` | window | 5 |
 | Selection, key steps, Next Unread and drags skip the block; a click on it selects nothing and keeps the focused pane | `ui_test.rs` | window | 5 |
 | A Local drop and its mark land on the same rows with the block shown, also after a scroll to the end | `ui_test.rs` | window | 5 |
 | The last row and the selected row can be scrolled into view with the block | `ui_test.rs` | window | 5 |
@@ -373,6 +388,7 @@ Owner checks run the app with `HOME=<folder>`, not on the owner's data.
 - The app gets an empty "FreshRSS" source with a working Remove Source.
 - Seed data: none. The window tests insert an account in the in-memory store.
 - Spec move: token and database, the dialogs, the source header, the disabled actions, Add Feed and Import OPML, "Local stays".
+  The redirect rule names the message block, so it moves in step 5.
 - Owner check: dialog growth, both themes; a real sign-in; a wrong password.
 
 ### Step 3: `feat(core): Sync feeds, articles and marks with FreshRSS`
@@ -380,19 +396,21 @@ Owner checks run the app with `HOME=<folder>`, not on the owner's data.
 - Files: `freshrss/api.rs`, `freshrss/sync.rs`, `sync/mod.rs`, `db/queries.rs`, `app.rs`.
 - Seed data: a fake server answer set in the `freshrss` tests, also used by the window tests.
 - Spec move: the sync rules, the marks rules, the Starred list, the icons, the refresh rules.
+  That covers "A feed list that fails or is incomplete", "Uncategorized" and no second fetch of a stored article.
+  The empty list rule names the message block, so it moves in step 5.
 - A server feed whose URL is in Local does not show yet.
 - Owner check: sync against the server with test feeds; a mark in each direction; offline and back.
 
 ### Step 4: `feat(core): Move Local feeds that FreshRSS has to FreshRSS`
 
 - Files: `freshrss/sync.rs`, `db/queries.rs`, `app.rs`.
-- Spec move: "A feed URL is in one source only" and the move rules.
+- Spec move: "A feed URL is in one source only" and the move rules, the exact URL text included.
 - Owner check: on a test home folder, export, import, connect, and look at one moved feed.
 
 ### Step 5: `feat(slint): Show FreshRSS errors under the source header`
 
 - Files: `sync/mod.rs`, `types.slint`, `feed_list.slint`, `app.rs`.
-- Spec move: the message block rules.
+- Spec move: the message block rules, the redirect rule and the empty list rule.
 - Owner check: Tailscale off; a changed API password; light and dark.
 
 ### Step 6: `feat(slint): Send pending marks before Remove Source`
@@ -426,7 +444,12 @@ For the documentation agent.
 - **URL text.**
   The match is exact.
   A feed that FreshRSS rewrites stays in Local, and shows twice.
-  See open question 5.
+  The owner then removes the Local one.
+  Milestone 10 step 3 says how often this can happen.
+- **Old `&amp;` URLs** from an earlier import stay as they are, and such a feed can fail on the server.
+- **After the last unsubscribe** on the server, each sync fails until the owner uses Remove Source.
+- **"Uncategorized" is found by its name.**
+  A server that renames or translates it gives a folder of that name (not checked).
 - **Equal links.**
   Some feeds give each article the same link, so the guid tie rule decides.
 - **Dialog growth** in Slint is not checked.
@@ -441,54 +464,17 @@ For the documentation agent.
   On macOS the menu bar shows the app menu only while a dialog has focus.
 - **Not checked on Linux.**
 
+## Decisions of the owner
+
+The spec holds these rules (`93a0c21`).
+
+- "Uncategorized" feeds show in "Unfiled".
+- An empty feed list while the app has FreshRSS feeds is a failed sync.
+- Redirects are followed on the same host only, another port included, and never from `https` to `http`.
+- A stored article is not fetched again.
+- A Local feed moves only on the exact URL.
+- No stored URL changes.
+
 ## Open questions
 
-The plan builds option A until the owner answers.
-
-**1. The default category of FreshRSS ("Uncategorized").**
-
-- A: its feeds show in "Unfiled".
-  One rule, and it matches Local.
-- B: it shows as a folder with its server name.
-  No special case, but a moved feed with no folder gets a folder.
-
-**2. The server gives an empty feed list, and the app has FreshRSS feeds.**
-A new or restored server does this.
-
-- A: follow the rule, and delete each feed, starred articles too.
-- B: treat it as a failed sync, and show a server error.
-  One more rule and one more test.
-  Remove Source is then the way to drop the feeds after the last unsubscribe.
-
-**3. A redirect from the server address.**
-
-- A: follow it on the same host only, and never from `https` to `http`.
-  An address that redirects to another host fails as "No FreshRSS API".
-- B: follow no redirect.
-  Stricter, and an `http://` address that redirects then fails.
-- C: follow each redirect.
-  A redirect can send the password to another host.
-
-**4. An article that changes on the server after R2S2 stored it.**
-
-- A: keep the first copy.
-  The sync reads new ids only.
-- B: read the contents of each unread and starred article at each sync.
-  Changes arrive, and each sync loads much more data.
-
-**5. FreshRSS changes a feed URL at import.**
-Milestone 10 step 3 says whether it does.
-
-- A: match the exact URL only.
-  Such a feed stays in Local and shows twice.
-  The owner removes the Local one.
-- B: also match after simple changes, such as `http` to `https` or a trailing slash.
-  It needs a new spec rule, and can join two different feeds.
-
-**6. Feed URLs that an earlier import stored with `&amp;`.**
-`parse_opml` kept the entity text.
-
-- A: change nothing.
-  Such a feed can fail on the server, and the owner adds it again.
-- B: `migrate_v5` changes `&amp;` to `&` in stored feed URLs.
-  A URL that then equals another feed needs a rule too.
+None.
