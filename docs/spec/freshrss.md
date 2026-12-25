@@ -34,7 +34,8 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
 - **Not built** When a FreshRSS sync finds a server feed whose URL is in the Local source, that Local feed becomes the FreshRSS feed.
   It keeps its articles.
   The two URLs must be exactly the same text.
-- **Not built** For such a feed, the app matches each Local article with a server article by its link, else by its guid.
+- **Not built** For such a feed, the app matches each Local article with a server article.
+  It matches by the link when the link is unique in the feed, on both sides, and else by the guid.
   A matched pair is one article.
   The app keeps the Local article, and it takes the identity of the server article.
 - **Not built** For each matched article, the app sends a read mark when the Local article is read, and a star when it is starred.
@@ -42,6 +43,13 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
 - **Not built** A later FreshRSS sync can bring a server article that matches an unmatched Local article of a moved feed.
   The two then become one article, as above.
   The app sends a read mark when the Local article is read, and a star when it is starred, each pending from that moment.
+- **Not built** For a moved feed, the match also covers server articles older than 30 days.
+  So a starred Local article gets its star on the server, however old it is.
+  The app keeps the older server articles that it gets for this match, so they show in the feed.
+  This is an exception to the rule below on the read articles of the last 30 days.
+- **Not built** The URL of a FreshRSS feed can change on the server to the exact URL of a Local feed.
+  The Local feed then joins the FreshRSS feed, and no article is lost.
+  Its articles match, and send their marks, as for a Local feed that moves.
 - **Not built** The user manages the feeds and folders of the FreshRSS source in the FreshRSS web page.
   A FreshRSS sync brings those changes to the app.
   The app does not add, remove or move feeds on the server, and does not rename folders there.

@@ -1322,6 +1322,9 @@ Where the design differs from a rule here, the rule holds.
 - **Not built** Add Feed and Import OPML always put new feeds in the Local source.
   With a selection in the FreshRSS source, Add Feed puts a new feed in "Unfiled" of the Local source.
   This changes the Behavior > Refresh line "With nothing selected, or with the Starred row, a source or the \"Unfiled\" folder selected, the feed goes to \"Unfiled\"."
+- **Not built** Import OPML decodes the XML entities in attribute values, such as `&amp;` in a feed URL.
+  So a file from "Export OPML…" imports with the same URLs and folder names.
+  A URL that is already stored with an entity stays as it is.
 - **Not built** Add Feed with a URL that is already in the FreshRSS source selects that feed.
   It adds nothing, and fetches nothing from the site of the feed.
   This changes the Behavior > Refresh line "Such a feed keeps its folder, and Add Feed fetches it again."
@@ -1343,6 +1346,7 @@ Where the design differs from a rule here, the rule holds.
   Any FreshRSS server works.
 - **Not built** The URL field takes the web address of FreshRSS, and the app adds the API path.
   An address with no scheme gets `https://`.
+  An address that holds a user name or a password is refused as not a web address.
 - **Not built** A box over the buttons has the heading "Your Local feeds", and says what happens to them:
   "A Local feed that is also on the server moves to FreshRSS, with its articles and its read and starred marks."
 - **Not built** An `http://` address is allowed.

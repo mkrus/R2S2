@@ -20,7 +20,8 @@ The app side is in [freshrss.md](freshrss.md).
 
 ### Access
 
-- **Not built** FreshRSS is reachable over Tailscale only, through Tailscale Serve, at `https://<server>.<tailnet>.ts.net`.
+- **Not built** FreshRSS is reachable over Tailscale only, through Tailscale Serve, at `https://<name>.<tailnet>.ts.net`.
+  `<name>` is a neutral machine name that the owner picks, and not the host name of the server.
   No port of FreshRSS is open on a public address.
   The deployment installs Tailscale on the server.
 - **Not built** The deployment changes no Apache, DNS or certbot setup.
