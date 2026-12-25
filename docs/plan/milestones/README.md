@@ -11,3 +11,5 @@
 | 7 | Article context menu | Done | [#11](https://github.com/mkrus/R2S2/issues/11) | [m7-article-menu.md](../../history/milestones/m7-article-menu.md) |
 | 8 | macOS app bundle and app icon | Done | [#12](https://github.com/mkrus/R2S2/issues/12) | [m8-macos-app.md](../../history/milestones/m8-macos-app.md) |
 | 9 | Inline images in the article body | Done | | [m9-inline-images.md](../../history/milestones/m9-inline-images.md) |
+| 10 | FreshRSS server | Planned | | [m10-freshrss-server.md](m10-freshrss-server.md) |
+| 11 | FreshRSS source | Planned | | [m11-freshrss-client.md](m11-freshrss-client.md) |
