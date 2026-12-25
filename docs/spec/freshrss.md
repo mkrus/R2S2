@@ -62,6 +62,9 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
 - **Not built** An empty feed list while the app has FreshRSS feeds counts as a failed FreshRSS sync.
   It deletes nothing, and the message block shows a server error.
   This limits the rule above that starts "A feed that is unsubscribed on the server is deleted from the app".
+- **Not built** A feed with the visibility "hidden" on the server leaves the app at the next FreshRSS sync, as an unsubscribed feed does.
+  Its articles go too, the starred ones included.
+  When every feed is hidden, the rule above on an empty feed list holds.
 - **Not built** The feeds of the server category "Uncategorized" show in "Unfiled" of the FreshRSS source.
 
 ### Feed icons
@@ -105,6 +108,8 @@ The other lines of that section hold for them.
 - **Not built** A FreshRSS sync does not fetch again an article that the app already stores.
   So a later change of its title or content on the server does not reach the app.
   The read state and starred state rules hold for it.
+- **Not built** In the titles of FreshRSS articles and feeds, the app shows `＆`, `＜` and `＞` as `&`, `<` and `>`.
+  The other characters that the server replaces stay as the server sends them.
 - **Not built** After a FreshRSS sync, each stored FreshRSS article with a server copy has the read state and the starred state of the server.
   This holds for every such article, also one older than the 30 days.
   An article with a pending mark keeps the state of the mark.
