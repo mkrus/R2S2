@@ -61,6 +61,14 @@ has $unit 'PublishPort=127.0.0.1:8081:80' "the port must be on 127.0.0.1:8081"
 forbid '^(Network|PodmanArgs|Exec)=' "$unit: a line can get past the loopback port" "$dir/$unit"
 [ "$(count $unit 'Volume=')" = 1 ] || fail "$unit: it needs one Volume= line"
 has $unit 'Volume=/srv/freshrss/data:/var/www/FreshRSS/data' "wrong data folder"
+for map in UIDMap GIDMap; do
+    [ "$(count $unit "$map=")" = 1 ] || fail "$unit: it needs one $map= line"
+    has $unit "$map=0:1000000:65536" "no own user ID range in $map="
+done
+awk '/^systemctl start freshrss\.service$/ { exit }
+    /^chown 1000000:1000000 \/srv\/freshrss\/data$/ { found = 1 }
+    END { exit !found }' "$dir/README.md" 2>/dev/null ||
+    fail "README.md: the data folder needs its owner before the first start"
 has $unit 'Environment=CRON_MIN=*/15' "the feeds must refresh every 15 minutes"
 found=$(grep -E '^(Environment|EnvironmentFile|Secret)=' "$dir/$unit" 2>/dev/null |
     grep -vE '^Environment=(CRON_MIN|TRUSTED_PROXY)=[^ ]*$')

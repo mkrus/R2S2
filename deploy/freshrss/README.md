@@ -55,6 +55,18 @@ apache2ctl -S
 ```
 
 Port 8081 must be free.
+
+The container takes the user ids and group ids 1000000 to 1065535 of the server.
+No account can hold one of them.
+These commands must print nothing:
+
+```sh
+awk -F: '$2 < 1065536 && $2 + $3 > 1000000' /etc/subuid /etc/subgid
+getent passwd | awk -F: '$3 >= 1000000 && $3 < 1065536'
+getent group | awk -F: '$3 >= 1000000 && $3 < 1065536'
+```
+
+If one prints a line, stop and report.
 On the Mac, record the HTTP status of each public site that `apache2ctl -S` lists:
 
 ```sh
@@ -128,6 +140,7 @@ On the server, **[agent, approval]**:
 ```sh
 mkdir -p /srv/freshrss/data /srv/freshrss/backups
 chmod 700 /srv/freshrss /srv/freshrss/backups
+chown 1000000:1000000 /srv/freshrss/data
 /usr/libexec/podman/quadlet -dryrun
 systemctl daemon-reload
 systemctl start freshrss.service
@@ -135,8 +148,10 @@ systemctl is-active freshrss.service
 curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/
 ```
 
-The other sites run as `www-data`, which has the same user id as the web server in the container.
-So only root can enter `/srv/freshrss`.
+The other sites run as `www-data`, which has the same user id as the web server in the image.
+So only root can enter `/srv/freshrss`,
+and the unit gives each user of the container another id on the server.
+Root of the container is user 1000000, and it must own the data folder before the first start.
 The dry run must show `freshrss.service` with no error.
 The `[Install]` section of the unit starts the service at boot.
 `systemctl enable` does not apply to a Quadlet unit.
@@ -155,7 +170,8 @@ sudo -u www-data ls "/proc/${pid:?}/root/var/www/FreshRSS/data"
 `ls` must fail with "Permission denied".
 An empty `pid`, or "No such file or directory", proves nothing: run the block again.
 If `ls` lists files, stop, do not set up the web page, and report.
-The container then needs its own user ID range, which is a change to plan and test.
+Then the container does not run with its own user ids:
+check the `UIDMap=` and `GIDMap=` lines of the installed unit.
 
 ### Tailscale Serve
 
@@ -280,6 +296,7 @@ Each database must give `ok`.
 
 **[agent, approval]**.
 Set `archive` to the archive to restore, and run the whole block.
+The archive holds the user ids of the container, and the block keeps them.
 It stops at the first error.
 It does nothing when `data.old` exists, or when the archive cannot be read.
 
