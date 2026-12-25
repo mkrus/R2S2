@@ -93,7 +93,10 @@ From the FreshRSS 1.31.1 source (`greader.php`, `Entry.php`, and `lib_rss.php` a
 - `ot` selects by the minimum date or the minimum modified date of the FreshRSS search.
   That the first is the fetch time is an inference.
 - A feed with the visibility "hidden" is not in `subscription/list` or the reading list.
-  Feeds with the other visibilities are in both.
+  Feeds with the visibility "important", "main" or "category" are in both.
+  A feed with the visibility "feed" ("Show in its feed") is listed, with `frss:priority` "feed",
+  but neither the reading list nor the read stream holds its articles.
+  Its own stream `feed/<n>` does, and so does the starred stream.
 - The source has the read stream and the starred stream.
 
 Not checked:
@@ -224,11 +227,16 @@ One sync does these in order.
 3. Read the id lists: all unread, all starred, and read ids of the last 30 days.
    `ot` does not select by the publish time, so the app filters that time itself (item 4 below).
    That `ot` selects by the fetch time is an inference.
+   For each feed with `frss:priority` "feed", also read its unread ids and its read ids from its stream `feed/<n>`.
+   The starred list already holds its starred ids.
    For each feed that moves (step 4), also read all the ids of that feed, with no time limit.
 4. Read the contents of the ids that the database does not hold.
    A read article with a publish time older than 30 days is dropped.
    An article of a moving feed is never dropped, so it can match, and it shows in the feed.
-   An article whose `origin.streamId` is not a feed of the list from item 2 is dropped.
+   An article whose `origin.streamId` is not a feed of the list from item 2 is dropped, as is one of a feed that does not show.
+   The sync loop keeps the dropped ids in memory, and asks for one again only when its reason goes:
+   the feed shows, or the old read article is unread or starred.
+   Both titles are converted here, so the write converts nothing.
 5. For a stored article that left the unread or starred list, ask the server for its contents.
    When it is gone, the article was purged.
    It keeps its state, loses its `remote_id` and its pending flags, and gets no more marks.
@@ -245,17 +253,15 @@ The write:
 
 - The account row must still exist, else the results are dropped.
 - A server feed matches a stored FreshRSS feed, one to one, in this order:
-  1. the same URL and the same `remote_id`;
-  2. the same `remote_id` and the same title, when its stored URL is not in the list,
-     and the stored feed that has the listed URL has a `remote_id` that is not in the list;
-  3. the same URL;
-  4. the same `remote_id`.
-- Rule 2 covers a dropped feed whose URL another feed takes.
-  The feed that changed keeps its articles, and the dropped one goes.
+  1. the same `remote_id` and the same title, when the stored feed has a title;
+  2. the same URL;
+  3. the same `remote_id`.
+- Rule 1 comes before the URL, so the articles follow the feed when feeds swap URLs or take each other's old URL.
   A URL change keeps the title, and a renumbered list does not give the same title to the same `remote_id`.
   The listed title is compared as it would be stored, after both title steps below.
 - Each match writes the listed title, URL and `remote_id`, except a URL that is in Local.
 - The write deletes the unlisted feeds before it writes a URL, because `url` is unique.
+  Then each feed that changes its URL gets a temporary one, so that feeds can trade URLs.
 - A server feed with no match is new.
   A new one whose URL is in Local is skipped (step 3), or moves (step 4).
 - A stored FreshRSS feed whose new URL is in Local keeps its old URL.
@@ -424,7 +430,7 @@ A fake server answers with the recorded content types, `text/html` for `token` a
 | A batch answer of 200 with another body keeps the marks pending | `sync.rs` | core | 3 |
 | A feed with an empty `htmlUrl` keeps its `site_url` | `sync.rs` | core | 3 |
 | Article and feed titles with `＆`, `＜` and `＞` are stored as `&`, `<` and `>`, also `＜b＞` as `<b>`; `／` stays; a link and a folder name with `&` are used as sent | `api.rs`, `sync.rs` | core | 3 |
-| A dropped feed and a second feed that takes its URL, with the title `R&D` stored and `R＆D` sent: the second keeps its articles, and the dropped one goes (rule 2) | `sync.rs` | core | 3 |
+| A dropped feed and a second feed that takes its URL, with the title `R&D` stored and `R＆D` sent: the second keeps its articles, and the dropped one goes (rule 1) | `sync.rs` | core | 3 |
 | An article whose `origin.streamId` is not in the feed list is dropped, and the sync succeeds | `sync.rs` | core | 3 |
 | A feed that leaves the list, as a hidden one does, goes with its starred articles | `sync.rs` | core | 3 |
 | An empty `canonical` link is stored as no link | `sync.rs` | core | 3 |
@@ -453,8 +459,9 @@ A fake server answers with the recorded content types, `text/html` for `token` a
 | A dropped feed and a second feed that takes its URL, with its title unchanged: the second keeps its articles, and the dropped one goes | `sync.rs` | core | 3 |
 | A renumbered list with the same URLs keeps each feed's articles | `sync.rs` | core | 3 |
 | A renumbered list that also drops a feed: the listed `remote_id` has another title, so the URL match keeps the articles with their feed | `sync.rs` | core | 3 |
+| A dropped article is not asked for again, until its feed shows or it is unread or starred | `sync.rs`, loop | core | 3 |
 | A changed URL that is a Local URL: the old URL stays, also after a second sync, both feeds keep their articles, and the new URL arrives when the Local feed goes | `sync.rs` | core | 3, 4 |
-| Two feeds that swap URLs write with no unique error | `sync.rs` | core | 3 |
+| Two feeds that swap URLs, or take each other's old URL, keep their own articles | `sync.rs` | core | 3 |
 | A Local feed added during a sync moves at the next sync | `sync.rs` | core | 4 |
 | A URL that differs by scheme, case or a trailing slash does not match, and nothing is lost | `sync.rs` | core | 4 |
 | A selection and an open article survive the move | `app.rs` | app | 4 |
@@ -632,19 +639,19 @@ For the documentation agent.
   The server gives no guid, so both copies of such an article stay (open question 1).
 - **Older articles of moving feeds** can make the first sync large.
 - **A changed URL onto a Local URL** shows the feed twice until the user removes the Local one.
-- **Two swapped URLs** on the server keep the stored articles with the URL, not with the server feed.
-- **Rule 2 of the feed match reads the title.**
-  A renumbered list with a dropped feed can still give articles to the wrong feed, when the two feeds have the same title.
-  A feed that takes a dropped feed's URL and gets a new title between two syncs loses its stored articles.
-  The URL match then keeps those of the dropped feed.
+- **Rule 1 of the feed match reads the title.**
+  A feed that changes its URL and its title between two syncs, while another feed takes its old URL, loses its stored articles to that feed.
+  A feed that changes its URL and its title, and takes the stored URL of a feed that rule 1 does not match, gets that feed's articles.
+  Its own stored articles are deleted, as when B is unsubscribed while A moves to the URL of B and is renamed.
+  A renumbered list can give articles to the wrong feed, when two feeds have the same title.
 - **Dialog growth** in Slint is not checked.
 - **Rows of two heights** in the Slint `ListView` are not checked: scroll size, `ensure-row-visible`, and the button when its row scrolls out of view.
   A row out of view can lose its button from the Tab order.
 - **No feeds at all:** the "No feeds yet" text can overlap two headers and a block in a short window.
 - **A long mark session** during a send can use the 10 seconds, and the marks that are left are lost.
 - **Old read ids.**
-  Read articles that `ot` selects, with a publish date older than 30 days, are asked for at each sync.
-  When `ot` excludes nothing, each sync asks for every old read article.
+  Read articles that `ot` selects, with a publish date older than 30 days, are asked for once after each start of the app.
+  When `ot` excludes nothing, the first sync asks for every old read article.
 - **The message can be out of view** below a long Local list.
 - **Dialogs are separate windows**, and the main window stays usable behind them.
   On macOS the menu bar shows the app menu only while a dialog has focus.

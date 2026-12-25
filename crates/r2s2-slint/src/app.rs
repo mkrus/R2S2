@@ -41,7 +41,18 @@ use crate::{
 
 /// Apply an update from the sync loop, then copy the app state to the window.
 fn apply_update_to_window(state: &mut AppState, update: UiUpdate, window: &AppWindow) {
+    let synced = matches!(update, UiUpdate::SourceSynced);
+    let (selected, open) = (state.selected.clone(), state.selected_article);
     state.apply_update(update);
+    if synced {
+        if state.selected != selected {
+            show_selection(window, &state.selected);
+        } else if open.is_some() && state.selected_article.is_none() {
+            window.set_selected_article_id(-1);
+            window.set_article_has_content(false);
+        }
+        window.invoke_cancel_drag();
+    }
     ui_state::refresh(window, state);
 }
 
@@ -558,28 +569,28 @@ impl AppState {
         self.selected = Selection::Feed(feed_id);
         self.close_article();
         self.unread_only = ui_state::hides_read_by_default(&self.selected);
-        self.load_articles(&HashSet::new());
+        self.load_articles(&HashSet::new(), &[]);
     }
 
     fn load_folder(&mut self, source_id: i64, folder_id: i64) {
         self.selected = Selection::Folder { source_id, folder_id };
         self.close_article();
         self.unread_only = ui_state::hides_read_by_default(&self.selected);
-        self.load_articles(&HashSet::new());
+        self.load_articles(&HashSet::new(), &[]);
     }
 
     fn load_source(&mut self, source_id: i64) {
         self.selected = Selection::Source(source_id);
         self.close_article();
         self.unread_only = ui_state::hides_read_by_default(&self.selected);
-        self.load_articles(&HashSet::new());
+        self.load_articles(&HashSet::new(), &[]);
     }
 
     fn load_starred(&mut self) {
         self.selected = Selection::Starred;
         self.close_article();
         self.unread_only = ui_state::hides_read_by_default(&self.selected);
-        self.load_articles(&HashSet::new());
+        self.load_articles(&HashSet::new(), &[]);
     }
 
     fn select_feed(&mut self, feed_id: i64) {
@@ -802,22 +813,48 @@ impl AppState {
             .filter(|a| a.is_read || (starred_list && !a.is_starred))
             .map(|a| a.id)
             .collect();
-        self.load_articles(&keep);
+        let unstarred: Vec<i64> = self.current_articles.iter().filter(|a| !a.is_starred).map(|a| a.id).collect();
+        self.load_articles(&keep, &unstarred);
+    }
+
+    /// Show what a FreshRSS sync wrote.
+    /// Each row of the list stays while its article is in the selection, read or unstarred too.
+    /// A selection that is gone clears, and the saved keys stay.
+    fn reload_after_sync(&mut self) {
+        self.reload_sidebar();
+        if self.selection_gone() {
+            self.clear_selection();
+            return;
+        }
+        let listed: Vec<i64> = self.current_articles.iter().map(|a| a.id).collect();
+        // The sync can have removed any star, so the Starred list is given each of its rows.
+        self.load_articles(&listed.iter().copied().collect(), &listed);
+        if self.selected_article.is_some_and(|id| !self.current_articles.iter().any(|a| a.id == id)) {
+            self.close_article();
+        }
+    }
+
+    /// True when the sidebar data no longer holds the selected source, folder or feed.
+    fn selection_gone(&self) -> bool {
+        match self.selected {
+            Selection::None | Selection::Starred => false,
+            Selection::Source(id) => !self.source_states.iter().any(|ss| ss.source.id == id),
+            Selection::Folder { source_id, folder_id } => !self
+                .source_states
+                .iter()
+                .flat_map(|ss| &ss.folder_states)
+                .any(|fs| fs.folder.id == folder_id && fs.folder.source_id == source_id),
+            Selection::Feed(id) => self.listed_feed(id).is_none(),
+        }
     }
 
     /// Load the articles of the current selection into `article_model`.
     /// While the list shows unread articles only, a read article stays when `keep` holds its id.
-    /// The Starred list also holds the unstarred articles of the list that `keep` names, and the open article.
-    fn load_articles(&mut self, keep: &HashSet<i64>) {
+    /// The Starred list also holds the articles of `starred_rows` and the open article, starred or not.
+    fn load_articles(&mut self, keep: &HashSet<i64>, starred_rows: &[i64]) {
         let articles = match self.selected {
             Selection::Starred => {
-                let also: Vec<i64> = self
-                    .current_articles
-                    .iter()
-                    .filter(|a| !a.is_starred && keep.contains(&a.id))
-                    .map(|a| a.id)
-                    .chain(self.selected_article)
-                    .collect();
+                let also: Vec<i64> = starred_rows.iter().copied().chain(self.selected_article).collect();
                 self.store.get_starred_articles(&also)
             }
             Selection::Feed(feed_id) => self.store.get_articles_for_feed(feed_id),
@@ -850,7 +887,7 @@ impl AppState {
         }
         self.unread_only = !self.unread_only;
         let keep = self.selected_article.into_iter().collect();
-        self.load_articles(&keep);
+        self.load_articles(&keep, &[]);
         true
     }
 
@@ -1052,7 +1089,7 @@ impl AppState {
                 .flat_map(|ss| &ss.folder_states)
                 .flat_map(|fs| &fs.feeds)
                 .any(|f| f.id == feed_id),
-            // A new article is never starred.
+            // A new Local article is never starred.
             Selection::Starred | Selection::None => false,
         }
     }
@@ -1099,6 +1136,7 @@ impl AppState {
                     Err(_) => log::warn!("feed {feed_id}: the new icon does not load"),
                 }
             }
+            UiUpdate::SourceSynced => self.reload_after_sync(),
             UiUpdate::SyncStarted => self.sync_running = true,
             UiUpdate::SyncDone => self.sync_running = false,
         }
@@ -1410,7 +1448,7 @@ fn restore_saved_selection(state: &RefCell<AppState>, window: &AppWindow, saved:
         }
     }
     if saved.article >= 0 {
-        state.borrow_mut().load_articles(&HashSet::from([i64::from(saved.article)]));
+        state.borrow_mut().load_articles(&HashSet::from([i64::from(saved.article)]), &[]);
         select_article_in_window(state, window, saved.article, OpenMark::Keep);
     }
 }
@@ -1646,7 +1684,8 @@ fn sign_in_error(error: FreshRssError, kind: SignInKind) -> (String, ErrorField)
             ("R2S2 cannot reach the server. Check the address and your connection.", ErrorField::Url)
         }
         FreshRssError::Unreachable => ("R2S2 cannot reach the server. Check your connection.", ErrorField::Url),
-        FreshRssError::NotFreshRss => (
+        // A sign-in reads no feed list.
+        FreshRssError::NotFreshRss | FreshRssError::EmptyFeedList => (
             "No FreshRSS API answers at this address. Check the address, and that FreshRSS allows API access.",
             ErrorField::Url,
         ),
@@ -1801,6 +1840,7 @@ fn apply_sign_in(state: &RefCell<AppState>, window: &AppWindow, sign_ins: &SignI
             s.reload_sidebar();
             window.invoke_cancel_drag();
             ui_state::refresh(window, &s);
+            s.send_command(SyncCommand::SyncFreshRss);
             drop(open);
             sign_ins.close();
         }
@@ -1809,7 +1849,10 @@ fn apply_sign_in(state: &RefCell<AppState>, window: &AppWindow, sign_ins: &SignI
                 let saved = state.borrow().store.set_freshrss_token(*source_id, &token);
                 match saved {
                     // With the account gone, there is nothing to save.
-                    Ok(_) => {
+                    Ok(saved) => {
+                        if saved {
+                            state.borrow().send_command(SyncCommand::SyncFreshRss);
+                        }
                         drop(open);
                         sign_ins.close();
                     }
@@ -3785,7 +3828,8 @@ pub fn run() -> anyhow::Result<()> {
 
     let fetcher = Arc::new(HttpFetcher::new()?);
     let icon_fetcher = Arc::new(HttpIconFetcher::new()?);
-    let mut rx_update = spawn_sync_loop(path, fetcher, icon_fetcher, rx_cmd);
+    let freshrss = Arc::new(HttpFreshRssApi::new()?);
+    let mut rx_update = spawn_sync_loop(path, fetcher, icon_fetcher, freshrss.clone(), rx_cmd);
 
     // Updates go through `AppState`, so the models on screen stay the ones it holds.
     slint::spawn_local({
@@ -3806,7 +3850,7 @@ pub fn run() -> anyhow::Result<()> {
 
     let (tx_account, rx_account) = tmpsc::unbounded_channel();
     let sign_ins = connect_sign_in(&window, &state, tx_account);
-    let mut rx_signed_in = spawn_account_thread(Arc::new(HttpFreshRssApi::new()?), rx_account);
+    let mut rx_signed_in = spawn_account_thread(freshrss, rx_account);
 
     slint::spawn_local({
         let state = state.clone();
@@ -12310,6 +12354,21 @@ mod tests {
         assert_eq!(folder_of(&f.state.borrow(), w.a), Some(w.tech));
     }
 
+    #[test]
+    fn a_sync_ends_a_sidebar_drag() {
+        let (f, w) = drag_fixture();
+        let (from, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.a), row_of_folder(&s, w.tech))
+        };
+        drag_over(&f.window, from, tech);
+        assert_eq!(dragged_feed(&f.window), w.a as i32);
+
+        apply_update_to_window(&mut f.state.borrow_mut(), UiUpdate::SourceSynced, &f.window);
+
+        assert_eq!(dragged_feed(&f.window), -1);
+    }
+
     /// The feed of the row that the sidebar drag started on, or -1.
     fn dragged_feed(window: &AppWindow) -> i32 {
         let root = i_slint_backend_testing::ElementHandle::find_by_element_id(window, "FeedList::root")
@@ -18312,6 +18371,193 @@ mod tests {
         assert!(fx.headers().is_empty());
         assert!(fx.f.window.get_add_account_action().enabled);
         assert_eq!(fx.f.state.borrow().store.get_feeds().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_saved_sign_in_asks_for_a_freshrss_sync() {
+        let mut fx = sign_in_fixture();
+        let (tx_cmd, mut rx_cmd) = tmpsc::unbounded_channel();
+        fx.f.state.borrow_mut().tx_cmd = tx_cmd;
+        let mut syncs = || {
+            std::iter::from_fn(|| rx_cmd.try_recv().ok())
+                .filter(|command| matches!(command, SyncCommand::SyncFreshRss))
+                .count()
+        };
+
+        let dialog = fx.open_add();
+        let generation = fx.submit(&dialog);
+        fx.answer(generation, Err(FreshRssError::SignInRefused));
+        assert_eq!(syncs(), 0, "a failed sign-in");
+        let generation = fx.submit(&dialog);
+        fx.answer(generation, Ok("token"));
+        assert_eq!(syncs(), 1, "Add Account");
+
+        let dialog = fx.open_password();
+        dialog.set_password("p".into());
+        press(&dialog, slint::platform::Key::Return);
+        let generation = fx.sent().remove(0).0;
+        fx.answer(generation, Ok("new-token"));
+        assert_eq!(syncs(), 1, "Enter API Password");
+    }
+
+    /// The titles of the article rows.
+    fn row_titles(s: &AppState) -> Vec<String> {
+        s.article_model.rows.borrow().iter().map(|r| r.title.clone()).collect()
+    }
+
+    /// Do to the store what a FreshRSS sync can do, then give the window its update.
+    fn synced(f: &MenuFixture, database: &tempfile::TempDir, statements: &str) {
+        let connection = rusqlite::Connection::open(database.path().join("test.db")).unwrap();
+        connection.execute_batch(&format!("PRAGMA foreign_keys = ON; {statements}")).unwrap();
+        apply_update_to_window(&mut f.state.borrow_mut(), UiUpdate::SourceSynced, &f.window);
+    }
+
+    /// A window with the account of `add_account` in a database file, and articles "r1" and "r2" in its feed.
+    fn synced_fixture() -> (MenuFixture, Remote, tempfile::TempDir) {
+        let f = menu_fixture(test_state());
+        connect_selection(&f.window, &f.state);
+        let folder = tempfile::tempdir().unwrap();
+        f.state.borrow_mut().store = SqliteStore::open(&folder.path().join("test.db")).unwrap();
+        let remote = add_account(&f);
+        {
+            let mut s = f.state.borrow_mut();
+            s.store.upsert_articles(&[article(remote.feed, "r2")]).unwrap();
+            s.reload_sidebar();
+        }
+        (f, remote, folder)
+    }
+
+    /// Open an article as a click on a sidebar row does after the selection.
+    fn open_first(f: &MenuFixture) {
+        f.window.invoke_open_first_article();
+    }
+
+    #[test]
+    fn a_sync_keeps_the_filter_the_selection_the_kept_rows_and_the_open_article() {
+        let (f, remote, db) = synced_fixture();
+        f.window.invoke_folder_selected(remote.source as i32, remote.folder as i32);
+        open_first(&f);
+        let open = f.window.get_selected_article_id();
+        assert!(open >= 0 && f.state.borrow().unread_only);
+
+        synced(&f, &db, "UPDATE articles SET is_read = 1, is_starred = 1");
+
+        let s = f.state.borrow();
+        assert_eq!(s.selected, Selection::Folder { source_id: remote.source, folder_id: remote.folder });
+        assert!(s.unread_only);
+        assert_eq!(row_titles(&s).len(), 2, "the rows that the server marked read stay");
+        assert_eq!(s.selected_article, Some(i64::from(open)));
+        assert_eq!(f.window.get_selected_article_id(), open);
+        assert!(f.window.get_article_starred() && f.window.get_article_is_read());
+        assert_eq!(s.starred_unread, 0);
+    }
+
+    #[test]
+    fn a_sync_brings_new_rows_titles_and_counts() {
+        let (f, remote, db) = synced_fixture();
+        f.window.invoke_feed_selected(remote.feed as i32);
+        open_first(&f);
+
+        synced(
+            &f,
+            &db,
+            &format!(
+                "UPDATE feeds SET title = 'Renamed' WHERE id = {0};
+                 INSERT INTO articles (feed_id, guid, title) VALUES ({0}, 'r3', 'r3');",
+                remote.feed
+            ),
+        );
+
+        let s = f.state.borrow();
+        assert!(row_titles(&s).contains(&"r3".to_string()));
+        assert_eq!(s.article_model.row_data(0).unwrap().feed_name, "Renamed");
+        assert!(s.feed_model.iter().any(|i| i.kind == SidebarKind::Feed && i.title == "Renamed"));
+        assert_eq!(shown_unread(&s, SidebarKind::Feed, remote.feed), 2);
+    }
+
+    #[test]
+    fn a_sync_that_removes_the_selection_clears_it() {
+        for select in ["feed", "folder"] {
+            let (f, remote, db) = synced_fixture();
+            match select {
+                "feed" => f.window.invoke_feed_selected(remote.feed as i32),
+                _ => f.window.invoke_folder_selected(remote.source as i32, remote.folder as i32),
+            }
+            open_first(&f);
+            assert!(f.window.get_selected_article_id() >= 0, "{select}");
+
+            synced(
+                &f,
+                &db,
+                match select {
+                    "feed" => "DELETE FROM feeds WHERE url = 'https://remote.example/feed'",
+                    _ => "DELETE FROM folders WHERE name = 'Remote'",
+                },
+            );
+
+            let s = f.state.borrow();
+            assert_eq!(s.selected, Selection::None, "{select}");
+            assert_eq!(s.selected_article, None);
+            assert!(row_titles(&s).is_empty());
+            assert_eq!(
+                (f.window.get_selected_feed_id(), f.window.get_selected_folder_id()),
+                (-1, -2),
+                "{select}"
+            );
+            assert_eq!(f.window.get_selected_article_id(), -1);
+        }
+    }
+
+    #[test]
+    fn a_sync_clears_an_unfiled_selection_that_only_another_source_still_has() {
+        let (f, remote, db) = synced_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            s.store.insert_feed("https://local.example/unfiled", None).unwrap();
+            s.store.insert_feed_in_source("https://remote.example/unfiled", None, remote.source).unwrap();
+            s.reload_sidebar();
+        }
+        f.window.invoke_folder_selected(remote.source as i32, UNFILED_FOLDER_ID as i32);
+        assert_ne!(f.state.borrow().selected, Selection::None);
+
+        synced(&f, &db, "DELETE FROM feeds WHERE url = 'https://remote.example/unfiled'");
+
+        assert_eq!(f.state.borrow().selected, Selection::None);
+    }
+
+    #[test]
+    fn a_sync_closes_an_open_article_that_leaves_the_selection() {
+        let (f, remote, db) = synced_fixture();
+        f.window.invoke_folder_selected(remote.source as i32, remote.folder as i32);
+        open_first(&f);
+        assert!(f.window.get_selected_article_id() >= 0);
+
+        synced(&f, &db, "DELETE FROM articles");
+
+        let s = f.state.borrow();
+        assert_eq!(s.selected, Selection::Folder { source_id: remote.source, folder_id: remote.folder });
+        assert_eq!(s.selected_article, None);
+        assert_eq!(f.window.get_selected_article_id(), -1);
+        assert!(!f.window.get_article_has_content());
+    }
+
+    #[test]
+    fn the_starred_list_takes_new_stars_at_their_place_and_keeps_unstarred_rows() {
+        let (f, _remote, db) = synced_fixture();
+        synced(&f, &db, "UPDATE articles SET published_at = '2026-01-02T00:00:00Z' WHERE guid = 'r1';
+                    UPDATE articles SET published_at = '2026-01-01T00:00:00Z', is_starred = 1 WHERE guid = 'r2'");
+        f.window.invoke_starred_selected();
+        assert_eq!(row_titles(&f.state.borrow()), ["r2"]);
+        // Close the open article, so that only the sync keeps the row.
+        f.state.borrow_mut().close_article();
+
+        synced(&f, &db, "UPDATE articles SET is_starred = 1 - is_starred");
+
+        let s = f.state.borrow();
+        assert_eq!(row_titles(&s), ["r1", "r2"]);
+        let starred: Vec<bool> = s.current_articles.iter().map(|a| a.is_starred).collect();
+        assert_eq!(starred, [true, false]);
+        assert_eq!(s.starred_unread, 1);
     }
 
     #[test]

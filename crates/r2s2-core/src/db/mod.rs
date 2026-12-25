@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use chrono::{DateTime, Utc};
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::model::{Article, Feed, Folder, FreshRssAccount, Source, SourceKind};
 use crate::store::FeedMetaUpdate;
@@ -27,6 +27,20 @@ impl SqliteStore {
         let conn = Connection::open_in_memory().context("open in-memory SQLite")?;
         schema::run_migrations(&conn)?;
         Ok(Self { conn })
+    }
+
+    /// Run `work` in one transaction that takes the write lock at once.
+    /// An error of `work` rolls every write back.
+    pub(crate) fn immediate<T>(&self, work: impl FnOnce(&Connection) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).context("begin immediate")?;
+        let out = work(&tx)?;
+        tx.commit().context("commit immediate")?;
+        Ok(out)
+    }
+
+    /// The connection, for a single read or write.
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
     }
 
     // ── Sources ───────────────────────────────────────────────────────────────

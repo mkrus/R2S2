@@ -316,6 +316,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The context menu item of an article row is always enabled.
 - Refresh All sends `SyncCommand::RefreshAll`.
   Refresh Feed sends `SyncCommand::RefreshFeed` for the selected feed.
+  Refresh All, and Refresh Feed on a FreshRSS feed, run a FreshRSS sync.
+  The app cannot make the server fetch a feed.
 - Refresh Feed is disabled when no feed is selected.
 - Refresh All and Refresh Feed are disabled while the sync state is running.
   Their shortcut keys do nothing then.
@@ -414,7 +416,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A move to the "Unfiled" folder sets `folder_id` to none.
   A move across sources is refused.
   A move to the folder that already holds the feed does nothing.
-  The sync does not write a feed's folder, so a sync keeps the move, and so does a restart.
+  The fetch of a Local feed does not write its folder, so a fetch keeps the move, and so does a restart.
+  A [FreshRSS sync](freshrss.md#sync) writes the folders of the FreshRSS source.
   An OPML import does not undo a move.
   The import skips a URL that is already stored, so a moved feed keeps its folder.
   The moved feed takes its place in the new folder by the existing order, which is `position`, then `id`.
@@ -427,7 +430,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The app saves the expanded state as a click on the chevron does.
   The "Unfiled" folder never collapses, because the sidebar builds it expanded every time.
   So a move to it needs no expand rule.
-  Folders still come only from OPML import, and the app has no New Folder action.
+  Folders of the Local source come only from OPML import, those of the FreshRSS source from the server,
+  and the app has no New Folder action.
   When the store write fails, nothing changes on screen, and the app logs a warning, as the chevron save does.
 - A move keeps the selection.
   A selected feed that moves stays selected.
@@ -607,7 +611,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   No other article opens, and the focused pane does not change.
 - While the list shows unread articles only, an article that becomes read stays in the list.
   It shows as read, in its place by date, until the next selection of a sidebar row or a use of the filter.
-  A sync adds new articles to the list and removes none.
+  A sync adds new articles to the list, and removes only those that leave the selection,
+  such as with a feed that a FreshRSS sync removes.
   J and K can step back to an article that was just read.
   Mark All Read does the same: when the selection stays, its articles stay in the list, shown as read.
   Removing a feed while a folder or a source is selected removes the kept read articles of that feed, and keeps those of the other feeds.
@@ -771,7 +776,10 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   With no feeds, the list shows "No articles yet." also while the Starred row is selected.
   With starred articles that the filter hides, it shows "No unread articles."
   Removing a feed while the Starred row is selected reloads the list without that feed's articles, and closes the open article if it belongs to that feed.
-  A sync that adds articles does not reload the Starred list, because a new article is never starred.
+  A fetch that adds Local articles does not reload the Starred list, because a new article is never starred.
+  A FreshRSS sync that stars articles adds them to a shown Starred list, at their place in its order.
+  A row whose star the sync removes stays, shown unstarred, as after Unstar.
+  The Starred count and the header count change at once.
   The rows of the Starred list show the feed icon of each article, as for a folder.
 - While the Starred list shows an article that Unstar clears, its row stays, shown unstarred.
   The Article list lines "While the list shows unread articles only, an article that becomes read stays in the list." and "When the filter changes to unread articles only, the open article keeps its row." hold for the Starred list.
@@ -1138,7 +1146,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Refresh
 
-- The sync loop refreshes every feed at start and every 15 minutes.
+- The sync loop refreshes every Local feed at start and every 15 minutes.
+  A [FreshRSS sync](freshrss.md#sync) runs at those times too.
 - The core accepts `SyncCommand::RefreshAll` and `SyncCommand::RefreshFeed(id)`.
   The View menu sends them.
 - Add Feed and an OPML import ignore white space around a feed URL.
@@ -1171,8 +1180,14 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 - The sync loop sends two `UiUpdate` events.
   `SyncStarted` goes out when a sync starts, and `SyncDone` when it is done.
-  A sync is each fetch run of the sync loop.
-  The runs are the first refresh at start, the timed refresh, Refresh All, Refresh Feed, and the fetch of a newly added feed (`SyncCommand::AddFeed`).
+  A sync is each fetch run and each FreshRSS sync of the sync loop.
+  The runs are the first refresh at start, the timed refresh, Refresh All, Refresh Feed, the fetch of a newly added feed (`SyncCommand::AddFeed`),
+  and the FreshRSS sync after a sign-in (`SyncCommand::SyncFreshRss`).
+  After a FreshRSS sync that changes a feed, a folder or an article, the loop sends `SourceSynced`.
+  The window then reloads the sidebar, the counts and the list.
+  A sync with no change reloads nothing.
+  The reload keeps the selection, the filter, the open article and the read or unstarred rows of the list.
+  A selected feed or folder that is gone clears the selection, as Remove Feed does.
   The sync state is "running" from the started event to the done event.
   One loop run sends one started event and one done event, and the pairs never nest.
   Each started event is followed by exactly one done event, on every path, errors included.
@@ -1189,8 +1204,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 
 ### Saving a fetch
 
-- A sync keeps `is_read` and `is_starred` of an article that it updates.
-  A new article is unread and unstarred.
+- A fetch of a Local feed keeps `is_read` and `is_starred` of an article that it updates.
+  A new Local article is unread and unstarred.
+  The state of a FreshRSS article follows [freshrss.md](freshrss.md#sync).
 - The sync saves the articles of a 200 and the values of the feed from it in one transaction.
   The values are the title, `site_url`, `ETag`, `Last-Modified` and the time of the last fetch (`last_fetched_at`).
   Either all of them are stored, or none.
@@ -1399,10 +1415,6 @@ The look of the dialogs and of the message block is [design B](../design/freshrs
 The texts are in the rules here.
 Where the design differs from a rule here, the rule holds.
 
-### Menu bar and actions
-
-- **Not built** Refresh All and Refresh Feed on a FreshRSS feed run a FreshRSS sync.
-  The app cannot make the server fetch a feed.
 ### Sidebar
 
 - **Not built** After a FreshRSS sync that fails, a message block shows under the FreshRSS source header.
@@ -1458,13 +1470,6 @@ Where the design differs from a rule here, the rule holds.
   | Not a FreshRSS answer | No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait for the next sync. |
   | 503 | The server answered with error 503. Check that FreshRSS allows API access. Your marks wait for the next sync. |
   | Empty feed list | The server sent no feeds. R2S2 keeps your feeds. |
-
-### Starred list
-
-- **Not built** A FreshRSS sync that stars articles adds them to a shown Starred list, at their place in its order.
-  A row whose star the sync removes stays, shown unstarred, as after Unstar.
-  The Starred count and the header count change at once.
-  This changes the Behavior > Article list line "A sync that adds articles does not reload the Starred list, because a new article is never starred."
 
 ### Remove Source
 

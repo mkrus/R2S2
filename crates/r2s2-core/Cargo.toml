@@ -12,6 +12,8 @@ feed-rs     = "3"
 tokio       = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 htmd        = "0.7"
 url         = "2"
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
 # The error type of a certificate that `reqwest` refuses.
 rustls      = { version = "0.23", default-features = false, features = ["std"] }
 html5ever   = "0.40"

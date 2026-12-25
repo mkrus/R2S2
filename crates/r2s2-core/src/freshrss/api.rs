@@ -7,7 +7,11 @@ use std::time::Duration;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Response, StatusCode};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use url::Url;
+
+use crate::model::FreshRssAccount;
 
 /// The path of the API below the web address of the server.
 const API_PATH: &str = "/api/greader.php";
@@ -16,6 +20,62 @@ const API_PATH: &str = "/api/greader.php";
 const MAX_REDIRECTS: usize = 5;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most ids that one page of an id list holds.
+const IDS_PER_PAGE: &str = "1000";
+
+/// The most items that one request for contents asks for.
+const ITEMS_PER_REQUEST: usize = 250;
+
+const READ_STATE: &str = "user/-/state/com.google/read";
+const STARRED_STATE: &str = "user/-/state/com.google/starred";
+const READING_LIST: &str = "user/-/state/com.google/reading-list";
+
+/// A feed of the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerFeed {
+    /// Such as `feed/12`.
+    pub remote_id: String,
+    pub url: String,
+    /// As the server sends it.
+    pub title: String,
+    /// Can be empty.
+    pub site_url: String,
+    pub category: Option<String>,
+    /// The server leaves its articles out of the lists of all feeds, except the starred one.
+    pub own_stream: bool,
+}
+
+/// An article of the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerItem {
+    pub remote_id: i64,
+    pub feed_remote_id: String,
+    /// As the server sends it.
+    pub title: String,
+    /// Can be empty.
+    pub link: String,
+    /// In seconds since the Unix epoch.
+    pub published: Option<i64>,
+    /// HTML.
+    pub content: String,
+}
+
+/// A list of article ids of the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdList {
+    Unread,
+    Starred,
+    /// The read articles since this time, in seconds since the Unix epoch.
+    ReadSince(i64),
+}
+
+/// A change of the state of articles on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Read(bool),
+    Starred(bool),
+}
 
 /// Why a request to the server failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +88,8 @@ pub enum FreshRssError {
     NotFreshRss,
     /// The server answered with this HTTP status.
     ServerStatus(u16),
+    /// The server lists no feed, and the app has feeds of it.
+    EmptyFeedList,
 }
 
 impl std::fmt::Display for FreshRssError {
@@ -38,6 +100,7 @@ impl std::fmt::Display for FreshRssError {
             Self::Certificate => f.write_str("certificate not trusted"),
             Self::NotFreshRss => f.write_str("not a FreshRSS answer"),
             Self::ServerStatus(code) => write!(f, "HTTP status {code}"),
+            Self::EmptyFeedList => f.write_str("empty feed list"),
         }
     }
 }
@@ -97,6 +160,37 @@ pub trait FreshRssApi: Send + Sync + 'static {
         username: &str,
         password: &str,
     ) -> impl Future<Output = Result<String, FreshRssError>> + Send;
+
+    /// The token that [`edit_tag`](Self::edit_tag) needs.
+    fn edit_token(&self, account: &FreshRssAccount) -> impl Future<Output = Result<String, FreshRssError>> + Send;
+
+    /// Every feed of the server.
+    fn feeds(&self, account: &FreshRssAccount) -> impl Future<Output = Result<Vec<ServerFeed>, FreshRssError>> + Send;
+
+    /// Every id of a list, over all feeds or over the feed with the server id `feed`.
+    fn item_ids(
+        &self,
+        account: &FreshRssAccount,
+        list: IdList,
+        feed: Option<&str>,
+    ) -> impl Future<Output = Result<Vec<i64>, FreshRssError>> + Send;
+
+    /// The articles with these ids.
+    /// The server leaves out an id that it does not have.
+    fn items(
+        &self,
+        account: &FreshRssAccount,
+        ids: &[i64],
+    ) -> impl Future<Output = Result<Vec<ServerItem>, FreshRssError>> + Send;
+
+    /// Change the state of these articles.
+    fn edit_tag(
+        &self,
+        account: &FreshRssAccount,
+        token: &str,
+        ids: &[i64],
+        mark: Mark,
+    ) -> impl Future<Output = Result<(), FreshRssError>> + Send;
 }
 
 /// The HTTP implementation of [`FreshRssApi`].
@@ -113,21 +207,25 @@ impl HttpFreshRssApi {
     fn build(builder: ClientBuilder) -> anyhow::Result<Self> {
         let client = builder
             .user_agent(concat!("r2s2/", env!("CARGO_PKG_VERSION")))
-            // `post` follows them, because `reqwest` turns a redirected `POST` into a `GET`.
+            // `send` follows them, because `reqwest` turns a redirected `POST` into a `GET`.
             .redirect(Policy::none())
             .build()?;
         Ok(Self { client })
     }
 
-    /// Post a form, and follow the redirects that `may_follow` allows with the same body and header.
-    async fn post(&self, mut url: Url, form: &str, authorization: Option<&str>) -> Result<Response, FreshRssError> {
+    /// Post a form, or get with no form.
+    /// It follows the redirects that `may_follow` allows with the same method, body and header.
+    async fn send(&self, mut url: Url, form: Option<&str>, authorization: Option<&str>) -> Result<Response, FreshRssError> {
         for _ in 0..=MAX_REDIRECTS {
-            log::debug!("freshrss: POST {url}");
-            let mut request = self
-                .client
-                .post(url.clone())
-                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(form.to_string());
+            let mut request = match form {
+                Some(form) => self
+                    .client
+                    .post(url.clone())
+                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(form.to_string()),
+                None => self.client.get(url.clone()),
+            };
+            log::debug!("freshrss: {} {url}", if form.is_some() { "POST" } else { "GET" });
             if let Some(authorization) = authorization {
                 request = request.header(AUTHORIZATION, authorization);
             }
@@ -146,21 +244,33 @@ impl HttpFreshRssApi {
         Err(FreshRssError::NotFreshRss)
     }
 
+    /// The body of a 200 to a request with the token of the account.
+    async fn call(
+        &self,
+        account: &FreshRssAccount,
+        path: &str,
+        query: &[(&str, &str)],
+        form: Option<&str>,
+    ) -> Result<String, FreshRssError> {
+        let mut url = api_url(&account.server_url, path)?;
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        let authorization = format!("GoogleLogin auth={}", account.auth_token);
+        let result = match self.send(url, form, Some(&authorization)).await {
+            Ok(response) => body_of(response).await,
+            Err(e) => Err(e),
+        };
+        result.inspect_err(|e| log::warn!("freshrss: {path} failed: {e}"))
+    }
+
     async fn client_login(&self, server_url: &str, username: &str, password: &str) -> Result<String, FreshRssError> {
-        let url = Url::parse(&format!("{server_url}{API_PATH}/accounts/ClientLogin"))
-            .map_err(|_| FreshRssError::Unreachable)?;
+        let url = api_url(server_url, "accounts/ClientLogin")?;
         let form = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("Email", username)
             .append_pair("Passwd", password)
             .finish();
-        let response = self.post(url, &form, None).await?;
-        match response.status().as_u16() {
-            200 => {}
-            401 => return Err(FreshRssError::SignInRefused),
-            404 | 201..=399 => return Err(FreshRssError::NotFreshRss),
-            code => return Err(FreshRssError::ServerStatus(code)),
-        }
-        let body = response.text().await.map_err(|e| transport_error(&e))?;
+        let body = body_of(self.send(url, Some(&form), None).await?).await?;
         body.lines()
             .find_map(|line| line.strip_prefix("Auth="))
             .map(str::trim)
@@ -178,6 +288,216 @@ impl FreshRssApi for HttpFreshRssApi {
         }
         result
     }
+
+    async fn edit_token(&self, account: &FreshRssAccount) -> Result<String, FreshRssError> {
+        let body = self.call(account, "reader/api/0/token", &[], None).await?;
+        let token = body.trim_end_matches(['\r', '\n']);
+        let one_line = !token.is_empty() && !token.contains(['<', '\n']);
+        one_line.then(|| token.to_string()).ok_or(FreshRssError::NotFreshRss)
+    }
+
+    async fn feeds(&self, account: &FreshRssAccount) -> Result<Vec<ServerFeed>, FreshRssError> {
+        let body = self.call(account, "reader/api/0/subscription/list", &[("output", "json")], None).await?;
+        let list: SubscriptionList = json(&body)?;
+        list.subscriptions
+            .into_iter()
+            .map(|feed| {
+                if feed.id.is_empty() || feed.url.is_empty() {
+                    return Err(FreshRssError::NotFreshRss);
+                }
+                Ok(ServerFeed {
+                    remote_id: feed.id,
+                    url: feed.url,
+                    title: feed.title,
+                    site_url: feed.html_url,
+                    category: feed.categories.into_iter().next().map(|category| category.label),
+                    // "Show in its feed".
+                    own_stream: feed.priority == "feed",
+                })
+            })
+            .collect()
+    }
+
+    async fn item_ids(
+        &self,
+        account: &FreshRssAccount,
+        list: IdList,
+        feed: Option<&str>,
+    ) -> Result<Vec<i64>, FreshRssError> {
+        let since;
+        let stream: &[(&str, &str)] = match list {
+            IdList::Unread => &[("s", feed.unwrap_or(READING_LIST)), ("xt", READ_STATE)],
+            IdList::Starred => &[("s", STARRED_STATE)],
+            IdList::ReadSince(time) => {
+                since = time.to_string();
+                match feed {
+                    Some(feed) => &[("s", feed), ("it", READ_STATE), ("ot", &since)],
+                    None => &[("s", READ_STATE), ("ot", &since)],
+                }
+            }
+        };
+        let mut ids = Vec::new();
+        let mut continuation: Option<String> = None;
+        loop {
+            let mut query = stream.to_vec();
+            query.push(("n", IDS_PER_PAGE));
+            if let Some(continuation) = &continuation {
+                query.push(("c", continuation));
+            }
+            let body = self.call(account, "reader/api/0/stream/items/ids", &query, None).await?;
+            let page: IdPage = json(&body)?;
+            for item in page.item_refs {
+                ids.push(item.id.parse().map_err(|_| FreshRssError::NotFreshRss)?);
+            }
+            match page.continuation {
+                None => return Ok(ids),
+                // A page that does not move on would repeat for ever.
+                next if next == continuation => return Err(FreshRssError::NotFreshRss),
+                next => continuation = next,
+            }
+        }
+    }
+
+    async fn items(&self, account: &FreshRssAccount, ids: &[i64]) -> Result<Vec<ServerItem>, FreshRssError> {
+        let mut items = Vec::new();
+        for batch in ids.chunks(ITEMS_PER_REQUEST) {
+            let form = id_form(batch).finish();
+            let body = self.call(account, "reader/api/0/stream/items/contents", &[], Some(&form)).await?;
+            let page: ItemPage = json(&body)?;
+            for item in page.items {
+                items.push(ServerItem {
+                    remote_id: decimal_id(&item.id).ok_or(FreshRssError::NotFreshRss)?,
+                    feed_remote_id: item.origin.stream_id,
+                    title: item.title,
+                    link: item.canonical.into_iter().next().map(|link| link.href).unwrap_or_default(),
+                    published: item.published,
+                    content: item.summary.content,
+                });
+            }
+        }
+        Ok(items)
+    }
+
+    async fn edit_tag(
+        &self,
+        account: &FreshRssAccount,
+        token: &str,
+        ids: &[i64],
+        mark: Mark,
+    ) -> Result<(), FreshRssError> {
+        let (state, on) = match mark {
+            Mark::Read(on) => (READ_STATE, on),
+            Mark::Starred(on) => (STARRED_STATE, on),
+        };
+        let form = id_form(ids).append_pair(if on { "a" } else { "r" }, state).append_pair("T", token).finish();
+        let body = self.call(account, "reader/api/0/edit-tag", &[], Some(&form)).await?;
+        (body.trim() == "OK").then_some(()).ok_or(FreshRssError::NotFreshRss)
+    }
+}
+
+fn api_url(server_url: &str, path: &str) -> Result<Url, FreshRssError> {
+    Url::parse(&format!("{server_url}{API_PATH}/{path}")).map_err(|_| FreshRssError::Unreachable)
+}
+
+/// The body of a 200, and the cause of any other status.
+async fn body_of(response: Response) -> Result<String, FreshRssError> {
+    match response.status().as_u16() {
+        200 => response.text().await.map_err(|e| transport_error(&e)),
+        401 => Err(FreshRssError::SignInRefused),
+        404 | 201..=399 => Err(FreshRssError::NotFreshRss),
+        code => Err(FreshRssError::ServerStatus(code)),
+    }
+}
+
+fn json<T: DeserializeOwned>(body: &str) -> Result<T, FreshRssError> {
+    serde_json::from_str(body).map_err(|_| FreshRssError::NotFreshRss)
+}
+
+/// A form with one `i` for each id.
+fn id_form(ids: &[i64]) -> url::form_urlencoded::Serializer<'static, String> {
+    let mut form = url::form_urlencoded::Serializer::new(String::new());
+    for id in ids {
+        form.append_pair("i", &id.to_string());
+    }
+    form
+}
+
+/// The id of an item, such as `tag:google.com,2005:reader/item/000663…`, as the id lists give it.
+fn decimal_id(tag: &str) -> Option<i64> {
+    let hex = tag.rsplit('/').next()?;
+    i64::from_str_radix(hex, 16).ok()
+}
+
+#[derive(Deserialize)]
+struct SubscriptionList {
+    subscriptions: Vec<Subscription>,
+}
+
+#[derive(Deserialize)]
+struct Subscription {
+    id: String,
+    url: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default, rename = "htmlUrl")]
+    html_url: String,
+    #[serde(default)]
+    categories: Vec<Category>,
+    #[serde(default, rename = "frss:priority")]
+    priority: String,
+}
+
+#[derive(Deserialize)]
+struct Category {
+    label: String,
+}
+
+#[derive(Deserialize)]
+struct IdPage {
+    #[serde(rename = "itemRefs")]
+    item_refs: Vec<ItemRef>,
+    continuation: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ItemRef {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct ItemPage {
+    items: Vec<Item>,
+}
+
+#[derive(Deserialize)]
+struct Item {
+    id: String,
+    origin: Origin,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    canonical: Vec<Link>,
+    published: Option<i64>,
+    #[serde(default)]
+    summary: Summary,
+}
+
+#[derive(Deserialize)]
+struct Origin {
+    #[serde(rename = "streamId")]
+    stream_id: String,
+}
+
+#[derive(Deserialize)]
+struct Link {
+    #[serde(default)]
+    href: String,
+}
+
+#[derive(Deserialize, Default)]
+struct Summary {
+    #[serde(default)]
+    content: String,
 }
 
 fn transport_error(error: &reqwest::Error) -> FreshRssError {
@@ -240,6 +560,14 @@ mod tests {
 
     /// Reads one request, records it, and writes the answer.
     fn serve_one(stream: &mut (impl Read + Write), requests: &Requests, answer: &str) -> Option<()> {
+        serve_request(stream, requests, |_, _| answer.to_string())
+    }
+
+    fn serve_request(
+        stream: &mut (impl Read + Write),
+        requests: &Requests,
+        answer_for: impl Fn(&str, &str) -> String,
+    ) -> Option<()> {
         let mut reader = BufReader::new(&mut *stream);
         let mut head = Vec::new();
         let mut length = 0;
@@ -259,7 +587,9 @@ mod tests {
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).ok()?;
-        requests.0.lock().unwrap().push((head, String::from_utf8(body).ok()?));
+        let body = String::from_utf8(body).ok()?;
+        let answer = answer_for(&head[0], &body);
+        requests.0.lock().unwrap().push((head, body));
         stream.write_all(answer.as_bytes()).ok()?;
         stream.flush().ok()
     }
@@ -445,7 +775,7 @@ mod tests {
             let (server, _) = serve(redirect(status, &format!("{target}/moved")));
 
             let response = api()
-                .post(Url::parse(&server).unwrap(), "a=1", Some("GoogleLogin auth=t"))
+                .send(Url::parse(&server).unwrap(), Some("a=1"), Some("GoogleLogin auth=t"))
                 .await
                 .unwrap_or_else(|e| panic!("{status}: {e}"));
 
@@ -499,6 +829,251 @@ mod tests {
         let (server, requests) = serve(redirect("307 Temporary", "/again"));
         assert_eq!(sign_in(&api(), &server).await, Err(FreshRssError::NotFreshRss));
         assert_eq!(requests.all().len(), 6);
+    }
+
+    /// A plain server that answers each request by its request line and body.
+    fn serve_by(answer_for: impl Fn(&str, &str) -> String + Send + 'static) -> (String, Requests) {
+        let (listener, port) = listen();
+        let requests = Requests::default();
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                serve_request(&mut stream, &seen, |line, body| answer_for(line, body));
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), requests)
+    }
+
+    fn account(server: &str) -> FreshRssAccount {
+        FreshRssAccount { source_id: 2, server_url: server.into(), username: "user".into(), auth_token: "a/t1".into() }
+    }
+
+    const JSON: &str = "content-type: application/json; charset=UTF-8\r\n";
+    const HTML: &str = "content-type: text/html; charset=UTF-8\r\n";
+
+    fn json_answer(body: &str) -> String {
+        answer("200 OK", JSON, body)
+    }
+
+    #[tokio::test]
+    async fn the_edit_token_is_one_line_of_a_text_html_answer() {
+        let (server, requests) = serve(answer("200 OK", HTML, "abc123ZZZ\n"));
+        assert_eq!(api().edit_token(&account(&server)).await.as_deref(), Ok("abc123ZZZ"));
+        assert_eq!(requests.all()[0].0[0], "GET /api/greader.php/reader/api/0/token HTTP/1.1");
+        assert_eq!(requests.header(0, "authorization").as_deref(), Some("GoogleLogin auth=a/t1"));
+
+        for body in ["<!DOCTYPE html>\n<html></html>\n", "<html></html>", "", "a\nb\n"] {
+            let (server, _) = serve(answer("200 OK", HTML, body));
+            assert_eq!(api().edit_token(&account(&server)).await, Err(FreshRssError::NotFreshRss), "{body:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_feed_list_keeps_its_links_and_category_names_as_sent() {
+        let body = r#"{"subscriptions":[
+            {"id":"feed/2","title":"R\uff06D","url":"https://a.example/f?x=1&y=2","htmlUrl":"",
+             "categories":[{"id":"user/-/label/Q&A","label":"Q&A"}],"iconUrl":"x","frss:priority":"main"},
+            {"id":"feed/5","title":"Five","url":"https://b.example/feed","htmlUrl":"https://b.example/","categories":[]}]}"#;
+        let (server, requests) = serve(json_answer(body));
+
+        let feeds = api().feeds(&account(&server)).await.unwrap();
+
+        assert_eq!(
+            feeds[0],
+            ServerFeed {
+                remote_id: "feed/2".into(),
+                url: "https://a.example/f?x=1&y=2".into(),
+                title: "R\u{ff06}D".into(),
+                site_url: String::new(),
+                category: Some("Q&A".into()),
+                own_stream: false,
+            }
+        );
+        assert_eq!((feeds[1].category.as_deref(), feeds[1].site_url.as_str()), (None, "https://b.example/"));
+        assert_eq!(
+            requests.all()[0].0[0],
+            "GET /api/greader.php/reader/api/0/subscription/list?output=json HTTP/1.1"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_half_parsed_or_cut_feed_list_fails_as_a_whole() {
+        let good = r#"{"id":"feed/1","url":"https://a.example/feed"}"#;
+        for body in [
+            format!(r#"{{"subscriptions":[{good},{{"id":"feed/2"}}]}}"#),
+            format!(r#"{{"subscriptions":[{good},{{"url":"https://b.example/"}}]}}"#),
+            format!(r#"{{"subscriptions":[{good},{{"id":"feed/2","url":""}}]}}"#),
+            format!(r#"{{"subscriptions":[{good}"#),
+            "<!DOCTYPE html><html></html>".to_string(),
+            "{}".to_string(),
+        ] {
+            let (server, _) = serve(json_answer(&body));
+            assert_eq!(api().feeds(&account(&server)).await, Err(FreshRssError::NotFreshRss), "{body}");
+        }
+        let cut = format!("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 500\r\n\r\n{good}");
+        let (server, _) = serve(cut);
+        assert_eq!(api().feeds(&account(&server)).await, Err(FreshRssError::Unreachable));
+    }
+
+    #[tokio::test]
+    async fn each_status_of_a_call_has_its_cause() {
+        for (status, cause) in [
+            ("401 Unauthorized", FreshRssError::SignInRefused),
+            ("404 Not Found", FreshRssError::NotFreshRss),
+            ("500 Internal Server Error", FreshRssError::ServerStatus(500)),
+            ("503 Service Unavailable", FreshRssError::ServerStatus(503)),
+        ] {
+            let (server, _) = serve(answer(status, "", ""));
+            assert_eq!(api().feeds(&account(&server)).await, Err(cause), "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_id_list_is_read_page_by_page() {
+        let (server, requests) = serve_by(|line, _| {
+            json_answer(match line.contains("c=12") {
+                false => r#"{"itemRefs":[{"id":"11"},{"id":"12"}],"continuation":"12"}"#,
+                true => r#"{"itemRefs":[{"id":"13"}]}"#,
+            })
+        });
+
+        let ids = api().item_ids(&account(&server), IdList::Unread, None).await;
+
+        assert_eq!(ids, Ok(vec![11, 12, 13]));
+        let path = "GET /api/greader.php/reader/api/0/stream/items/ids?s=user%2F-%2Fstate%2Fcom.google%2Freading-list\
+                    &xt=user%2F-%2Fstate%2Fcom.google%2Fread&n=1000";
+        assert_eq!(requests.all()[0].0[0], format!("{path} HTTP/1.1"));
+        assert_eq!(requests.all()[1].0[0], format!("{path}&c=12 HTTP/1.1"));
+    }
+
+    #[tokio::test]
+    async fn each_id_list_asks_for_its_stream() {
+        let (server, requests) = serve(json_answer(r#"{"itemRefs":[]}"#));
+        let account = account(&server);
+        assert_eq!(api().item_ids(&account, IdList::Starred, None).await, Ok(vec![]));
+        assert_eq!(api().item_ids(&account, IdList::ReadSince(1_700_000_000), None).await, Ok(vec![]));
+        let lines: Vec<String> = requests.all().iter().map(|r| r.0[0].clone()).collect();
+        assert!(lines[0].contains("?s=user%2F-%2Fstate%2Fcom.google%2Fstarred&n=1000 "), "{lines:?}");
+        assert!(lines[1].contains("?s=user%2F-%2Fstate%2Fcom.google%2Fread&ot=1700000000&n=1000 "), "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn the_lists_of_one_feed_ask_for_its_stream() {
+        let (server, requests) = serve(json_answer(r#"{"itemRefs":[]}"#));
+        let account = account(&server);
+        assert_eq!(api().item_ids(&account, IdList::Unread, Some("feed/7")).await, Ok(vec![]));
+        assert_eq!(api().item_ids(&account, IdList::ReadSince(1_700_000_000), Some("feed/7")).await, Ok(vec![]));
+        let lines: Vec<String> = requests.all().iter().map(|r| r.0[0].clone()).collect();
+        let xt = "?s=feed%2F7&xt=user%2F-%2Fstate%2Fcom.google%2Fread&n=1000 ";
+        assert!(lines[0].contains(xt), "{lines:?}");
+        let it = "?s=feed%2F7&it=user%2F-%2Fstate%2Fcom.google%2Fread&ot=1700000000&n=1000 ";
+        assert!(lines[1].contains(it), "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn only_a_feed_that_shows_in_its_feed_has_its_own_stream() {
+        let feeds: Vec<String> = ["important", "main", "category", "feed"]
+            .iter()
+            .enumerate()
+            .map(|(n, priority)| {
+                format!(r#"{{"id":"feed/{n}","url":"https://a.example/{n}","frss:priority":"{priority}"}}"#)
+            })
+            .collect();
+        let (server, _) = serve(json_answer(&format!(r#"{{"subscriptions":[{}]}}"#, feeds.join(","))));
+
+        let feeds = api().feeds(&account(&server)).await.unwrap();
+
+        assert_eq!(feeds.iter().map(|f| f.own_stream).collect::<Vec<_>>(), [false, false, false, true]);
+    }
+
+    #[tokio::test]
+    async fn a_redirected_get_keeps_the_method_the_query_and_the_header() {
+        let (target, arrived) = serve(json_answer("{}"));
+        let (server, _) = serve(redirect("301 Moved", &format!("{target}/moved?output=json")));
+
+        let url = Url::parse(&format!("{server}/list?output=json")).unwrap();
+        let response = api().send(url, None, Some("GoogleLogin auth=t")).await.unwrap();
+
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(arrived.all()[0].0[0], "GET /moved?output=json HTTP/1.1");
+        assert_eq!(arrived.header(0, "authorization").as_deref(), Some("GoogleLogin auth=t"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_later_page_fails_the_whole_list() {
+        let (server, _) = serve_by(|line, _| match line.contains("c=12") {
+            false => json_answer(r#"{"itemRefs":[{"id":"12"}],"continuation":"12"}"#),
+            true => answer("500 Internal Server Error", "", ""),
+        });
+        let ids = api().item_ids(&account(&server), IdList::Unread, None).await;
+        assert_eq!(ids, Err(FreshRssError::ServerStatus(500)));
+
+        let (server, requests) = serve(json_answer(r#"{"itemRefs":[{"id":"12"}],"continuation":"12"}"#));
+        let ids = api().item_ids(&account(&server), IdList::Unread, None).await;
+        assert_eq!(ids, Err(FreshRssError::NotFreshRss));
+        assert_eq!(requests.all().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn items_come_with_the_decimal_id_of_their_tag() {
+        let body = r#"{"id":"user/-/state/com.google/reading-list","updated":1,"items":[
+            {"id":"tag:google.com,2005:reader/item/0006637919202b90","title":"A","published":1798070400,
+             "canonical":[{"href":"https://a.example/?a=1&b=2"}],"alternate":[{"href":"https://a.example/"}],
+             "origin":{"streamId":"feed/6","title":"No folder"},"summary":{"content":"<p>Body</p>"}},
+            {"id":"tag:google.com,2005:reader/item/000000000000000a","canonical":[{"href":""}],
+             "origin":{"streamId":"feed/6"}}]}"#;
+        let (server, requests) = serve(json_answer(body));
+
+        let items = api().items(&account(&server), &[1_798_221_623_995_280, 10]).await.unwrap();
+
+        assert_eq!(
+            items[0],
+            ServerItem {
+                remote_id: 0x0006_6379_1920_2b90,
+                feed_remote_id: "feed/6".into(),
+                title: "A".into(),
+                link: "https://a.example/?a=1&b=2".into(),
+                published: Some(1_798_070_400),
+                content: "<p>Body</p>".into(),
+            }
+        );
+        assert_eq!((items[1].remote_id, items[1].link.as_str(), items[1].published), (10, "", None));
+        let (head, form) = &requests.all()[0];
+        assert_eq!(head[0], "POST /api/greader.php/reader/api/0/stream/items/contents HTTP/1.1");
+        assert_eq!(form, "i=1798221623995280&i=10");
+    }
+
+    #[tokio::test]
+    async fn items_are_asked_for_in_batches() {
+        let (server, requests) = serve(json_answer(r#"{"items":[]}"#));
+        let ids: Vec<i64> = (1..=251).collect();
+        assert_eq!(api().items(&account(&server), &ids).await, Ok(vec![]));
+        let bodies: Vec<String> = requests.all().into_iter().map(|r| r.1).collect();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[1], "i=251");
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_accepted_only_with_the_body_ok() {
+        let (server, requests) = serve(answer("200 OK", HTML, "OK"));
+        let account = account(&server);
+        for mark in [Mark::Read(true), Mark::Read(false), Mark::Starred(true), Mark::Starred(false)] {
+            assert_eq!(api().edit_tag(&account, "tok", &[1, 2], mark).await, Ok(()), "{mark:?}");
+        }
+        let bodies: Vec<String> = requests.all().into_iter().map(|r| r.1).collect();
+        let read = "user%2F-%2Fstate%2Fcom.google%2Fread";
+        let starred = "user%2F-%2Fstate%2Fcom.google%2Fstarred";
+        assert_eq!(
+            bodies,
+            [("a", read), ("r", read), ("a", starred), ("r", starred)]
+                .map(|(key, state)| format!("i=1&i=2&{key}={state}&T=tok"))
+        );
+        assert_eq!(requests.all()[0].0[0], "POST /api/greader.php/reader/api/0/edit-tag HTTP/1.1");
+
+        let (server, _) = serve(answer("200 OK", HTML, "<!DOCTYPE html><html>OK</html>"));
+        let result = api().edit_tag(&self::account(&server), "tok", &[1], Mark::Read(true)).await;
+        assert_eq!(result, Err(FreshRssError::NotFreshRss));
     }
 
     thread_local! {

@@ -81,6 +81,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::freshrss::api::{IdList, Mark, ServerFeed, ServerItem};
+    use crate::model::FreshRssAccount;
 
     /// Answers after 10 seconds with the user name as the token, and counts the sign-ins that were dropped.
     #[derive(Default)]
@@ -104,6 +106,26 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(10)).await;
             guard.1 = true;
             Ok(username.to_string())
+        }
+
+        async fn edit_token(&self, _: &FreshRssAccount) -> Result<String, FreshRssError> {
+            unreachable!("a sign-in does not sync")
+        }
+
+        async fn feeds(&self, _: &FreshRssAccount) -> Result<Vec<ServerFeed>, FreshRssError> {
+            unreachable!("a sign-in does not sync")
+        }
+
+        async fn item_ids(&self, _: &FreshRssAccount, _: IdList, _: Option<&str>) -> Result<Vec<i64>, FreshRssError> {
+            unreachable!("a sign-in does not sync")
+        }
+
+        async fn items(&self, _: &FreshRssAccount, _: &[i64]) -> Result<Vec<ServerItem>, FreshRssError> {
+            unreachable!("a sign-in does not sync")
+        }
+
+        async fn edit_tag(&self, _: &FreshRssAccount, _: &str, _: &[i64], _: Mark) -> Result<(), FreshRssError> {
+            unreachable!("a sign-in does not sync")
         }
     }
 

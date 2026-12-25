@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::freshrss::api::Mark;
 use crate::model::{Article, Feed, Folder, FreshRssAccount, Source, SourceKind, UNFILED_FOLDER_ID};
 use crate::store::FeedMetaUpdate;
 
@@ -115,6 +118,177 @@ pub fn set_freshrss_token(conn: &Connection, source_id: i64, auth_token: &str) -
         )
         .context("set_freshrss_token")?;
     Ok(changed == 1)
+}
+
+// ── FreshRSS sync ────────────────────────────────────────────────────────────
+
+/// An article that has a copy on the server.
+pub(crate) struct RemoteArticle {
+    pub id: i64,
+    pub remote_id: i64,
+    pub is_read: bool,
+    pub is_starred: bool,
+}
+
+pub(crate) fn remote_articles(conn: &Connection, source_id: i64) -> anyhow::Result<Vec<RemoteArticle>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT a.id, a.remote_id, a.is_read, a.is_starred FROM articles a
+             JOIN feeds f ON f.id = a.feed_id
+             WHERE f.source_id = ?1 AND a.remote_id IS NOT NULL",
+        )
+        .context("prepare remote_articles")?;
+    let rows = stmt
+        .query_map(params![source_id], |r| {
+            Ok(RemoteArticle { id: r.get(0)?, remote_id: r.get(1)?, is_read: r.get(2)?, is_starred: r.get(3)? })
+        })
+        .context("query remote_articles")?;
+    rows.collect::<Result<_, _>>().context("collect remote_articles")
+}
+
+/// Each pending mark, as the mark, the article id and the server id.
+pub(crate) fn pending_marks(conn: &Connection) -> anyhow::Result<Vec<(Mark, i64, i64)>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, remote_id, is_read, is_starred, read_pending, star_pending FROM articles
+             WHERE remote_id IS NOT NULL AND (read_pending OR star_pending)
+             ORDER BY id",
+        )
+        .context("prepare pending_marks")?;
+    let mut rows = stmt.query([]).context("query pending_marks")?;
+    let mut marks = Vec::new();
+    while let Some(r) = rows.next().context("next pending mark")? {
+        let (id, remote_id): (i64, i64) = (r.get(0)?, r.get(1)?);
+        if r.get(4)? {
+            marks.push((Mark::Read(r.get(2)?), id, remote_id));
+        }
+        if r.get(5)? {
+            marks.push((Mark::Starred(r.get(3)?), id, remote_id));
+        }
+    }
+    Ok(marks)
+}
+
+/// Clear the pending flag of a mark that the server took, while the article still has the sent value.
+pub(crate) fn clear_pending(conn: &Connection, mark: Mark, article_id: i64) -> anyhow::Result<()> {
+    let (flag, state, value) = match mark {
+        Mark::Read(value) => ("read_pending", "is_read", value),
+        Mark::Starred(value) => ("star_pending", "is_starred", value),
+    };
+    conn.execute(&format!("UPDATE articles SET {flag} = 0 WHERE id = ?1 AND {state} = ?2"), params![article_id, value])
+        .context("clear_pending")?;
+    Ok(())
+}
+
+/// Give a stored article the state of the server, except where a mark is pending.
+pub(crate) fn set_server_state(conn: &Connection, article_id: i64, read: bool, starred: bool) -> anyhow::Result<()> {
+    conn.prepare_cached(
+        "UPDATE articles
+         SET is_read = CASE WHEN read_pending THEN is_read ELSE ?2 END,
+             is_starred = CASE WHEN star_pending THEN is_starred ELSE ?3 END
+         WHERE id = ?1 AND ((NOT read_pending AND is_read <> ?2) OR (NOT star_pending AND is_starred <> ?3))",
+    )
+    .and_then(|mut update| update.execute(params![article_id, read, starred]))
+    .context("set_server_state")?;
+    Ok(())
+}
+
+/// Keep an article that the server purged, with no server id and no pending mark.
+pub(crate) fn drop_server_copy(conn: &Connection, article_id: i64) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE articles SET remote_id = NULL, read_pending = 0, star_pending = 0 WHERE id = ?1",
+        params![article_id],
+    )
+    .context("drop_server_copy")?;
+    Ok(())
+}
+
+/// Add an article of the server, with `article.id` as its id.
+/// An article that the server purged and lists again gets its server id back, and keeps its contents.
+pub(crate) fn insert_remote_article(conn: &Connection, article: &Article, remote_id: i64) -> anyhow::Result<()> {
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO articles (id, feed_id, guid, title, link, summary, published_at, is_read, is_starred, remote_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(feed_id, guid) DO UPDATE SET
+             remote_id = excluded.remote_id, is_read = excluded.is_read, is_starred = excluded.is_starred",
+    )?;
+    insert
+        .execute(params![
+            article.id,
+            article.feed_id,
+            article.guid,
+            article.title,
+            article.link,
+            article.body,
+            article.published_at.map(|dt| dt.to_rfc3339()),
+            article.is_read,
+            article.is_starred,
+            remote_id,
+        ])
+        .context("insert_remote_article")?;
+    Ok(())
+}
+
+/// The server id of each feed of a source that has one, by feed id.
+pub(crate) fn feed_remote_ids(conn: &Connection, source_id: i64) -> anyhow::Result<HashMap<i64, String>> {
+    let mut stmt = conn
+        .prepare("SELECT id, remote_id FROM feeds WHERE source_id = ?1 AND remote_id IS NOT NULL")
+        .context("prepare feed_remote_ids")?;
+    let rows = stmt
+        .query_map(params![source_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .context("query feed_remote_ids")?;
+    rows.collect::<Result<_, _>>().context("collect feed_remote_ids")
+}
+
+pub(crate) fn set_feed_url(conn: &Connection, feed_id: i64, url: &str) -> anyhow::Result<()> {
+    conn.execute("UPDATE feeds SET url = ?2 WHERE id = ?1", params![feed_id, url])?;
+    Ok(())
+}
+
+/// The number of rows that this connection has written since it opened.
+pub(crate) fn total_changes(conn: &Connection) -> anyhow::Result<i64> {
+    conn.query_row("SELECT total_changes()", [], |row| row.get(0)).context("total_changes")
+}
+
+/// The values of a feed that the server gives.
+pub(crate) struct RemoteFeed<'a> {
+    pub url: &'a str,
+    pub title: Option<&'a str>,
+    /// `None` keeps the stored site link.
+    pub site_url: Option<&'a str>,
+    pub folder_id: Option<i64>,
+    pub remote_id: &'a str,
+}
+
+pub(crate) fn update_remote_feed(conn: &Connection, feed_id: i64, feed: &RemoteFeed) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE feeds SET url = ?2, title = ?3, site_url = COALESCE(?4, site_url), folder_id = ?5, remote_id = ?6
+         WHERE id = ?1 AND (url IS NOT ?2 OR title IS NOT ?3 OR site_url IS NOT COALESCE(?4, site_url)
+             OR folder_id IS NOT ?5 OR remote_id IS NOT ?6)",
+        params![feed_id, feed.url, feed.title, feed.site_url, feed.folder_id, feed.remote_id],
+    )
+    .context("update_remote_feed")?;
+    Ok(())
+}
+
+pub(crate) fn insert_remote_feed(
+    conn: &Connection,
+    feed_id: i64,
+    source_id: i64,
+    feed: &RemoteFeed,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT INTO feeds (id, source_id, url) VALUES (?1, ?2, ?3)",
+        params![feed_id, source_id, feed.url],
+    )
+    .context("insert_remote_feed")?;
+    update_remote_feed(conn, feed_id, feed)
+}
+
+/// The id after the highest id of a table.
+pub(crate) fn next_id(conn: &Connection, table: &str) -> anyhow::Result<i64> {
+    conn.query_row(&format!("SELECT COALESCE(MAX(id), 0) + 1 FROM {table}"), [], |r| r.get(0))
+        .context("next_id")
 }
 
 // ── Folders ──────────────────────────────────────────────────────────────────
@@ -439,12 +613,26 @@ pub fn upsert_articles(conn: &Connection, articles: &[Article]) -> anyhow::Resul
     Ok(())
 }
 
+/// Set the read state of the articles that match `condition`, in one statement.
+/// An article with a server copy whose state changes gets a pending mark.
+fn set_read_where(
+    conn: &Connection,
+    condition: &str,
+    values: impl rusqlite::Params,
+    read: bool,
+) -> rusqlite::Result<usize> {
+    let read = i32::from(read);
+    let sql = format!(
+        "UPDATE articles
+         SET read_pending = CASE WHEN remote_id IS NOT NULL AND is_read <> {read} THEN 1 ELSE read_pending END,
+             is_read = {read}
+         WHERE {condition}"
+    );
+    conn.prepare_cached(&sql)?.execute(values)
+}
+
 pub fn mark_read(conn: &Connection, article_id: i64) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE articles SET is_read = 1 WHERE id = ?1",
-        params![article_id],
-    )
-    .context("mark_read")?;
+    set_read_where(conn, "id = ?1", params![article_id], true).context("mark_read")?;
     Ok(())
 }
 
@@ -454,27 +642,23 @@ pub fn mark_read_ids(conn: &Connection, ids: &[i64]) -> anyhow::Result<()> {
         return Ok(());
     }
     let tx = conn.unchecked_transaction().context("begin mark_read_ids")?;
-    {
-        let mut update = tx.prepare("UPDATE articles SET is_read = 1 WHERE id = ?1").context("prepare mark_read_ids")?;
-        for id in ids {
-            update.execute(params![id]).context("mark_read_ids")?;
-        }
+    for id in ids {
+        set_read_where(&tx, "id = ?1", params![id], true).context("mark_read_ids")?;
     }
     tx.commit().context("commit mark_read_ids")
 }
 
 pub fn mark_unread(conn: &Connection, article_id: i64) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE articles SET is_read = 0 WHERE id = ?1",
-        params![article_id],
-    )
-    .context("mark_unread")?;
+    set_read_where(conn, "id = ?1", params![article_id], false).context("mark_unread")?;
     Ok(())
 }
 
 pub fn set_starred(conn: &Connection, article_id: i64, starred: bool) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE articles SET is_starred = ?2 WHERE id = ?1",
+        "UPDATE articles
+         SET star_pending = CASE WHEN remote_id IS NOT NULL AND is_starred <> ?2 THEN 1 ELSE star_pending END,
+             is_starred = ?2
+         WHERE id = ?1",
         params![article_id, starred],
     )
     .context("set_starred")?;
@@ -482,59 +666,39 @@ pub fn set_starred(conn: &Connection, article_id: i64, starred: bool) -> anyhow:
 }
 
 pub fn mark_all_read_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE articles SET is_read = 1 WHERE feed_id = ?1",
-        params![feed_id],
-    )
-    .context("mark_all_read_feed")?;
+    set_read_where(conn, "feed_id = ?1", params![feed_id], true).context("mark_all_read_feed")?;
     Ok(())
 }
 
 pub fn mark_all_read_folder(conn: &Connection, folder_id: i64) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE articles SET is_read = 1
-         WHERE feed_id IN (SELECT id FROM feeds WHERE folder_id = ?1)",
-        params![folder_id],
-    )
-    .context("mark_all_read_folder")?;
+    let condition = "feed_id IN (SELECT id FROM feeds WHERE folder_id = ?1)";
+    set_read_where(conn, condition, params![folder_id], true).context("mark_all_read_folder")?;
     Ok(())
 }
 
 pub fn mark_all_read_unfiled(conn: &Connection) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE articles SET is_read = 1
-         WHERE feed_id IN (SELECT id FROM feeds WHERE folder_id IS NULL)",
-        [],
-    )
-    .context("mark_all_read_unfiled")?;
+    let condition = "feed_id IN (SELECT id FROM feeds WHERE folder_id IS NULL)";
+    set_read_where(conn, condition, [], true).context("mark_all_read_unfiled")?;
     Ok(())
 }
 
 pub fn mark_all_read_unfiled_for_source(conn: &Connection, source_id: i64) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE articles SET is_read = 1
-         WHERE feed_id IN (SELECT id FROM feeds WHERE folder_id IS NULL AND source_id = ?1)",
-        rusqlite::params![source_id],
-    )
-    .context("mark_all_read_unfiled_for_source")?;
+    let condition = "feed_id IN (SELECT id FROM feeds WHERE folder_id IS NULL AND source_id = ?1)";
+    set_read_where(conn, condition, params![source_id], true).context("mark_all_read_unfiled_for_source")?;
     Ok(())
 }
 
 pub fn mark_all_read_source(conn: &Connection, source_id: i64) -> anyhow::Result<()> {
-    conn.execute(
-        "UPDATE articles SET is_read = 1
-         WHERE feed_id IN (SELECT id FROM feeds WHERE source_id = ?1)",
-        params![source_id],
-    )
-    .context("mark_all_read_source")?;
+    let condition = "feed_id IN (SELECT id FROM feeds WHERE source_id = ?1)";
+    set_read_where(conn, condition, params![source_id], true).context("mark_all_read_source")?;
     Ok(())
 }
 
 /// Marks the starred articles and the articles of `also` as read.
 pub fn mark_all_read_starred(conn: &Connection, also: &[i64]) -> anyhow::Result<()> {
     let marks = vec!["?"; also.len()].join(", ");
-    let sql = format!("UPDATE articles SET is_read = 1 WHERE is_starred = 1 OR id IN ({marks})");
-    conn.execute(&sql, rusqlite::params_from_iter(also)).context("mark_all_read_starred")?;
+    let condition = format!("is_starred = 1 OR id IN ({marks})");
+    set_read_where(conn, &condition, rusqlite::params_from_iter(also), true).context("mark_all_read_starred")?;
     Ok(())
 }
 
@@ -1425,5 +1589,65 @@ mod tests {
         assert!(store.delete_source(source).is_err());
 
         assert_eq!((urls(store.get_feeds().unwrap()), store.get_folders().unwrap().len()), before);
+    }
+
+    /// The pending marks, as the mark and the server id.
+    fn pending(db: &Connection) -> Vec<(Mark, i64)> {
+        let with_no_copy = "SELECT COUNT(*) FROM articles WHERE remote_id IS NULL AND (read_pending OR star_pending)";
+        assert_eq!(db.query_row(with_no_copy, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        pending_marks(db).unwrap().into_iter().map(|(mark, _, remote)| (mark, remote)).collect()
+    }
+
+    #[test]
+    fn each_mark_function_flags_only_a_changed_value_of_an_article_with_a_server_copy() {
+        type MarkFn = fn(&Connection, i64) -> anyhow::Result<()>;
+        let mark_read_functions: [(&str, MarkFn); 7] = [
+            ("mark_read", |db, id| super::mark_read(db, id)),
+            ("mark_read_ids", |db, _| super::mark_read_ids(db, &[1, 2, 3])),
+            ("mark_all_read_feed", |db, _| super::mark_all_read_feed(db, 1)),
+            ("mark_all_read_folder", |db, _| super::mark_all_read_folder(db, 1)),
+            ("mark_all_read_source", |db, _| super::mark_all_read_source(db, 1)),
+            ("mark_all_read_starred", |db, _| super::mark_all_read_starred(db, &[1, 2, 3])),
+            ("mark_all_read_unfiled", |db, _| {
+                db.execute("UPDATE feeds SET folder_id = NULL", [])?;
+                super::mark_all_read_unfiled(db)
+            }),
+        ];
+        // Article 1 is unread with a server copy, 2 is read with one, and 3 is unread with none.
+        let seeded = || {
+            let db = Connection::open_in_memory().unwrap();
+            run_migrations(&db).unwrap();
+            db.execute_batch(
+                "INSERT INTO folders (id, name) VALUES (1, 'F');
+                 INSERT INTO feeds (id, folder_id, url) VALUES (1, 1, 'https://a.example/feed');
+                 INSERT INTO articles (id, feed_id, guid, is_read, remote_id) VALUES
+                     (1, 1, 'a', 0, 11), (2, 1, 'b', 1, 12), (3, 1, 'c', 0, NULL);",
+            )
+            .unwrap();
+            db
+        };
+        for (name, function) in mark_read_functions {
+            let db = seeded();
+            // `mark_read` takes one article, so it runs on each.
+            for id in [1, 2, 3] {
+                function(&db, id).unwrap();
+            }
+            assert_eq!(pending(&db), [(Mark::Read(true), 11)], "{name}");
+        }
+        let db = seeded();
+        db.execute("UPDATE feeds SET folder_id = NULL", []).unwrap();
+        super::mark_all_read_unfiled_for_source(&db, 1).unwrap();
+        assert_eq!(pending(&db), [(Mark::Read(true), 11)]);
+
+        let db = seeded();
+        for id in [1, 2, 3] {
+            super::mark_unread(&db, id).unwrap();
+            super::set_starred(&db, id, false).unwrap();
+        }
+        assert_eq!(pending(&db), [(Mark::Read(false), 12)]);
+        for id in [1, 3] {
+            super::set_starred(&db, id, true).unwrap();
+        }
+        assert_eq!(pending(&db), [(Mark::Starred(true), 11), (Mark::Read(false), 12)]);
     }
 }
