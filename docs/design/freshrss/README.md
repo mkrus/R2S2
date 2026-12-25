@@ -357,4 +357,15 @@ The planned rule says the app says so and then deletes, so the designs do that.
 
 ## Chosen
 
-Not chosen yet.
+The owner chose design B, the block under the header with the "Enter API Password…" button.
+The owner gave no reason.
+The designs and the weighing above stay as the record of what was weighed.
+
+- **Renders:** `b-dialogs-*`, `b-sidebar-*`, `removal-*` and `menus-*`.
+- **New rules accepted:** 1 to 17, 19 and 20.
+  Rules 18 and 21 do not apply, because A and C are not chosen.
+- **Remove Source:** no "Keep Source" after a failed send. The planned rule stays.
+- **Limits accepted:**
+  - the field borders of the std style are faint, and fail 3:1;
+  - large text is not supported;
+  - screen reader support is not checked.
