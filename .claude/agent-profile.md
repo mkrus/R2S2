@@ -30,7 +30,7 @@ The file every agent reads first, and the sections in it that each kind of rule 
 - Glossary: none
 - Workflows: none
 - API docs: none
-- Runbooks: none
+- Runbooks: `deploy/freshrss/README.md`
 - Architecture: none
 - Designs: `docs/design/`, one folder per feature
 - Milestones: `docs/plan/milestones/`, archived to `docs/history/milestones/`
