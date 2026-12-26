@@ -1519,6 +1519,16 @@ Where the design differs from a rule here, the rule holds.
 The rules of the FreshRSS account and its sync are in [freshrss.md](freshrss.md).
 That file defines "FreshRSS sync".
 
+### Add Feed and Import OPML
+
+- **Not built** For Add Feed and Import OPML, a URL rule decides whether the app already has a feed.
+  It has the feed when a stored URL matches the address by rule 1 or 2 of [freshrss.md](freshrss.md#planned).
+  When more than one stored URL matches, Add Feed selects the feed with the same text.
+  With none, it selects the first in list order: the sidebar rows from the top.
+  This changes these lines of Behavior:
+  - "A feed that the app already has is a feed whose stored URL is the same text as the address, without the white space around it."
+  - "The import skips a URL that is already stored, so a moved feed keeps its folder."
+
 ### Remove Source
 
 - **Not built** From the time the [confirmation](#remove-source-dialog) opens until the dialog closes or the send ends,
