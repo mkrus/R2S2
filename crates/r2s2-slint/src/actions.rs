@@ -26,6 +26,8 @@ pub struct ActionInputs {
     pub has_account: bool,
     /// True when the selected feed, folder or source header is of the FreshRSS source.
     pub selection_in_freshrss: bool,
+    /// True while the send before a Remove Source runs.
+    pub removal_sending: bool,
 }
 
 /// Whether an action can run, and why not.
@@ -106,14 +108,16 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
         mark_feed_read: ActionState::when(inputs.open_feed_unread),
         copy_url: ActionState::when(inputs.article_link_ok),
         // The server manages the feeds and folders of the FreshRSS source.
-        remove_feed: ActionState::when(matches!(selection, Selection::Feed(_)) && !inputs.selection_in_freshrss),
+        remove_feed: ActionState::when(
+            matches!(selection, Selection::Feed(_)) && !inputs.selection_in_freshrss && !inputs.removal_sending,
+        ),
         move_feed: ActionState::when(matches!(selection, Selection::Feed(_)) && !inputs.selection_in_freshrss),
         rename_folder: ActionState::when(
             matches!(selection, Selection::Folder { folder_id, .. } if *folder_id != UNFILED_FOLDER_ID)
                 && !inputs.selection_in_freshrss,
         ),
         remove_source: ActionState::when(
-            matches!(selection, Selection::Source(id) if *id != LOCAL_SOURCE_ID),
+            matches!(selection, Selection::Source(id) if *id != LOCAL_SOURCE_ID) && !inputs.removal_sending,
         ),
         refresh_all: ActionState::unless(inputs.sync_running, SYNC_RUNNING),
         refresh_feed,
@@ -145,6 +149,7 @@ mod tests {
             local_has_feed: false,
             has_account: false,
             selection_in_freshrss: false,
+            removal_sending: false,
         }
     }
 
@@ -197,6 +202,7 @@ mod tests {
             local_has_feed: _,
             has_account: _,
             selection_in_freshrss: _,
+            removal_sending: _,
         } = inputs();
         let on = actions(&with_selection(Selection::Feed(1)));
         assert!(on.remove_feed.enabled);
@@ -408,6 +414,15 @@ mod tests {
     fn unfiled_folders_of_every_source_cannot_be_renamed() {
         let other = Selection::Folder { source_id: 2, folder_id: UNFILED_FOLDER_ID };
         assert!(!actions(&with_selection(other)).rename_folder.enabled);
+    }
+
+    #[test]
+    fn a_running_send_disables_remove_feed_and_remove_source() {
+        let sending = |selection| actions(&ActionInputs { removal_sending: true, ..with_selection(selection) });
+
+        assert!(!sending(Selection::Feed(3)).remove_feed.enabled);
+        assert!(!sending(Selection::Source(2)).remove_source.enabled);
+        assert!(sending(Selection::Feed(3)).move_feed.enabled);
     }
 
     #[test]

@@ -140,6 +140,8 @@ export component FeedList {
     callback feed-moved(int, int);
 
     in property <SyncMessage> sync-message;
+    // Disables Remove Source and Remove Feed in the context menus.
+    in property <bool> removal-sending;
 
     // The feed row that a drag started on, or -1 while no drag runs.
     // The drop uses these, never the dropped text.
@@ -339,6 +341,7 @@ export component FeedList {
                                 if item.kind == SidebarKind.source && item.remote : MenuSeparator {}
                                 if item.kind == SidebarKind.source : MenuItem {
                                     title: "Remove Source";
+                                    enabled: !root.removal-sending;
                                     activated => {
                                         root.remove-source(item.id);
                                     }
@@ -353,7 +356,7 @@ export component FeedList {
                                 }
                                 if item.kind == SidebarKind.feed : MenuItem {
                                     title: "Remove Feed";
-                                    enabled: !item.remote;
+                                    enabled: !item.remote && !root.removal-sending;
                                     activated => {
                                         root.remove-feed(item.id);
                                     }

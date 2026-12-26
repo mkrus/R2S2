@@ -78,6 +78,7 @@ The [main-window.md](main-window.md#feed-icons) Feed icons lines hold for FreshR
   - at the start of the app;
   - right after Add Account;
   - right after a successful "Enter API Password…";
+  - after a [Remove Source](main-window.md#remove-source-dialog) send that stops and keeps the source, when the server took marks;
   - on the 15-minute timer of the sync loop;
   - on Refresh All;
   - on Refresh Feed for a FreshRSS feed.
@@ -104,6 +105,7 @@ The [main-window.md](main-window.md#feed-icons) Feed icons lines hold for FreshR
 - A mark is pending from the click or key of the user until the server accepts it.
   A pending mark wins over the state on the server.
 - A pending mark goes out with the next FreshRSS sync, not at once.
+  The [Remove Source dialog](main-window.md#remove-source-dialog) sends the pending marks at once.
   When it cannot be sent, such as while the server is unreachable, it stays pending, and a later FreshRSS sync tries again.
 - All pending marks survive a restart of the app.
 - An article with no server copy gets no mark, and keeps its read state and starred state in the app only.
@@ -111,7 +113,7 @@ The [main-window.md](main-window.md#feed-icons) Feed icons lines hold for FreshR
 
 ## Planned
 
-Remove Source is in [main-window.md](main-window.md#planned).
+The rule for a Local feed during a Remove Source is in [main-window.md](main-window.md#planned).
 The server of the owner is in [freshrss-server.md](freshrss-server.md).
 
 ### Feeds and sources

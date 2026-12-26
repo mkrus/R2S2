@@ -270,6 +270,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Remove Feed and Remove Source ask for confirmation first, from the menus and the context menu.
   A small dialog names the feed or the source that the action acts on, and says what goes with it.
   It has Remove and Cancel buttons.
+  For the FreshRSS source it is the [Remove Source dialog](#remove-source-dialog), which also sends the pending marks.
   Cancel has the initial focus, so Enter does not remove.
   Escape cancels.
   When starred articles go with it, a line says how many: "N starred articles go with it." for 2 or more, and "1 starred article goes with it." for one.
@@ -282,6 +283,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Each is disabled unless the selected row is of its kind: a feed, a folder or a source.
   Remove Source is also disabled for the local source (id 1), as the context menu is.
   Rename Folder is also disabled for the synthetic "Unfiled" folder (id -1), in the menus and the context menu.
+  While the [Remove Source dialog](#remove-source-dialog) sends, Remove Feed and Remove Source are also disabled.
+  That holds for every source, in the menus and the context menus.
 - Remove Feed, Move to Folder and Rename Folder are disabled for the feeds and folders of the FreshRSS source.
   That covers the menus and the context menus.
 - Move to Folder in the Edit menu acts on the selected feed, and is disabled unless the selected row is a feed.
@@ -1178,6 +1181,60 @@ Its place is not the one that the design draws.
 - A dialog takes its height from its content, and grows when a warning or an error appears.
   Its text wraps, and is never cut.
 
+### Remove Source dialog
+
+Remove Source on the FreshRSS source opens one dialog, which holds the confirmation, the send and the result.
+[freshrss.md](freshrss.md#marks) defines "pending mark".
+The look is [design B](../design/freshrss/README.md#design-b-a-block-under-the-header).
+The texts are in the rules here.
+Where the design differs from a rule here, the rule holds.
+
+- The confirmation has the lines and the buttons that the [Actions](#actions) section states.
+  With pending marks, it then gives their number.
+  It says "3 marks are not sent yet. R2S2 tries to send them first. Marks that it cannot send are lost."
+  For one mark it says "1 mark is not sent yet. R2S2 tries to send it first. If it cannot, the mark is lost."
+  With none, it has no such line.
+  Cancel has the initial focus, and Enter presses it.
+- Remove checks the pending marks again.
+  With none, it deletes the source at once.
+  Otherwise it first sends them.
+- While it sends, the dialog stays open, with only "Cancel".
+  It says "R2S2 stops after 10 seconds at most. Cancel keeps the source.", and shows "Sending 3 marks…" with a spinner.
+  The send does not wait for a sync run, and is not a FreshRSS sync.
+  This is an exception to the [freshrss.md](freshrss.md#marks) rule that a pending mark goes out with the next FreshRSS sync.
+- Cancel, Escape, closing the dialog, closing the main window or Quit stops the send.
+  The source stays, unsent marks stay pending, and sent marks stay sent.
+  When the server took marks, a FreshRSS sync then runs.
+  Each of these also closes the confirmation, and keeps the source.
+- When the database fails at the delete or during the send, the dialog closes and the source stays.
+  Only the log says why.
+- The send also takes each mark that the user makes while it runs, and then shows "Sending 1 more mark…".
+  The app deletes the source only when no mark is pending, or when the send fails.
+  The whole send takes 10 seconds at most.
+- After a good send, the dialog closes and the source is gone.
+  A send that fails with no mark left ends in the same way.
+- After a failed send, the app removes the source, and the dialog says why, with "Done".
+  It has no way to keep the source.
+  Done has the focus, and Enter or Escape closes the dialog.
+  Closing the dialog, closing the main window or Quit closes it too.
+  Another removal leaves it open.
+  A screen reader reads the heading, the cause and the last line as the description of "Done".
+  - Its heading counts the marks that are left:
+    "3 marks were not sent" when all of several are left, "2 of 3 marks were not sent",
+    "1 of 3 marks was not sent", or "1 mark was not sent" when the send had one mark.
+  - Its cause is one of these:
+    "The server refused the sign-in.",
+    "R2S2 could not reach the server.",
+    "The server answered with error 503." with the number of the status only, and no status name,
+    "The server did not answer as FreshRSS.",
+    "R2S2 cannot trust the certificate of the server." or
+    "The send did not finish in 10 seconds."
+  - Then it says "The source is removed from R2S2. The server keeps the old state of these articles."
+    With one mark left, it ends in "this article."
+- Removing the source deletes its local data and the stored login.
+  It deletes nothing on the server.
+  A sync run that is under way drops its results for the removed source.
+
 ### OPML
 
 - "Export OPML…" asks for a file, and writes an OPML file that holds each feed of the Local source, in its folder.
@@ -1460,54 +1517,9 @@ Its place is not the one that the design draws.
 ## Planned
 
 The rules of the FreshRSS account and its sync are in [freshrss.md](freshrss.md).
-That file defines "FreshRSS sync" and "pending mark".
-The look of the Remove Source dialog is [design B](../design/freshrss/README.md#design-b-a-block-under-the-header).
-The texts are in the rules here.
-Where the design differs from a rule here, the rule holds.
+That file defines "FreshRSS sync".
 
 ### Remove Source
 
-One dialog holds the confirmation, the send and the result.
-These rules change the Behavior > Actions line "It has Remove and Cancel buttons." for the FreshRSS source.
-
-- **Not built** With pending marks, the confirmation gives their number, after the lines of the Behavior > Actions section.
-  It says "3 marks are not sent yet. R2S2 tries to send them first. Marks that it cannot send are lost."
-  For one mark it says "1 mark is not sent yet. R2S2 tries to send it first. If it cannot, the mark is lost."
-  With none, it has no such line.
-  Cancel has the initial focus, and Enter presses it.
-- **Not built** Remove checks the pending marks again.
-  With none, it deletes the source at once.
-  Otherwise it first sends them.
-- **Not built** While the send runs, Remove Feed and Remove Source are disabled, in the menus and the context menus.
-  This holds for every source.
-  This changes the Behavior > Actions lines "Each is disabled unless the selected row is of its kind: a feed, a folder or a source."
-  and "Remove Source is also disabled for the local source (id 1), as the context menu is."
-- **Not built** From the time the confirmation opens until the dialog closes or the send ends, no sync moves a Local feed into the FreshRSS source.
-- **Not built** While it sends, the dialog stays open, with only "Cancel".
-  It says "R2S2 stops after 10 seconds at most. Cancel keeps the source.", and shows "Sending 3 marks…" with a spinner.
-  The send does not wait for a sync run, and is not a FreshRSS sync.
-  This is an exception to the [freshrss.md](freshrss.md#marks) rule that a pending mark goes out with the next FreshRSS sync.
-- **Not built** Cancel, Escape, closing the dialog or Quit stops the send.
-  The source stays, unsent marks stay pending, and sent marks stay sent.
-- **Not built** The send also takes each mark that the user makes while it runs, and then shows "Sending 1 more mark…".
-  The app deletes the source only when no mark is pending, or when the send fails.
-  The whole send takes 10 seconds at most.
-- **Not built** After a good send, the dialog closes and the source is gone.
-- **Not built** After a failed send, the app removes the source, and the dialog says why, with "Done".
-  It has no way to keep the source.
-  Done has the focus, and Enter or Escape closes the dialog.
-  - Its heading counts the marks that are left:
-    "3 marks were not sent" when all of several are left, "2 of 3 marks were not sent",
-    "1 of 3 marks was not sent", or "1 mark was not sent" when the send had one mark.
-  - Its cause is one of these:
-    "The server refused the sign-in.",
-    "R2S2 could not reach the server.",
-    "The server answered with error 503." with the number of the status only, and no status name,
-    "The server did not answer as FreshRSS.",
-    "R2S2 cannot trust the certificate of the server." or
-    "The send did not finish in 10 seconds."
-  - Then it says "The source is removed from R2S2. The server keeps the old state of these articles."
-    With one mark left, it ends in "this article."
-- **Not built** Removing the source deletes its local data and the stored login.
-  It deletes nothing on the server.
-  A sync run that is under way drops its results for the removed source.
+- **Not built** From the time the [confirmation](#remove-source-dialog) opens until the dialog closes or the send ends,
+  no sync moves a Local feed into the FreshRSS source.

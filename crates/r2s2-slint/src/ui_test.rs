@@ -1550,6 +1550,7 @@ mod tests {
             local_has_feed: false,
             has_account: false,
             selection_in_freshrss: false,
+            removal_sending: false,
         }
     }
 

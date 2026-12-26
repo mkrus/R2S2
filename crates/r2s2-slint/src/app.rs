@@ -8,6 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone, Utc};
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
@@ -22,8 +23,9 @@ use r2s2_core::feed::fetcher::HttpFetcher;
 use r2s2_core::feed::icon::HttpIconFetcher;
 use r2s2_core::feed::opml::write_opml;
 use r2s2_core::feed::parser::redacted;
-use r2s2_core::freshrss::account::{spawn_account_thread, AccountCommand, SignInResult};
-use r2s2_core::freshrss::api::{status_name, web_address, FreshRssError, HttpFreshRssApi};
+use r2s2_core::freshrss::account::{spawn_account_thread, AccountCommand, MarksSent, SignInResult};
+use r2s2_core::freshrss::api::{status_name, web_address, FreshRssError, HttpFreshRssApi, Mark};
+use r2s2_core::freshrss::sync::mark_batches;
 use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
 use r2s2_core::model::{
     Article, Feed, FreshRssAccount, Selection, SourceKind, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID,
@@ -36,7 +38,7 @@ use crate::rich_text;
 use crate::ui_state::{self, PaneTexts};
 use crate::{
     AddAccountDialog, AddFeedDialog, ApiPasswordDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, ErrorField,
-    FeedListItem, MessageDialog, MoveTarget, PaneWidths, RenameFolderDialog, SidebarKind, SyncMessage,
+    FeedListItem, MessageDialog, MoveTarget, PaneWidths, RemoveAccountDialog, RemoveStep, RenameFolderDialog, SidebarKind, SyncMessage,
 };
 
 /// Apply an update from the sync loop, then copy the app state to the window.
@@ -286,6 +288,8 @@ pub(crate) struct AppState {
     /// The source and the error of the last FreshRSS sync, while it failed.
     /// It is in memory only, because a sync runs at each start.
     freshrss_error: Option<(i64, FreshRssError)>,
+    /// True while the send before a Remove Source runs.
+    pub(crate) removal_sending: bool,
 }
 
 /// A sidebar row of a feed or folder, as (source id, id).
@@ -470,6 +474,7 @@ impl AppState {
                 .any(|fs| !fs.feeds.is_empty()),
             has_account: self.source_states.iter().any(|ss| ss.source.kind == SourceKind::FreshRss),
             selection_in_freshrss: self.selection_source().is_some_and(|id| self.is_freshrss(id)),
+            removal_sending: self.removal_sending,
         }
     }
 
@@ -654,6 +659,12 @@ impl AppState {
     /// With the Starred row selected, the list reloads, and the open article closes when it belongs to the source.
     /// Returns false when the store fails.
     fn remove_source(&mut self, source_id: i64) -> bool {
+        self.remove_source_by(source_id, |store| store.delete_source(source_id).map(|()| true))
+    }
+
+    /// Delete a source as `remove_source` does, with `delete` for the store.
+    /// `delete` returns false when it keeps the source.
+    fn remove_source_by(&mut self, source_id: i64, delete: impl FnOnce(&SqliteStore) -> anyhow::Result<bool>) -> bool {
         let after = selection_after_source_removal(&self.selected, source_id, &self.source_states);
         let source_feeds: HashSet<i64> = self
             .source_states
@@ -666,9 +677,13 @@ impl AppState {
         let article_removed = self.selected_article.is_some_and(|id| {
             self.current_articles.iter().any(|a| a.id == id && source_feeds.contains(&a.feed_id))
         });
-        if let Err(e) = self.store.delete_source(source_id) {
-            log::warn!("remove_source: {e}");
-            return false;
+        match delete(&self.store) {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(e) => {
+                log::warn!("remove_source: {e}");
+                return false;
+            }
         }
         self.reload_sidebar();
         if after != self.selected {
@@ -1541,19 +1556,32 @@ fn move_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, feed_id: i
 
 /// Remove a source, then show the selection in the window when it cleared.
 fn remove_source_in_window(state: &RefCell<AppState>, window: &AppWindow, source_id: i32) {
+    let source_id = i64::from(source_id);
+    remove_source_in_window_by(state, window, |s| s.remove_source(source_id));
+}
+
+/// As `remove_source_in_window`, with `remove` for the removal.
+/// Returns false when the source stays.
+fn remove_source_in_window_by(
+    state: &RefCell<AppState>,
+    window: &AppWindow,
+    remove: impl FnOnce(&mut AppState) -> bool,
+) -> bool {
     let mut s = state.borrow_mut();
     let before = s.selected.clone();
     let open_before = s.selected_article;
-    if s.remove_source(i64::from(source_id)) {
+    let removed = remove(&mut s);
+    if removed {
         if s.selected != before {
             show_selection(window, &s.selected);
         } else if open_before.is_some() && s.selected_article.is_none() {
             window.set_selected_article_id(-1);
             window.set_article_has_content(false);
         }
+        window.invoke_cancel_drag();
+        ui_state::refresh(window, &s);
     }
-    window.invoke_cancel_drag();
-    ui_state::refresh(window, &s);
+    removed
 }
 
 /// Connect the Edit item that moves the selected feed, and the context menu entry that moves its own row.
@@ -2080,15 +2108,391 @@ impl AppState {
 
 type RemovalDialogHolder = Rc<RefCell<Option<ConfirmRemoveDialog>>>;
 
+/// Give each answer of a send to the removal.
+/// The caller runs the future on the event loop.
+fn connect_marks_sent(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    removal: &Rc<AccountRemoval>,
+    mut answers: tmpsc::UnboundedReceiver<MarksSent>,
+) -> impl Future<Output = ()> + 'static {
+    let window_weak = window.as_weak();
+    let state = state.clone();
+    let removal = removal.clone();
+    async move {
+        while let Some(answer) = answers.recv().await {
+            if let Some(window) = window_weak.upgrade() {
+                removal.apply_sent(&state, &window, answer);
+            }
+        }
+    }
+}
+
+/// The longest time of the whole send before a Remove Source.
+const SEND_LIMIT: Duration = Duration::from_secs(10);
+
+/// A pending mark, as the article and whether it is the star.
+type MarkKey = (i64, bool);
+
+fn mark_key(mark: Mark, article_id: i64) -> MarkKey {
+    (article_id, matches!(mark, Mark::Starred(_)))
+}
+
+fn counted_marks(count: usize) -> String {
+    if count == 1 { "1 mark".to_string() } else { format!("{count} marks") }
+}
+
+/// The line of the confirmation, empty with no pending mark.
+fn pending_line(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => "1 mark is not sent yet. R2S2 tries to send it first. If it cannot, the mark is lost.".to_string(),
+        n => format!("{n} marks are not sent yet. R2S2 tries to send them first. Marks that it cannot send are lost."),
+    }
+}
+
+/// The send before a Remove Source.
+struct MarkSend {
+    /// The marks that were pending at its start.
+    first: HashSet<MarkKey>,
+    /// Each mark that it saw.
+    seen: HashSet<MarkKey>,
+    /// The marks that the server took.
+    sent: HashSet<MarkKey>,
+    /// The change and the articles of the request that runs.
+    batch: Option<(Mark, Vec<i64>)>,
+}
+
+impl MarkSend {
+    /// The progress line, which counts the marks of the start until only later ones are left.
+    fn progress(&self, pending: &HashSet<MarkKey>) -> String {
+        if pending.iter().any(|key| self.first.contains(key) && !self.sent.contains(key)) {
+            return format!("Sending {}…", counted_marks(self.first.len()));
+        }
+        match pending.len() {
+            1 => "Sending 1 more mark…".to_string(),
+            n => format!("Sending {n} more marks…"),
+        }
+    }
+}
+
+/// The heading of a failed send, with the marks that are left out of all that it had.
+fn failed_heading(left: usize, total: usize) -> String {
+    let were = if left == 1 { "was" } else { "were" };
+    if left == total {
+        format!("{} {were} not sent", counted_marks(left))
+    } else {
+        format!("{left} of {total} marks {were} not sent")
+    }
+}
+
+/// Why a send failed. `None` is the time limit.
+fn send_failure(error: Option<FreshRssError>) -> String {
+    match error {
+        None => format!("The send did not finish in {} seconds.", SEND_LIMIT.as_secs()),
+        Some(FreshRssError::SignInRefused) => "The server refused the sign-in.".to_string(),
+        Some(FreshRssError::Unreachable) => "R2S2 could not reach the server.".to_string(),
+        Some(FreshRssError::ServerStatus(code)) => format!("The server answered with error {code}."),
+        Some(FreshRssError::Certificate) => "R2S2 cannot trust the certificate of the server.".to_string(),
+        // A send reads no feed list.
+        Some(FreshRssError::NotFreshRss | FreshRssError::EmptyFeedList) => {
+            "The server did not answer as FreshRSS.".to_string()
+        }
+    }
+}
+
+struct OpenRemoval {
+    dialog: RemoveAccountDialog,
+    source_id: i64,
+    send: Option<MarkSend>,
+}
+
+/// The dialog that removes the FreshRSS source, and its send of the pending marks.
+struct AccountRemoval {
+    commands: tmpsc::UnboundedSender<AccountCommand>,
+    replies: tmpsc::UnboundedSender<MarksSent>,
+    /// The number of the last send or stop.
+    /// Only an answer with this number counts.
+    generation: Cell<u64>,
+    open: RefCell<Option<OpenRemoval>>,
+    /// The dialog of each failed send.
+    /// They are apart from `open`, so that no other removal closes them.
+    reports: RefCell<Vec<RemoveAccountDialog>>,
+    time_limit: slint::Timer,
+}
+
+impl AccountRemoval {
+    fn new(
+        commands: tmpsc::UnboundedSender<AccountCommand>,
+        replies: tmpsc::UnboundedSender<MarksSent>,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            commands,
+            replies,
+            generation: Cell::new(0),
+            open: RefCell::new(None),
+            reports: RefCell::default(),
+            time_limit: slint::Timer::default(),
+        })
+    }
+
+    fn command(&self, command: AccountCommand) {
+        if self.commands.send(command).is_err() {
+            log::warn!("account thread has stopped; command dropped");
+        }
+    }
+
+    /// Show the confirmation for the FreshRSS source.
+    fn open(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow, source_id: i64) {
+        let Ok(dialog) = RemoveAccountDialog::new() else { return };
+        {
+            let s = state.borrow();
+            let Some(name) = s.removal_target(RemovalKind::Source, source_id) else { return };
+            // Set before the reads, so that it covers what the dialog counts.
+            if let Err(e) = s.store.set_removing(source_id, true) {
+                log::warn!("set_removing: {e:#}");
+            }
+            let starred = s.store.starred_count_for_source(source_id).unwrap_or_else(|e| {
+                log::warn!("starred count for the remove dialog: {e}");
+                0
+            });
+            let pending = s.store.pending_marks().map_or_else(
+                |e| {
+                    log::warn!("pending_marks: {e:#}");
+                    0
+                },
+                |marks| marks.len(),
+            );
+            let (_, subject, detail) = removal_text(RemovalKind::Source, &name, starred);
+            dialog.set_subject(subject.into());
+            dialog.set_detail(detail.into());
+            dialog.set_pending(pending_line(pending).into());
+        }
+        let on_window = |run: fn(&Rc<Self>, &Rc<RefCell<AppState>>, &AppWindow)| {
+            let removal = Rc::downgrade(self);
+            let state = Rc::downgrade(state);
+            let window = window.as_weak();
+            move || {
+                if let (Some(removal), Some(state), Some(window)) = (removal.upgrade(), state.upgrade(), window.upgrade()) {
+                    run(&removal, &state, &window);
+                }
+            }
+        };
+        dialog.on_remove(on_window(Self::delete_or_send));
+        dialog.on_dismissed(on_window(Self::dismiss));
+        dialog.window().on_close_requested({
+            let dismiss = on_window(Self::dismiss);
+            move || {
+                dismiss();
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
+        dialog.show().ok();
+        center_dialog_on_parent(window, &dialog, 400.0, 190.0);
+        *self.open.borrow_mut() = Some(OpenRemoval { dialog, source_id, send: None });
+    }
+
+    /// Delete the source if no mark is pending, and else send the next pending marks.
+    fn delete_or_send(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow) {
+        let Some(source_id) = self.open.borrow().as_ref().map(|open| open.source_id) else { return };
+        let mut marks = Vec::new();
+        let removed = remove_source_in_window_by(state, window, |s| {
+            s.remove_source_by(source_id, |store| {
+                marks = store.delete_source_unless_pending(source_id)?;
+                Ok(marks.is_empty())
+            })
+        });
+        let account = state.borrow().account();
+        // With no mark, a source that stays is a store error.
+        let (false, Some(account), Some(batch)) = (removed, account, mark_batches(&marks).next()) else {
+            self.dismiss(state, window);
+            return;
+        };
+        let pending: HashSet<MarkKey> = marks.iter().map(|&(mark, id, _)| mark_key(mark, id)).collect();
+        {
+            let mut open = self.open.borrow_mut();
+            let Some(open) = open.as_mut() else { return };
+            let starts = open.send.is_none();
+            let send = open.send.get_or_insert_with(|| MarkSend {
+                first: pending.clone(),
+                seen: HashSet::new(),
+                sent: HashSet::new(),
+                batch: None,
+            });
+            send.seen.extend(&pending);
+            send.batch = Some((batch.mark, batch.article_ids));
+            open.dialog.set_progress(send.progress(&pending).into());
+            if starts {
+                self.generation.set(self.generation.get() + 1);
+                open.dialog.invoke_show_step(RemoveStep::Sending);
+                let removal = Rc::downgrade(self);
+                let state = Rc::downgrade(state);
+                let window = window.as_weak();
+                self.time_limit.start(slint::TimerMode::SingleShot, SEND_LIMIT, move || {
+                    if let (Some(removal), Some(state), Some(window)) =
+                        (removal.upgrade(), state.upgrade(), window.upgrade())
+                    {
+                        removal.fail(&state, &window, None);
+                    }
+                });
+            }
+            self.command(AccountCommand::SendMarks {
+                generation: self.generation.get(),
+                account,
+                mark: batch.mark,
+                remote_ids: batch.remote_ids,
+                reply: self.replies.clone(),
+            });
+        }
+        let mut s = state.borrow_mut();
+        s.removal_sending = true;
+        ui_state::refresh(window, &s);
+    }
+
+    /// Take the answer to the request that runs.
+    fn apply_sent(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow, answer: MarksSent) {
+        if answer.generation != self.generation.get() {
+            return;
+        }
+        if let Err(e) = answer.result {
+            self.fail(state, window, Some(e));
+            return;
+        }
+        let batch = self.open.borrow_mut().as_mut().and_then(|open| {
+            let send = open.send.as_mut()?;
+            let (mark, ids) = send.batch.take()?;
+            send.sent.extend(ids.iter().map(|&id| mark_key(mark, id)));
+            Some((mark, ids))
+        });
+        let Some((mark, ids)) = batch else { return };
+        let cleared = state.borrow().store.clear_pending_marks(mark, &ids);
+        if let Err(e) = cleared {
+            log::warn!("clear_pending_marks: {e:#}");
+            self.dismiss(state, window);
+            return;
+        }
+        self.delete_or_send(state, window);
+    }
+
+    /// Remove the source although marks are left, and say why they were not sent.
+    /// With marks that it cannot read, the source stays.
+    fn fail(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow, error: Option<FreshRssError>) {
+        let Some(source_id) =
+            self.open.borrow().as_ref().filter(|open| open.send.is_some()).map(|open| open.source_id)
+        else {
+            return;
+        };
+        let read = state.borrow().store.pending_marks();
+        let marks = match read {
+            Ok(marks) => marks,
+            Err(e) => {
+                log::warn!("pending_marks: {e:#}");
+                self.dismiss(state, window);
+                return;
+            }
+        };
+        state.borrow_mut().removal_sending = false;
+        if !remove_source_in_window_by(state, window, |s| s.remove_source(source_id)) {
+            self.dismiss(state, window);
+            return;
+        }
+        let taken = self.open.borrow_mut().as_mut().and_then(|open| open.send.take());
+        let Some(mut send) = taken else { return };
+        self.stop();
+        let left = marks.len();
+        send.seen.extend(marks.iter().map(|&(mark, id, _)| mark_key(mark, id)));
+        if left == 0 {
+            self.dismiss(state, window);
+            return;
+        }
+        let these = if left == 1 { "this article" } else { "these articles" };
+        let Some(OpenRemoval { dialog, .. }) = self.open.borrow_mut().take() else { return };
+        dialog.set_heading(failed_heading(left, send.seen.len()).into());
+        dialog.set_cause(send_failure(error).into());
+        dialog.set_rest(format!("The source is removed from R2S2. The server keeps the old state of {these}.").into());
+        dialog.invoke_show_step(RemoveStep::Failed);
+        self.keep_report(dialog);
+    }
+
+    /// Hold the dialog of a failed send, which now only closes itself.
+    fn keep_report(&self, dialog: RemoveAccountDialog) {
+        let weak = dialog.as_weak();
+        dialog.on_dismissed(move || {
+            if let Some(dialog) = weak.upgrade()
+                && let Err(e) = dialog.hide()
+            {
+                log::warn!("hide the remove dialog: {e}");
+            }
+        });
+        dialog.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+        self.reports.borrow_mut().push(dialog);
+    }
+
+    /// Close each dialog of a removal, the reports of failed sends too.
+    fn close(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow) {
+        self.dismiss(state, window);
+        for report in self.reports.take() {
+            if let Err(e) = report.hide() {
+                log::warn!("hide the remove dialog: {e}");
+            }
+        }
+    }
+
+    /// Stop the request that runs and the time limit, so that no answer counts.
+    fn stop(&self) {
+        self.time_limit.stop();
+        self.generation.set(self.generation.get() + 1);
+        self.command(AccountCommand::CancelSend);
+    }
+
+    /// Close the dialog, if one is open.
+    /// A send that runs stops, and the source stays.
+    /// After a send that had marks taken, a source that stays is synced again.
+    fn dismiss(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow) {
+        let Some(open) = self.open.borrow_mut().take() else { return };
+        if open.send.is_some() {
+            self.stop();
+        }
+        let mut s = state.borrow_mut();
+        if let Err(e) = s.store.set_removing(open.source_id, false) {
+            log::warn!("set_removing: {e:#}");
+        }
+        s.removal_sending = false;
+        // A sync under way can have read the server before the marks arrived, and write the old state.
+        let sent_marks = open.send.is_some_and(|send| !send.sent.is_empty());
+        if sent_marks && s.source_states.iter().any(|ss| ss.source.id == open.source_id) {
+            s.send_command(SyncCommand::SyncFreshRss);
+        }
+        ui_state::refresh(window, &s);
+        if let Err(e) = open.dialog.hide() {
+            log::warn!("hide the remove dialog: {e}");
+        }
+    }
+}
+
 /// Show the dialog that asks before a removal.
 /// Its Remove button runs the removal.
+/// The new dialog replaces an open confirmation.
+/// While a send runs, there is no new dialog.
 fn confirm_removal(
     state: &Rc<RefCell<AppState>>,
     window: &AppWindow,
     holder: &RemovalDialogHolder,
+    account: &Rc<AccountRemoval>,
     kind: RemovalKind,
     id: i32,
 ) {
+    if state.borrow().removal_sending {
+        return;
+    }
+    account.dismiss(state, window);
+    if kind == RemovalKind::Source && state.borrow().is_freshrss(i64::from(id)) {
+        if let Some(old) = holder.borrow_mut().take() {
+            old.hide().ok();
+        }
+        account.open(state, window, i64::from(id));
+        return;
+    }
     let Some(name) = state.borrow().removal_target(kind, i64::from(id)) else {
         return;
     };
@@ -2129,48 +2533,56 @@ fn confirm_removal(
 /// Connect the removal callbacks of the window to the confirmation dialog.
 /// The callbacks keep the holder alive.
 /// The returned handle lets tests reach the open dialog.
-fn connect_removal(window: &AppWindow, state: &Rc<RefCell<AppState>>) -> RemovalDialogHolder {
+fn connect_removal(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    account: &Rc<AccountRemoval>,
+) -> RemovalDialogHolder {
     let holder: RemovalDialogHolder = Rc::new(RefCell::new(None));
     window.on_remove_feed({
         let state = state.clone();
         let holder = holder.clone();
+        let account = account.clone();
         let window_weak = window.as_weak();
         move |feed_id| {
             if let Some(win) = window_weak.upgrade() {
-                confirm_removal(&state, &win, &holder, RemovalKind::Feed, feed_id);
+                confirm_removal(&state, &win, &holder, &account, RemovalKind::Feed, feed_id);
             }
         }
     });
     window.on_remove_source({
         let state = state.clone();
         let holder = holder.clone();
+        let account = account.clone();
         let window_weak = window.as_weak();
         move |source_id| {
             if let Some(win) = window_weak.upgrade() {
-                confirm_removal(&state, &win, &holder, RemovalKind::Source, source_id);
+                confirm_removal(&state, &win, &holder, &account, RemovalKind::Source, source_id);
             }
         }
     });
     window.on_remove_selected_feed({
         let state = state.clone();
         let holder = holder.clone();
+        let account = account.clone();
         let window_weak = window.as_weak();
         move || {
             let selected = state.borrow().selected.clone();
             if let (Selection::Feed(id), Some(win)) = (selected, window_weak.upgrade()) {
-                confirm_removal(&state, &win, &holder, RemovalKind::Feed, id as i32);
+                confirm_removal(&state, &win, &holder, &account, RemovalKind::Feed, id as i32);
             }
         }
     });
     window.on_remove_selected_source({
         let state = state.clone();
         let holder = holder.clone();
+        let account = account.clone();
         let window_weak = window.as_weak();
         move || {
             let selected = state.borrow().selected.clone();
             match (selected, window_weak.upgrade()) {
                 (Selection::Source(id), Some(win)) if id != LOCAL_SOURCE_ID => {
-                    confirm_removal(&state, &win, &holder, RemovalKind::Source, id as i32);
+                    confirm_removal(&state, &win, &holder, &account, RemovalKind::Source, id as i32);
                 }
                 _ => {}
             }
@@ -2353,13 +2765,32 @@ fn quit(window: &AppWindow, store: &SqliteStore) {
     }
 }
 
-/// Connect the Quit item of the File menu.
-fn connect_quit(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    window.on_quit({
+/// Save the window state when the window is about to close.
+/// A removal of the FreshRSS source ends, so that no dialog of it keeps the app running.
+fn connect_close(window: &AppWindow, state: &Rc<RefCell<AppState>>, account: &Rc<AccountRemoval>) {
+    window.window().on_close_requested({
         let state = state.clone();
+        let account = account.clone();
         let window_weak = window.as_weak();
         move || {
             if let Some(win) = window_weak.upgrade() {
+                account.close(&state, &win);
+                save_session(&win, &state.borrow().store);
+            }
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+}
+
+/// Connect the Quit item of the File menu.
+fn connect_quit(window: &AppWindow, state: &Rc<RefCell<AppState>>, account: &Rc<AccountRemoval>) {
+    window.on_quit({
+        let state = state.clone();
+        let account = account.clone();
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(win) = window_weak.upgrade() {
+                account.close(&state, &win);
                 quit(&win, &state.borrow().store);
             }
         }
@@ -3724,11 +4155,18 @@ fn connect_selection(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
+/// Open the store of the UI, and end a removal that a crash left open.
+fn open_store(path: &Path) -> anyhow::Result<SqliteStore> {
+    let store = SqliteStore::open(path)?;
+    store.clear_removing()?;
+    Ok(store)
+}
+
 pub fn run() -> anyhow::Result<()> {
     let path = db_path();
     log::info!("database: {}", path.display());
 
-    let store = SqliteStore::open(&path)?;
+    let store = open_store(&path)?;
 
     let window_state = WindowState::load(&store)?;
     let saved = SavedSelection::load(&store)?;
@@ -3769,6 +4207,7 @@ pub fn run() -> anyhow::Result<()> {
         selection_has_articles: false,
         sync_running: false,
         freshrss_error: None,
+        removal_sending: false,
     }));
 
     restore_images_visible(&window, &mut state.borrow_mut())?;
@@ -3779,9 +4218,12 @@ pub fn run() -> anyhow::Result<()> {
 
     connect_selection(&window, &state);
 
-    // ── Remove feed ───────────────────────────────────────────────────────────
+    // ── Remove feed and source ────────────────────────────────────────────────
 
-    connect_removal(&window, &state);
+    let (tx_account, rx_account) = tmpsc::unbounded_channel();
+    let (tx_marks_sent, rx_marks_sent) = tmpsc::unbounded_channel();
+    let account_removal = AccountRemoval::new(tx_account.clone(), tx_marks_sent);
+    connect_removal(&window, &state, &account_removal);
     connect_move_feed(&window, &state);
 
     // ── Rename folder ─────────────────────────────────────────────────────────
@@ -3909,9 +4351,10 @@ pub fn run() -> anyhow::Result<()> {
         }
     })?;
 
-    // ── FreshRSS sign-in ──────────────────────────────────────────────────────
+    // ── FreshRSS account ──────────────────────────────────────────────────────
 
-    let (tx_account, rx_account) = tmpsc::unbounded_channel();
+    slint::spawn_local(connect_marks_sent(&window, &state, &account_removal, rx_marks_sent))?;
+
     let sign_ins = connect_sign_in(&window, &state, tx_account);
     let mut rx_signed_in = spawn_account_thread(freshrss, rx_account);
 
@@ -3963,18 +4406,9 @@ pub fn run() -> anyhow::Result<()> {
 
     // Save window size and panel widths when the window is about to close.
     // This fires for both the title-bar X button and Cmd-Q on macOS.
-    window.window().on_close_requested({
-        let state = state.clone();
-        let window_weak = window.as_weak();
-        move || {
-            if let Some(win) = window_weak.upgrade() {
-                save_session(&win, &state.borrow().store);
-            }
-            slint::CloseRequestResponse::HideWindow
-        }
-    });
+    connect_close(&window, &state, &account_removal);
 
-    connect_quit(&window, &state);
+    connect_quit(&window, &state, &account_removal);
 
     connect_refresh(&window, &state);
 
@@ -4054,6 +4488,11 @@ mod tests {
         }
     }
 
+    /// A removal of the FreshRSS source whose commands go nowhere.
+    fn test_removal() -> Rc<AccountRemoval> {
+        AccountRemoval::new(tmpsc::unbounded_channel().0, tmpsc::unbounded_channel().0)
+    }
+
     fn test_state() -> AppState {
         let (state, channels) = test_state_with_images();
         // The image threads of the app run as long as the state.
@@ -4083,6 +4522,7 @@ mod tests {
             selection_has_articles: false,
             sync_running: false,
             freshrss_error: None,
+            removal_sending: false,
         };
         state.load_icons();
         state.reload_sidebar();
@@ -5374,7 +5814,7 @@ mod tests {
         let state = Rc::new(RefCell::new(test_state()));
         let (_, second_feed) = two_unfiled_sources(&mut state.borrow_mut());
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
         window.invoke_remove_feed(second_feed as i32);
         holder
             .borrow()
@@ -5512,7 +5952,7 @@ mod tests {
         two_unfiled_sources(&mut state.borrow_mut());
         let second = source_ids(&state.borrow())[1];
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
 
         window.invoke_remove_source(second as i32);
         {
@@ -5551,7 +5991,7 @@ mod tests {
         let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1", "a2"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
 
         assert_eq!(
             open_dialog_detail(&window, &holder, local_feed),
@@ -5565,7 +6005,7 @@ mod tests {
         let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
 
         assert_eq!(
             open_dialog_detail(&window, &holder, local_feed),
@@ -5579,7 +6019,7 @@ mod tests {
         let (local_feed, second_feed) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
 
         assert_eq!(
             open_dialog_detail(&window, &holder, second_feed),
@@ -5614,7 +6054,7 @@ mod tests {
         star_guids(&state, local_feed, &["a1"]);
         state.borrow_mut().reload_sidebar();
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
 
         window.invoke_remove_source(second as i32);
 
@@ -5630,7 +6070,7 @@ mod tests {
         let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
         let before = open_dialog_detail(&window, &holder, local_feed);
 
         star_guids(&state, local_feed, &["a2"]);
@@ -6163,7 +6603,7 @@ mod tests {
         let state = Rc::new(RefCell::new(test_state()));
         let window = crate::ui_test::new_window();
         window.set_sidebar_width(262.0);
-        connect_quit(&window, &state);
+        connect_quit(&window, &state, &test_removal());
         crate::ui_test::show(&window);
         (window, state)
     }
@@ -7113,7 +7553,7 @@ mod tests {
     fn menu_fixture(state: AppState) -> MenuFixture {
         let state = Rc::new(RefCell::new(state));
         let window = crate::ui_test::new_window();
-        let removal = connect_removal(&window, &state);
+        let removal = connect_removal(&window, &state, &test_removal());
         let rename = connect_rename(&window, &state);
         connect_move_feed(&window, &state);
         crate::ui_test::show(&window);
@@ -17792,7 +18232,7 @@ mod tests {
                     AccountCommand::SignIn { generation, server_url, username, password } => {
                         Some((generation, server_url, username, password))
                     }
-                    AccountCommand::Cancel => None,
+                    AccountCommand::Cancel | AccountCommand::SendMarks { .. } | AccountCommand::CancelSend => None,
                 })
                 .collect()
         }
@@ -19067,5 +19507,767 @@ mod tests {
         let bottom = text.absolute_position().y + text.size().height;
         assert!(bottom <= panel.absolute_position().y + panel.size().height - 2.0);
         assert!(text.absolute_position().x + text.size().width <= panel.absolute_position().x + 180.0);
+    }
+
+    // ── Remove Source with pending marks ─────────────────────────────────────
+
+    const CONFIRM_TEXT: &str =
+        "Its feeds, its folders and their articles are removed with it. This removes it from R2S2 only.";
+    const SENDING_TEXT: &str = "R2S2 stops after 10 seconds at most. Cancel keeps the source.";
+
+    /// The articles "r1" and "r2" of the account of `synced_fixture`, with the server ids 101 and 102.
+    struct RemovalFixture {
+        f: MenuFixture,
+        remote: Remote,
+        database: tempfile::TempDir,
+        removal: Rc<AccountRemoval>,
+        commands: tmpsc::UnboundedReceiver<AccountCommand>,
+        /// The reply channel of the commands, until a test reads it.
+        replies: Option<tmpsc::UnboundedReceiver<MarksSent>>,
+        /// The `CancelSend` commands that `sent` has read.
+        cancels: usize,
+        sync_commands: tmpsc::UnboundedReceiver<SyncCommand>,
+    }
+
+    fn removal_fixture() -> RemovalFixture {
+        let (mut f, remote, database) = synced_fixture();
+        let (tx, commands) = tmpsc::unbounded_channel();
+        let (tx_sent, replies) = tmpsc::unbounded_channel();
+        let removal = AccountRemoval::new(tx, tx_sent);
+        f.removal = connect_removal(&f.window, &f.state, &removal);
+        let (tx_sync, sync_commands) = tmpsc::unbounded_channel();
+        f.state.borrow_mut().tx_cmd = tx_sync;
+        let replies = Some(replies);
+        let r = RemovalFixture { f, remote, database, removal, commands, replies, cancels: 0, sync_commands };
+        r.sql("UPDATE articles SET remote_id = CASE guid WHEN 'r1' THEN 101 ELSE 102 END");
+        r
+    }
+
+    impl RemovalFixture {
+        fn sql(&self, statements: &str) {
+            let path = self.database.path().join("test.db");
+            rusqlite::Connection::open(path).unwrap().execute_batch(statements).unwrap();
+        }
+
+        fn mark_read(&self, guid: &str) {
+            self.sql(&format!("UPDATE articles SET is_read = 1, read_pending = 1 WHERE guid = '{guid}'"));
+        }
+
+        fn star(&self, guid: &str) {
+            self.sql(&format!("UPDATE articles SET is_starred = 1, star_pending = 1 WHERE guid = '{guid}'"));
+        }
+
+        fn open(&self) -> RemoveAccountDialog {
+            self.f.window.invoke_remove_source(self.remote.source as i32);
+            let dialog = self.removal.open.borrow().as_ref().expect("the dialog opens").dialog.clone_strong();
+            active(&dialog);
+            dialog
+        }
+
+        /// The requests since the last call: generation, change and server ids.
+        fn sent(&mut self) -> Vec<(u64, Mark, Vec<i64>)> {
+            let mut sent = Vec::new();
+            while let Ok(command) = self.commands.try_recv() {
+                match command {
+                    AccountCommand::SendMarks { generation, mark, remote_ids, .. } => {
+                        sent.push((generation, mark, remote_ids));
+                    }
+                    AccountCommand::CancelSend => self.cancels += 1,
+                    AccountCommand::SignIn { .. } | AccountCommand::Cancel => panic!("a sign-in command"),
+                }
+            }
+            sent
+        }
+
+        /// The one request since the last call.
+        fn request(&mut self) -> (u64, Mark, Vec<i64>) {
+            let mut sent = self.sent();
+            assert_eq!(sent.len(), 1, "one request");
+            sent.remove(0)
+        }
+
+        fn answer(&self, generation: u64, result: Result<(), FreshRssError>) {
+            self.removal.apply_sent(&self.f.state, &self.f.window, MarksSent { generation, result });
+        }
+
+        /// The FreshRSS syncs that were asked for since the last call.
+        fn syncs(&mut self) -> usize {
+            std::iter::from_fn(|| self.sync_commands.try_recv().ok())
+                .filter(|command| matches!(command, SyncCommand::SyncFreshRss))
+                .count()
+        }
+
+        fn has_source(&self) -> bool {
+            self.f.state.borrow().account().is_some()
+        }
+
+        fn pending(&self) -> usize {
+            self.f.state.borrow().store.pending_marks().unwrap().len()
+        }
+
+        fn removing(&self) -> bool {
+            let path = self.database.path().join("test.db");
+            let connection = rusqlite::Connection::open(path).unwrap();
+            connection.query_row("SELECT removing FROM freshrss_accounts", [], |r| r.get(0)).unwrap()
+        }
+    }
+
+    fn press_button(dialog: &RemoveAccountDialog, label: &str) {
+        element(dialog, AccessibleRole::Button, label).invoke_accessible_default_action();
+    }
+
+    fn has_text(dialog: &RemoveAccountDialog, text: &str) -> bool {
+        labels_of(dialog).iter().any(|l| l == text)
+    }
+
+    fn buttons_of(dialog: &RemoveAccountDialog) -> Vec<String> {
+        ElementQuery::from_root(dialog)
+            .match_predicate(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .find_all()
+            .iter()
+            .filter_map(|e| e.accessible_label())
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn the_confirmation_counts_the_pending_marks() {
+        let lines = [
+            None,
+            Some("1 mark is not sent yet. R2S2 tries to send it first. If it cannot, the mark is lost."),
+            Some("3 marks are not sent yet. R2S2 tries to send them first. Marks that it cannot send are lost."),
+        ];
+        for (line, marks) in lines.into_iter().zip([0, 1, 3]) {
+            let r = removal_fixture();
+            if marks > 0 {
+                r.mark_read("r1");
+            }
+            if marks > 1 {
+                r.star("r1");
+                r.mark_read("r2");
+            }
+
+            let dialog = r.open();
+
+            assert!(has_text(&dialog, "Remove the source “FreshRSS”?"));
+            assert!(has_text(&dialog, "Its feeds, its folders and their articles are removed with it. 1 starred article goes with it. This removes it from R2S2 only.") == (marks > 1));
+            assert!(has_text(&dialog, CONFIRM_TEXT) == (marks <= 1));
+            assert_eq!(labels_of(&dialog).iter().find(|l| l.contains("not sent yet")).map(String::as_str), line);
+            assert_eq!(buttons_of(&dialog), ["Cancel", "Remove"]);
+            assert!(dialog.get_dismiss_has_focus());
+        }
+    }
+
+    type Dismiss = fn(&RemovalFixture, &RemoveAccountDialog);
+
+    /// Each way to leave the dialog while it confirms or sends.
+    fn ways_out() -> [(&'static str, Dismiss); 6] {
+        [
+            ("Cancel", |_, d| press_button(d, "Cancel")),
+            ("Enter", |_, d| press(d, slint::platform::Key::Return)),
+            ("Escape", |_, d| press(d, slint::platform::Key::Escape)),
+            ("close", |_, d| d.window().dispatch_event(slint::platform::WindowEvent::CloseRequested)),
+            ("Quit", |r, _| {
+                connect_quit(&r.f.window, &r.f.state, &r.removal);
+                r.f.window.invoke_quit();
+            }),
+            ("main window close", |r, _| {
+                connect_close(&r.f.window, &r.f.state, &r.removal);
+                r.f.window.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
+            }),
+        ]
+    }
+
+    #[test]
+    fn each_way_out_of_the_confirmation_keeps_the_source_and_ends_the_removal() {
+        for (name, leave) in ways_out() {
+            let mut r = removal_fixture();
+            r.mark_read("r1");
+            let dialog = r.open();
+            assert!(r.removing(), "{name}: set when the confirmation opens");
+
+            leave(&r, &dialog);
+
+            assert!(!dialog.window().is_visible(), "{name}");
+            assert!(r.removal.open.borrow().is_none(), "{name}");
+            assert!(r.has_source() && !r.removing(), "{name}");
+            assert_eq!((r.pending(), r.sent().len(), r.cancels), (1, 0, 0), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_removal_of_a_feed_replaces_the_confirmation_and_ends_it() {
+        let r = removal_fixture();
+        let dialog = r.open();
+        let feed = r.f.state.borrow().store.insert_feed("https://a.example/feed", None).unwrap();
+        r.f.state.borrow_mut().reload_sidebar();
+
+        r.f.window.invoke_remove_feed(feed as i32);
+
+        assert!(!dialog.window().is_visible());
+        assert!(r.removal.open.borrow().is_none());
+        assert!(r.f.removal.borrow().is_some());
+        assert!(!r.removing());
+
+        let second = r.open();
+        assert!(second.window().is_visible());
+        assert!(r.f.removal.borrow().is_none(), "the feed dialog goes");
+    }
+
+    #[test]
+    fn a_start_of_the_app_ends_a_removal_that_stayed_open() {
+        let r = removal_fixture();
+        r.open();
+        assert!(r.removing());
+
+        open_store(&r.database.path().join("test.db")).unwrap();
+
+        assert!(!r.removing());
+    }
+
+    #[test]
+    fn remove_with_no_pending_mark_deletes_at_once() {
+        let mut r = removal_fixture();
+        let dialog = r.open();
+
+        press_button(&dialog, "Remove");
+
+        assert!(!r.has_source());
+        assert!(!dialog.window().is_visible());
+        assert!(r.removal.open.borrow().is_none());
+        assert_eq!((r.sent().len(), r.cancels), (0, 0));
+        assert!(r.f.window.get_add_account_action().enabled);
+    }
+
+    #[test]
+    fn remove_checks_the_marks_again_and_sends_them_before_the_delete() {
+        let mut r = removal_fixture();
+        let dialog = r.open();
+        r.mark_read("r1");
+        r.mark_read("r2");
+        r.star("r2");
+
+        press_button(&dialog, "Remove");
+
+        let (generation, mark, ids) = r.request();
+        assert_eq!((mark, ids), (Mark::Read(true), vec![101, 102]));
+        assert!(r.has_source() && r.removing());
+        assert!(dialog.window().is_visible());
+        assert!(has_text(&dialog, SENDING_TEXT) && has_text(&dialog, "Sending 3 marks…"));
+        let progress = element(&dialog, AccessibleRole::Text, "Sending 3 marks…");
+        assert_eq!(progress.accessible_live_region(), Some(i_slint_backend_testing::AccessibleLiveness::Polite));
+        assert!(!has_text(&dialog, CONFIRM_TEXT));
+        assert_eq!(buttons_of(&dialog), ["Cancel"]);
+        assert!(dialog.get_dismiss_has_focus());
+
+        r.answer(generation, Ok(()));
+        let (generation, mark, ids) = r.request();
+        assert_eq!((mark, ids), (Mark::Starred(true), vec![102]));
+        assert!(has_text(&dialog, "Sending 3 marks…"));
+        assert!(r.has_source());
+        assert_eq!(r.pending(), 1);
+
+        r.answer(generation, Ok(()));
+        assert!(!r.has_source());
+        assert!(!dialog.window().is_visible());
+        assert!(r.removal.open.borrow().is_none());
+        assert!(!r.f.state.borrow().removal_sending);
+        assert_eq!(r.sent().len(), 0);
+    }
+
+    #[test]
+    fn an_answer_on_the_reply_channel_of_a_request_reaches_the_dialog() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let Ok(AccountCommand::SendMarks { generation, reply, .. }) = r.commands.try_recv() else {
+            panic!("no request");
+        };
+        let answers = r.replies.take().unwrap();
+        let mut pump = std::pin::pin!(connect_marks_sent(&r.f.window, &r.f.state, &r.removal, answers));
+
+        // The test fails below when no one listens.
+        reply.send(MarksSent { generation, result: Ok(()) }).ok();
+        let polled = pump.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+
+        assert!(polled.is_pending());
+        assert!(!r.has_source());
+        assert!(!dialog.window().is_visible());
+    }
+
+    #[test]
+    fn a_mark_made_during_the_send_goes_out_before_the_delete() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        assert!(has_text(&dialog, "Sending 1 mark…"));
+        r.mark_read("r2");
+
+        r.answer(generation, Ok(()));
+
+        assert!(r.has_source());
+        let (generation, mark, ids) = r.request();
+        assert_eq!((mark, ids), (Mark::Read(true), vec![102]));
+        assert!(has_text(&dialog, "Sending 1 more mark…"));
+        r.answer(generation, Ok(()));
+        assert!(!r.has_source());
+    }
+
+    #[test]
+    fn the_progress_counts_the_later_marks_once_the_first_ones_are_sent() {
+        let keys = |ids: &[i64]| ids.iter().map(|&id| (id, false)).collect::<HashSet<MarkKey>>();
+        let send = MarkSend { first: keys(&[1, 2]), seen: keys(&[1, 2]), sent: keys(&[1]), batch: None };
+        assert_eq!(send.progress(&keys(&[2, 3])), "Sending 2 marks…");
+        assert_eq!(send.progress(&keys(&[3, 4])), "Sending 2 more marks…");
+        assert_eq!(send.progress(&keys(&[1])), "Sending 1 more mark…", "a sent mark that changed again");
+    }
+
+    #[test]
+    fn each_way_out_of_the_send_keeps_the_source_and_the_unsent_marks() {
+        for (name, leave) in ways_out() {
+            let mut r = removal_fixture();
+            r.mark_read("r1");
+            r.star("r2");
+            let dialog = r.open();
+            press_button(&dialog, "Remove");
+            let (generation, ..) = r.request();
+            r.answer(generation, Ok(()));
+            let (generation, ..) = r.request();
+
+            leave(&r, &dialog);
+
+            assert!(!dialog.window().is_visible(), "{name}");
+            assert!(r.has_source() && !r.removing(), "{name}");
+            assert_eq!(r.pending(), 1, "{name}: the sent mark stays sent");
+            assert!(!r.f.state.borrow().removal_sending, "{name}");
+            assert_eq!((r.sent().len(), r.cancels), (0, 1), "{name}");
+            r.answer(generation, Ok(()));
+            i_slint_backend_testing::mock_elapsed_time(20_000);
+            assert!(r.has_source(), "{name}: a late answer and the time limit do nothing");
+            assert_eq!(r.pending(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_running_send_disables_the_removals_and_keeps_its_dialog() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let local = r.f.state.borrow().store.insert_feed("https://a.example/feed", None).unwrap();
+        r.f.state.borrow_mut().reload_sidebar();
+        connect_selection(&r.f.window, &r.f.state);
+        r.f.window.invoke_feed_selected(local as i32);
+        assert!(r.f.window.get_remove_feed_action().enabled);
+        let dialog = r.open();
+
+        press_button(&dialog, "Remove");
+        r.request();
+
+        assert!(!r.f.window.get_remove_feed_action().enabled);
+        r.f.window.invoke_source_selected(r.remote.source as i32);
+        assert!(!r.f.window.get_remove_source_action().enabled);
+        r.f.window.invoke_remove_feed(local as i32);
+        r.f.window.invoke_remove_source(r.remote.source as i32);
+        assert!(r.f.removal.borrow().is_none(), "no second dialog");
+        assert!(dialog.window().is_visible() && has_text(&dialog, "Sending 1 mark…"));
+        assert_eq!((r.sent().len(), r.cancels), (0, 0));
+
+        press_button(&dialog, "Cancel");
+        assert!(r.f.window.get_remove_source_action().enabled);
+    }
+
+    #[test]
+    fn the_context_menus_disable_the_removals_while_a_send_runs() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let second = second_source(&s);
+        s.reload_sidebar();
+        let fixture = context_fixture(s);
+        fixture.state.borrow_mut().removal_sending = true;
+        ui_state::refresh(&fixture.window, &fixture.state.borrow());
+
+        open_feed_menu(&fixture, w.a);
+        assert_eq!(
+            open_menu_entries(&fixture.window),
+            [("Remove Feed".to_string(), false), ("Move to Folder".to_string(), true)]
+        );
+        crate::ui_test::close_menu(&fixture.window);
+        let row = fixture.state.borrow().sidebar_row(SidebarKind::Source, second as i32, second as i32).unwrap();
+        feed_row_area(&fixture.window, row).mock_single_click(slint::platform::PointerEventButton::Right);
+        assert_eq!(open_menu_entries(&fixture.window), [("Remove Source".to_string(), false)]);
+    }
+
+    const REMOVED: &str = "The source is removed from R2S2. The server keeps the old state of these articles.";
+    const REMOVED_ONE: &str = "The source is removed from R2S2. The server keeps the old state of this article.";
+
+    /// A dialog that shows the failure of a send of two marks, with one of them taken.
+    fn failed_send(error: FreshRssError) -> (RemovalFixture, RemoveAccountDialog) {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        r.star("r2");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.answer(generation, Ok(()));
+        let (generation, ..) = r.request();
+        r.answer(generation, Err(error));
+        (r, dialog)
+    }
+
+    #[test]
+    fn a_failed_send_removes_the_source_and_says_why() {
+        use FreshRssError::*;
+        for (error, cause) in [
+            (SignInRefused, "The server refused the sign-in."),
+            (Unreachable, "R2S2 could not reach the server."),
+            (ServerStatus(503), "The server answered with error 503."),
+            (NotFreshRss, "The server did not answer as FreshRSS."),
+            (Certificate, "R2S2 cannot trust the certificate of the server."),
+        ] {
+            let (mut r, dialog) = failed_send(error);
+
+            assert!(!r.has_source(), "{cause}");
+            assert!(dialog.window().is_visible(), "{cause}");
+            for text in ["1 of 2 marks was not sent", cause, REMOVED_ONE] {
+                assert!(has_text(&dialog, text), "no {text:?} in {:?}", labels_of(&dialog));
+            }
+            assert!(!has_text(&dialog, SENDING_TEXT), "{cause}");
+            assert_eq!(buttons_of(&dialog), ["Done"], "{cause}");
+            assert!(dialog.get_dismiss_has_focus(), "{cause}");
+            assert!(!r.f.state.borrow().removal_sending, "{cause}");
+            assert_eq!((r.sent().len(), r.cancels), (0, 1), "{cause}");
+        }
+    }
+
+    #[test]
+    fn a_send_with_no_mark_taken_counts_all_its_marks() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        r.mark_read("r2");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.star("r1");
+
+        r.answer(generation, Err(FreshRssError::Unreachable));
+
+        assert!(has_text(&dialog, "3 marks were not sent"), "{:?}", labels_of(&dialog));
+        assert!(has_text(&dialog, REMOVED));
+    }
+
+    type Leave = fn(&RemoveAccountDialog);
+
+    #[test]
+    fn done_enter_escape_and_close_end_a_failed_send() {
+        let ways: [(&str, Leave); 4] = [
+            ("Done", |d| press_button(d, "Done")),
+            ("Enter", |d| press(d, slint::platform::Key::Return)),
+            ("Escape", |d| press(d, slint::platform::Key::Escape)),
+            ("close", |d| d.window().dispatch_event(slint::platform::WindowEvent::CloseRequested)),
+        ];
+        for (name, leave) in ways {
+            let (r, dialog) = failed_send(FreshRssError::Unreachable);
+
+            leave(&dialog);
+
+            assert!(!dialog.window().is_visible(), "{name}");
+            assert!(r.removal.open.borrow().is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_failed_report_gives_its_whole_text_to_the_button_that_has_the_focus() {
+        let (_r, dialog) = failed_send(FreshRssError::Unreachable);
+
+        let done = element(&dialog, AccessibleRole::Button, "Done");
+
+        assert_eq!(
+            done.accessible_description().unwrap_or_default(),
+            format!("1 of 2 marks was not sent. R2S2 could not reach the server. {REMOVED_ONE}")
+        );
+    }
+
+    #[test]
+    fn another_removal_leaves_the_report_of_a_failed_send_open() {
+        let (r, report) = failed_send(FreshRssError::Unreachable);
+        let local = r.f.state.borrow().store.insert_feed("https://a.example/feed", None).unwrap();
+        r.f.state.borrow_mut().reload_sidebar();
+
+        r.f.window.invoke_remove_feed(local as i32);
+
+        assert!(report.window().is_visible());
+        let feed_dialog = r.f.removal.borrow().as_ref().expect("the feed dialog opens").clone_strong();
+
+        add_account(&r.f);
+        let source = r.f.state.borrow().account().unwrap().source_id;
+        r.f.window.invoke_remove_source(source as i32);
+        let next = r.removal.open.borrow().as_ref().expect("the dialog opens").dialog.clone_strong();
+        assert!(report.window().is_visible() && !feed_dialog.window().is_visible());
+
+        press_button(&report, "Done");
+
+        assert!(!report.window().is_visible());
+        assert!(next.window().is_visible());
+    }
+
+    #[test]
+    fn quit_and_a_main_window_close_end_the_report_of_a_failed_send() {
+        for (name, leave) in ways_out().into_iter().filter(|(name, _)| ["Quit", "main window close"].contains(name)) {
+            let (r, report) = failed_send(FreshRssError::Unreachable);
+
+            leave(&r, &report);
+
+            assert!(!report.window().is_visible(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_main_window_close_ends_each_report_of_a_failed_send() {
+        let (mut r, first) = failed_send(FreshRssError::Unreachable);
+        add_account(&r.f);
+        r.sql("UPDATE articles SET remote_id = 201, is_read = 1, read_pending = 1 WHERE guid = 'r1'");
+        let source = r.f.state.borrow().account().unwrap().source_id;
+        r.f.window.invoke_remove_source(source as i32);
+        let second = r.removal.open.borrow().as_ref().expect("the dialog opens").dialog.clone_strong();
+        press_button(&second, "Remove");
+        let (generation, ..) = r.request();
+        r.answer(generation, Err(FreshRssError::Unreachable));
+        assert!(first.window().is_visible() && second.window().is_visible());
+
+        connect_close(&r.f.window, &r.f.state, &r.removal);
+        r.f.window.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
+
+        assert!(!first.window().is_visible() && !second.window().is_visible());
+    }
+
+    const NO_DELETE: &str = "CREATE TRIGGER fail BEFORE DELETE ON sources BEGIN SELECT RAISE(ABORT, 'no'); END";
+
+    #[test]
+    fn a_remove_with_no_mark_that_cannot_delete_keeps_the_source() {
+        let mut r = removal_fixture();
+        let dialog = r.open();
+        r.sql(NO_DELETE);
+
+        press_button(&dialog, "Remove");
+
+        assert!(r.has_source() && !r.removing());
+        assert!(!dialog.window().is_visible());
+        assert_eq!((r.sent().len(), r.cancels, r.syncs()), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_good_send_that_cannot_delete_keeps_the_source_and_asks_for_a_sync() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.sql(NO_DELETE);
+
+        r.answer(generation, Ok(()));
+
+        assert!(r.has_source() && !r.removing());
+        assert!(!dialog.window().is_visible());
+        assert!(!r.f.state.borrow().removal_sending);
+        assert_eq!((r.pending(), r.sent().len(), r.cancels, r.syncs()), (0, 0, 1, 1));
+    }
+
+    #[test]
+    fn a_send_that_cannot_clear_a_taken_mark_keeps_the_source() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.sql("CREATE TRIGGER fail BEFORE UPDATE OF read_pending ON articles BEGIN SELECT RAISE(ABORT, 'no'); END");
+
+        r.answer(generation, Ok(()));
+
+        assert!(r.has_source() && !r.removing());
+        assert!(!dialog.window().is_visible());
+        assert!(!r.f.state.borrow().removal_sending);
+        assert_eq!((r.pending(), r.sent().len(), r.cancels), (1, 0, 1));
+    }
+
+    #[test]
+    fn a_failed_send_that_cannot_delete_keeps_the_source() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.sql(NO_DELETE);
+
+        r.answer(generation, Err(FreshRssError::Unreachable));
+
+        assert!(r.has_source() && !r.removing());
+        assert!(!dialog.window().is_visible());
+        assert!(r.removal.reports.borrow().is_empty());
+        assert!(!r.f.state.borrow().removal_sending);
+        assert_eq!((r.pending(), r.sent().len(), r.cancels), (1, 0, 1));
+    }
+
+    #[test]
+    fn a_failed_send_with_no_mark_left_closes_as_a_good_one() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        // As a sync does that sent the mark first.
+        r.sql("UPDATE articles SET read_pending = 0");
+
+        r.answer(generation, Err(FreshRssError::Unreachable));
+
+        assert!(!r.has_source());
+        assert!(!dialog.window().is_visible());
+        assert!(r.removal.open.borrow().is_none() && r.removal.reports.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_whole_send_stops_after_10_seconds() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        r.star("r2");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        i_slint_backend_testing::mock_elapsed_time(6_000);
+        r.answer(generation, Ok(()));
+        let (generation, ..) = r.request();
+
+        i_slint_backend_testing::mock_elapsed_time(3_900);
+        assert!(r.has_source(), "9.9 seconds after the start");
+        i_slint_backend_testing::mock_elapsed_time(100);
+
+        assert!(!r.has_source());
+        assert!(has_text(&dialog, "1 of 2 marks was not sent"), "{:?}", labels_of(&dialog));
+        assert!(has_text(&dialog, "The send did not finish in 10 seconds."));
+        assert_eq!(buttons_of(&dialog), ["Done"]);
+        assert_eq!((r.sent().len(), r.cancels), (0, 1));
+        r.answer(generation, Ok(()));
+        assert!(has_text(&dialog, "The send did not finish in 10 seconds."));
+    }
+
+    #[test]
+    fn remove_from_the_keyboard_leaves_the_focus_on_cancel() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press(&dialog, slint::platform::Key::Tab);
+        assert!(!dialog.get_dismiss_has_focus(), "Tab moves to Remove");
+
+        press(&dialog, slint::platform::Key::Return);
+
+        r.request();
+        assert!(dialog.get_dismiss_has_focus());
+        press(&dialog, slint::platform::Key::Escape);
+        assert!(!dialog.window().is_visible());
+    }
+
+    #[test]
+    fn an_answer_to_an_earlier_send_does_not_count_for_the_next_one() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let first = r.open();
+        press_button(&first, "Remove");
+        let (earlier, ..) = r.request();
+        press_button(&first, "Cancel");
+        let second = r.open();
+        press_button(&second, "Remove");
+        r.request();
+
+        r.answer(earlier, Ok(()));
+
+        assert!(r.has_source());
+        assert_eq!(r.pending(), 1);
+        assert_eq!(r.sent().len(), 0);
+    }
+
+    #[test]
+    fn a_send_that_cannot_read_the_marks_that_are_left_keeps_the_source() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.sql("ALTER TABLE articles RENAME COLUMN read_pending TO unreadable");
+
+        r.answer(generation, Err(FreshRssError::Unreachable));
+
+        r.sql("ALTER TABLE articles RENAME COLUMN unreadable TO read_pending");
+        assert!(r.has_source() && !r.removing());
+        assert_eq!(r.pending(), 1);
+        assert!(!dialog.window().is_visible());
+        assert!(!r.f.state.borrow().removal_sending);
+        assert_eq!((r.sent().len(), r.cancels), (0, 1));
+    }
+
+    #[test]
+    fn a_stopped_send_that_had_marks_taken_asks_for_a_freshrss_sync() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        r.star("r2");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        r.request();
+        press_button(&dialog, "Cancel");
+        assert_eq!(r.syncs(), 0, "no mark was taken");
+
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.sent().pop().expect("a request");
+        r.answer(generation, Ok(()));
+        assert_eq!(r.syncs(), 0, "not while it sends");
+        press_button(&dialog, "Cancel");
+        assert_eq!(r.syncs(), 1);
+    }
+
+    #[test]
+    fn a_send_that_removes_the_source_asks_for_no_sync() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+
+        r.answer(generation, Ok(()));
+
+        assert!(!r.has_source());
+        assert_eq!(r.syncs(), 0);
+    }
+
+    #[test]
+    fn a_batch_of_the_send_does_not_cancel_a_drag_in_the_sidebar() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        r.star("r2");
+        let local = r.f.state.borrow().store.insert_feed("https://a.example/feed", None).unwrap();
+        r.f.state.borrow_mut().reload_sidebar();
+        r.f.window.set_feed_items(ModelRc::from(r.f.state.borrow().feed_model.clone()));
+        ui_state::refresh(&r.f.window, &r.f.state.borrow());
+        let dialog = r.open();
+        let row = row_of_feed(&r.f.state.borrow(), local);
+        let (x, y) = row_point(&r.f.window, row);
+        crate::ui_test::start_drag(&r.f.window, x, y);
+        assert_eq!(dragged_feed(&r.f.window), local as i32);
+
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        assert_eq!(dragged_feed(&r.f.window), local as i32, "after Remove");
+        r.answer(generation, Ok(()));
+        r.request();
+
+        assert_eq!(dragged_feed(&r.f.window), local as i32, "after a batch");
+    }
+
+    #[test]
+    fn the_heading_of_a_failed_send_counts_the_marks_that_are_left() {
+        assert_eq!(failed_heading(3, 3), "3 marks were not sent");
+        assert_eq!(failed_heading(2, 3), "2 of 3 marks were not sent");
+        assert_eq!(failed_heading(1, 3), "1 of 3 marks was not sent");
+        assert_eq!(failed_heading(1, 1), "1 mark was not sent");
     }
 }

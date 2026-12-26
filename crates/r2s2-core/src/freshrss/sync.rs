@@ -85,16 +85,37 @@ async fn send_marks<A: FreshRssApi>(store: &SqliteStore, api: &A, account: &Fres
         return Ok(());
     }
     let token = api.edit_token(account).await?;
-    for mark in [Mark::Read(true), Mark::Read(false), Mark::Starred(true), Mark::Starred(false)] {
-        let of_mark: Vec<(i64, i64)> =
-            marks.iter().filter(|(m, _, _)| *m == mark).map(|&(_, id, remote)| (id, remote)).collect();
-        for batch in of_mark.chunks(MARKS_PER_REQUEST) {
-            let remote: Vec<i64> = batch.iter().map(|&(_, remote)| remote).collect();
-            api.edit_tag(account, &token, &remote, mark).await?;
-            store.immediate(|conn| batch.iter().try_for_each(|&(id, _)| queries::clear_pending(conn, mark, id)))?;
-        }
+    for batch in mark_batches(&marks) {
+        api.edit_tag(account, &token, &batch.remote_ids, batch.mark).await?;
+        store.clear_pending_marks(batch.mark, &batch.article_ids)?;
     }
     Ok(())
+}
+
+/// The pending marks that one request sends.
+#[derive(Debug, PartialEq)]
+pub struct MarkBatch {
+    pub mark: Mark,
+    pub article_ids: Vec<i64>,
+    /// The server ids of the same articles.
+    pub remote_ids: Vec<i64>,
+}
+
+/// Group pending marks by the change, in batches of one request each.
+pub fn mark_batches(marks: &[(Mark, i64, i64)]) -> impl Iterator<Item = MarkBatch> + '_ {
+    [Mark::Read(true), Mark::Read(false), Mark::Starred(true), Mark::Starred(false)].into_iter().flat_map(|mark| {
+        let of_mark: Vec<(i64, i64)> =
+            marks.iter().filter(|(m, _, _)| *m == mark).map(|&(_, id, remote)| (id, remote)).collect();
+        let batches: Vec<MarkBatch> = of_mark
+            .chunks(MARKS_PER_REQUEST)
+            .map(|batch| MarkBatch {
+                mark,
+                article_ids: batch.iter().map(|&(id, _)| id).collect(),
+                remote_ids: batch.iter().map(|&(_, remote)| remote).collect(),
+            })
+            .collect();
+        batches
+    })
 }
 
 async fn read_server<A: FreshRssApi>(
@@ -954,6 +975,18 @@ mod tests {
 
         assert_eq!(cause(run(&store, &api).await), FreshRssError::EmptyFeedList);
         assert_eq!((feeds(&store), articles(&store)), before);
+    }
+
+    #[test]
+    fn mark_batches_group_by_change_and_hold_one_request_each() {
+        let mut marks: Vec<(Mark, i64, i64)> = (1..=101).map(|id| (Mark::Read(true), id, id + 1000)).collect();
+        marks.push((Mark::Starred(false), 7, 1007));
+
+        let batches: Vec<MarkBatch> = mark_batches(&marks).collect();
+
+        let sizes: Vec<_> = batches.iter().map(|b| (b.mark, b.article_ids.len(), b.remote_ids.len())).collect();
+        assert_eq!(sizes, [(Mark::Read(true), 100, 100), (Mark::Read(true), 1, 1), (Mark::Starred(false), 1, 1)]);
+        assert_eq!((batches[1].article_ids[0], batches[1].remote_ids[0]), (101, 1101));
     }
 
     #[tokio::test]

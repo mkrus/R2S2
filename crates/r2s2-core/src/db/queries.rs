@@ -169,6 +169,18 @@ pub(crate) fn pending_marks(conn: &Connection) -> anyhow::Result<Vec<(Mark, i64,
     Ok(marks)
 }
 
+/// Set or clear the column that says a removal of the source is open.
+pub(crate) fn set_removing(conn: &Connection, source_id: i64, removing: bool) -> anyhow::Result<()> {
+    conn.execute("UPDATE freshrss_accounts SET removing = ?2 WHERE source_id = ?1", params![source_id, removing])
+        .context("set_removing")?;
+    Ok(())
+}
+
+pub(crate) fn clear_removing(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute("UPDATE freshrss_accounts SET removing = 0 WHERE removing <> 0", []).context("clear_removing")?;
+    Ok(())
+}
+
 /// Clear the pending flag of a mark that the server took, while the article still has the sent value.
 pub(crate) fn clear_pending(conn: &Connection, mark: Mark, article_id: i64) -> anyhow::Result<()> {
     let (flag, state, value) = match mark {
@@ -1589,6 +1601,50 @@ mod tests {
         assert!(store.delete_source(source).is_err());
 
         assert_eq!((urls(store.get_feeds().unwrap()), store.get_folders().unwrap().len()), before);
+    }
+
+    #[test]
+    fn a_mark_of_another_connection_stops_the_delete_of_the_source() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("r2s2.db");
+        let store = crate::db::SqliteStore::open(&path).unwrap();
+        let source = store.add_freshrss_account("https://rss.example.com", "u", "t").unwrap();
+        let feed = store.insert_feed_in_source("https://remote.example/feed", None, source).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute(
+                "INSERT INTO articles (feed_id, guid, title, remote_id, is_read, read_pending) VALUES (?1, 'g', 't', 7, 1, 1)",
+                [feed],
+            )
+            .unwrap();
+
+        let marks = store.delete_source_unless_pending(source).unwrap();
+
+        assert_eq!(marks.iter().map(|&(mark, _, remote)| (mark, remote)).collect::<Vec<_>>(), [(Mark::Read(true), 7)]);
+        assert!(store.get_freshrss_account().unwrap().is_some());
+        assert_eq!(store.get_feeds().unwrap().len(), 1);
+
+        store.clear_pending_marks(Mark::Read(true), &[marks[0].1]).unwrap();
+        assert_eq!(store.delete_source_unless_pending(source).unwrap(), []);
+        assert!(store.get_freshrss_account().unwrap().is_none());
+        assert!(store.get_feeds().unwrap().is_empty());
+    }
+
+    #[test]
+    fn removing_is_set_on_the_account_and_cleared() {
+        let store = crate::db::SqliteStore::open_in_memory().unwrap();
+        let source = store.add_freshrss_account("https://rss.example.com", "u", "t").unwrap();
+        let removing = || -> bool {
+            store.connection().query_row("SELECT removing FROM freshrss_accounts", [], |r| r.get(0)).unwrap()
+        };
+
+        store.set_removing(source, true).unwrap();
+        assert!(removing());
+        store.set_removing(source, false).unwrap();
+        assert!(!removing());
+        store.set_removing(source, true).unwrap();
+        store.clear_removing().unwrap();
+        assert!(!removing());
     }
 
     /// The pending marks, as the mark and the server id.

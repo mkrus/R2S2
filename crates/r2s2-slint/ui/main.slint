@@ -7,6 +7,7 @@ import { Toolbar } from "toolbar.slint";
 export { AddFeedDialog } from "add_feed_dialog.slint";
 export { RenameFolderDialog } from "rename_folder_dialog.slint";
 export { ConfirmRemoveDialog } from "confirm_remove_dialog.slint";
+export { RemoveAccountDialog, RemoveStep } from "remove_account_dialog.slint";
 export { MessageDialog } from "message_dialog.slint";
 export { AddAccountDialog } from "add_account_dialog.slint";
 export { ApiPasswordDialog } from "api_password_dialog.slint";
@@ -255,6 +256,8 @@ export component AppWindow inherits Window {
     in property <int> move-current-folder: -2;
     in property <ActionState> rename-folder-action;
     in property <ActionState> remove-source-action;
+    // True while the send before a Remove Source runs, which blocks each other removal.
+    in property <bool> removal-sending;
     in property <ActionState> refresh-all-action;
     in property <ActionState> refresh-feed-action;
     in property <ActionState> unread-filter-action;
@@ -766,6 +769,7 @@ export component AppWindow inherits Window {
                         header-detail: root.sidebar-header-detail;
                         placeholder: root.sidebar-placeholder;
                         sync-message: root.sync-message;
+                        removal-sending: root.removal-sending;
                         feed-selected(id) => {
                             root.select-feed-row(id);
                         }

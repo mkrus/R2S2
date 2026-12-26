@@ -164,6 +164,7 @@ pub fn refresh(window: &AppWindow, state: &AppState) {
     window.set_last_unread_row(state.last_unread_row());
     window.set_article_feed_name(state.open_feed_name().into());
     window.set_sync_message(state.sync_message());
+    window.set_removal_sending(state.removal_sending);
 }
 
 #[cfg(test)]
@@ -200,6 +201,7 @@ mod tests {
             local_has_feed: false,
             has_account: false,
             selection_in_freshrss: false,
+            removal_sending: false,
         };
         apply(&window, &ui(inputs.clone()));
         assert!(window.get_sync_running());
@@ -229,6 +231,7 @@ mod tests {
                 local_has_feed: false,
                 has_account: false,
                 selection_in_freshrss: false,
+                removal_sending: false,
             }),
         );
 
@@ -261,6 +264,7 @@ mod tests {
             local_has_feed: false,
             has_account: false,
             selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -288,6 +292,7 @@ mod tests {
             local_has_feed: false,
             has_account: false,
             selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         apply(&window, &ui(inputs(Some(3))));
@@ -315,6 +320,7 @@ mod tests {
             local_has_feed: false,
             has_account: false,
             selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -342,6 +348,7 @@ mod tests {
             local_has_feed: false,
             has_account: false,
             selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -369,6 +376,7 @@ mod tests {
             local_has_feed: false,
             has_account: false,
             selection_in_freshrss: false,
+            removal_sending: false,
         };
         assert!(!window.get_unread_only());
 
@@ -419,6 +427,7 @@ mod tests {
             local_has_feed: false,
             has_account: false,
             selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         assert_eq!(
@@ -449,6 +458,7 @@ mod tests {
             local_has_feed: false,
             has_account: false,
             selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         apply(&window, &ui(inputs));

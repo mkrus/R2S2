@@ -8,6 +8,7 @@ use anyhow::Context;
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
+use crate::freshrss::api::Mark;
 use crate::model::{Article, Feed, Folder, FreshRssAccount, Source, SourceKind};
 use crate::store::FeedMetaUpdate;
 
@@ -58,6 +59,39 @@ impl SqliteStore {
         let tx = self.conn.unchecked_transaction().context("begin delete_source")?;
         queries::delete_source(&tx, source_id)?;
         tx.commit().context("commit delete_source")
+    }
+
+    /// Delete a source as `delete_source` does, but only while no mark is pending.
+    /// Returns the pending marks, and deletes nothing when there are some.
+    /// The check and the delete are one transaction, so that no mark gets in between.
+    pub fn delete_source_unless_pending(&self, source_id: i64) -> anyhow::Result<Vec<(Mark, i64, i64)>> {
+        self.immediate(|conn| {
+            let marks = queries::pending_marks(conn)?;
+            if marks.is_empty() {
+                queries::delete_source(conn, source_id)?;
+            }
+            Ok(marks)
+        })
+    }
+
+    /// Each pending mark, as the mark, the article id and the server id.
+    pub fn pending_marks(&self) -> anyhow::Result<Vec<(Mark, i64, i64)>> {
+        queries::pending_marks(&self.conn)
+    }
+
+    /// Clear the pending flag of the marks that the server took.
+    pub fn clear_pending_marks(&self, mark: Mark, article_ids: &[i64]) -> anyhow::Result<()> {
+        self.immediate(|conn| article_ids.iter().try_for_each(|&id| queries::clear_pending(conn, mark, id)))
+    }
+
+    /// Say whether a removal of the FreshRSS source is open.
+    pub fn set_removing(&self, source_id: i64, removing: bool) -> anyhow::Result<()> {
+        queries::set_removing(&self.conn, source_id, removing)
+    }
+
+    /// End each open removal.
+    pub fn clear_removing(&self) -> anyhow::Result<()> {
+        queries::clear_removing(&self.conn)
     }
 
     pub fn set_source_expanded(&self, source_id: i64, expanded: bool) -> anyhow::Result<()> {
