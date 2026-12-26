@@ -5,7 +5,7 @@ Usage: fake-api.py <OPML file> <OPML file to write> <file that gets the port>
 
 With an OPML file, it writes a copy whose feeds are on this server, so the probe reaches no other host.
 A JSON file gives the feeds and their articles for the link comparison, as a list of
-`{"url": ..., "articles": [[link, publish time], ...]}`.
+`{"url": ..., "title": ..., "articles": [[link, publish time], ...]}`.
 No article of it is read or starred.
 """
 import json
@@ -26,12 +26,14 @@ STARRED = "user/-/state/com.google/starred"
 API = "/api/greader.php"
 
 urls = []
+titles = {}
 now = int(time.time())
 items = {}
 if sys.argv[1].endswith(".json"):
     with open(sys.argv[1]) as source:
         for feed, data in enumerate(json.load(source), 1):
             urls.append(data["url"])
+            titles[data["url"]] = data["title"]
             for number, (link, published) in enumerate(data["articles"]):
                 items[now * 1000000 + feed * 100000 + number] = {
                     "feed": feed, "read": False, "star": False,
@@ -116,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"tags": [{"id": "user/-/label/Uncategorized"}]})
         if call == "subscription/list":
             return self.reply({"subscriptions": [
-                {"id": "feed/%d" % number, "url": url, "title": "t",
+                {"id": "feed/%d" % number, "url": url, "title": titles.get(url, "t"),
                  "categories": [{"id": "user/%s/label/C" % USER, "label": "C"}]}
                 for number, url in enumerate(urls, 1)]})
         if call == "stream/items/ids":

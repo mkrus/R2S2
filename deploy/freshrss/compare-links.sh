@@ -30,6 +30,21 @@ API = "/api/greader.php"
 READ = "user/-/state/com.google/read"
 # The kinds of near miss, in the order in which one is picked.
 KINDS = ["scheme", "trailing slash", "query", "relative link", "other"]
+# Why a Local feed has no server feed of the same URL.
+CLASSES = [
+    "Same title, URL differs by scheme only",
+    "Same title, URL differs by trailing slash only",
+    "Same title, URL differs by www only",
+    "Same title, URL differs by the letter case of the scheme or host only",
+    "Same title, URL differs by a mix of those",
+    "Same title, another path or query on the same host",
+    "Same title, another host",
+    "No server feed with that title",
+    "A title that two server feeds or two Local feeds share",
+]
+SCHEME, SLASH, WWW, CASE, MIX, PATH, HOST, NO_TITLE, SHARED = CLASSES
+# FreshRSS sends these marks in place of the ASCII ones in a title.
+WIDE = str.maketrans("\uff06\uff1c\uff1e\u2019\uff02\uff3e\uff1f\uff3c\uff0f\uff0c\uff1b", "&<>'\"^?\\/,;")
 
 answers = os.fdopen(3)
 base = login = ""
@@ -82,7 +97,7 @@ def check_results():
 
 
 def local_feeds():
-    """The number, the URL and the articles of each Local feed."""
+    """The number, the URL, the title and the articles of each Local feed."""
     if is_real(DATABASE):
         raise Stop("this is the database of the real app: give the one of the test folder")
     full = os.path.realpath(DATABASE)
@@ -94,12 +109,12 @@ def local_feeds():
     if not os.path.exists(full + "-wal"):
         mode += "&immutable=1"
     db = sqlite3.connect("file:" + quote(full) + mode, uri=True)
-    feeds = db.execute("SELECT f.id, f.url FROM feeds f JOIN sources s ON s.id = f.source_id"
+    feeds = db.execute("SELECT f.id, f.url, f.title FROM feeds f JOIN sources s ON s.id = f.source_id"
                        " WHERE s.kind = 'local' ORDER BY f.id").fetchall()
     found = []
-    for number, url in feeds:
+    for number, url, title in feeds:
         rows = db.execute("SELECT link, published_at FROM articles WHERE feed_id = ?", (number,))
-        found.append((number, url, [(link or "", seconds(date)) for link, date in rows]))
+        found.append((number, url, title, [(link or "", seconds(date)) for link, date in rows]))
     db.close()
     if not found:
         raise Stop("the database has no Local feed: copy the data folder into the test folder first")
@@ -224,6 +239,61 @@ def kind(local, server):
     return "other"
 
 
+def plain_title(title):
+    """A title in the form in which a Local and a server title compare."""
+    return " ".join((title or "").translate(WIDE).split())
+
+
+def url_class(local, server):
+    """How the URL of a Local feed differs from that of the server feed with its title."""
+    parts = []
+    for url in (local, server):
+        found = re.match(r"(?i)(https?)://([^/?#]*)([^?#]*)(.*)", url, re.DOTALL)
+        if not found:
+            return HOST
+        scheme, host, path, rest = found.groups()
+        prefix = host[:4] if host[:4].lower() == "www." else ""
+        parts.append((scheme, prefix, host[len(prefix):], path, rest))
+    (scheme, www, host, path, rest), (scheme2, www2, host2, path2, rest2) = parts
+    if host.lower() != host2.lower():
+        return HOST
+    if path.rstrip("/") != path2.rstrip("/") or rest != rest2:
+        return PATH
+    case = (host != host2 or (scheme != scheme2 and scheme.lower() == scheme2.lower())
+            or bool(www and www2 and www != www2))
+    differs = [name for name, there in [(SCHEME, scheme.lower() != scheme2.lower()),
+                                        (SLASH, path != path2),
+                                        (WWW, bool(www) != bool(www2)), (CASE, case)] if there]
+    return differs[0] if len(differs) == 1 else MIX
+
+
+def classify(feeds, subscriptions):
+    """The numbers of the unmatched Local feeds of each class."""
+    listed = {feed["url"] for feed in subscriptions}
+    urls = {}
+    for feed in subscriptions:
+        urls.setdefault(plain_title(feed.get("title")), []).append(feed["url"])
+    # The OPML export gives the URL as the title of a feed with no title.
+    feeds = [(number, url, plain_title(url if title is None else title)) for number, url, title, _ in feeds]
+    titles = Counter(title for _, _, title in feeds)
+    found = {name: [] for name in CLASSES}
+    for number, url, title in feeds:
+        if url in listed:
+            continue
+        if not title or title not in urls:
+            name = NO_TITLE
+        elif len(urls[title]) > 1 or titles[title] > 1:
+            name = SHARED
+        else:
+            name = url_class(url, urls[title][0])
+        found[name].append(number)
+    return found
+
+
+def numbers(found):
+    return ", ".join(map(str, found)) or "none"
+
+
 def compare(local, server):
     """The counts of one feed that both have."""
     counts = Counter()
@@ -268,18 +338,20 @@ def main():
     check_results()
     feeds = local_feeds()
     sign_in()
-    listed = {feed["url"]: feed["id"]
-              for feed in api("subscription/list", output="json")["subscriptions"]}
+    subscriptions = api("subscription/list", output="json")["subscriptions"]
+    listed = {feed["url"]: feed["id"] for feed in subscriptions}
     ask("Mark one article as read in the web page, then press Enter. ")
     read = api("stream/items/ids", s=READ, n=1, output="json").get("itemRefs")
 
-    total, sections, missing = Counter(), [], []
-    for number, url, articles in feeds:
+    total, sections, missing, bare = Counter(), [], [], []
+    for number, url, _, articles in feeds:
         if url not in listed:
             missing.append(number)
             continue
         counts = compare(articles, server_articles(listed[url]))
         total.update(counts)
+        if not counts["server"]:
+            bare.append(number)
         sections += ["", "## Feed %d" % number, ""] + shown(counts)
 
     report = [
@@ -291,11 +363,18 @@ def main():
         "## Feeds",
         "",
         "- Local feeds: %d" % len(feeds),
-        "- Local feeds with no article: %d" % sum(1 for feed in feeds if not feed[2]),
+        "- Local feeds with no article: %d" % sum(1 for feed in feeds if not feed[3]),
+        "- Server feeds: %d" % len(subscriptions),
         "- With a server feed of the same URL: %d" % (len(feeds) - len(missing)),
         "- With no server feed of the same URL: %d" % len(missing),
-        "- Their numbers: %s" % (", ".join(map(str, missing)) or "none"),
+        "- Their numbers: %s" % numbers(missing),
+        "- Feeds with a server feed that has no article: %s" % numbers(bare),
         "- The read stream holds an article: %s" % ("yes" if read else "no"),
+        "",
+        "## Why a Local feed has no server feed of the same URL",
+        "",
+    ] + ["- %s: %d, numbers: %s" % (name, len(found), numbers(found))
+         for name, found in classify(feeds, subscriptions).items()] + [
         "",
         "## All feeds with a server feed",
         "",

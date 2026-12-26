@@ -493,12 +493,50 @@ server += [(site + "twice", 2000), ("", 3000),
 many = [(site + "many/%d" % n, 10000 + n) for n in range(1001)]
 feeds = [(3, 1, url("first"), local), (5, 1, url("gone"), [(site + "exact", 1)]),
          (8, 1, url("many"), many), (9, 2, url("freshrss"), []), (10, 1, url("empty"), [])]
+titles = {number: "zqtitle %d" % number for number, _, _, _ in feeds}
+# The Local URL, the server URLs, the Local title and the server title of feeds that do not match.
+base = "https://zqfeed.example/"
+www = "https://www.zqfeed.example/"
+# The marks of a title, and the wide ones that FreshRSS sends for them.
+marks = "zq & < > ' \" ^ ? \\ / , ; end"
+wide = "zq \uff06 \uff1c \uff1e \u2019 \uff02 \uff3e \uff1f \uff3c \uff0f \uff0c \uff1b end"
+unmatched = [
+    (20, "http://zqfeed.example/s", [base + "s"], marks, wide),
+    (21, base + "slash", [base + "slash/"], "zq 21", " zq 21 "),
+    (22, base + "w", [www + "w"], "zq 22", "zq 22"),
+    (23, "http://www.zqfeed.example/m/", [base + "m"], "zq 23", "zq 23"),
+    (24, base + "old", [base + "new"], "zq 24", "zq 24"),
+    (25, "http://zqfeed.example/q?a=1", [base + "q?a=2"], "zq 25", "zq 25"),
+    (26, base + "h", ["https://zqother.example/h"], "zq 26", "zq 26"),
+    (27, base + "n", [], "zq 27", None),
+    (28, base + "two-server", [base + "one", base + "other"], "zq 28", "zq 28"),
+    (29, base + "two-local", [base + "local"], "zq 29", "zq 29"),
+    (30, base + "two-local-also", [], "zq 29", None),
+    (31, base + "no-title", [], None, None),
+    # No Local title: the server has the URL as the title, with wide marks.
+    (32, base + "untitled?a;b", [base + "untitled/?a;b"], None,
+     "https:\uff0f\uff0fzqfeed.example\uff0funtitled\uff1fa\uff1bb"),
+    (33, "HTTPS://zqfeed.example/case", [base + "case"], "zq 33", "zq 33"),
+    (34, "https://WWW.zqfeed.example/case-www", [www + "case-www"], "zq 34", "zq 34"),
+    (35, "https://ZQfeed.example/case-slash", [base + "case-slash/"], "zq 35", "zq 35"),
+    (36, "https://ZQFeed.example/case-host", [base + "case-host"], "zq 36", "zq 36"),
+    # An empty title matches no server feed with an empty title.
+    (37, base + "empty-title", [], "", None),
+]
+for number, address, _, title, _ in unmatched:
+    feeds.append((number, 1, address, []))
+    titles[number] = title
 with open(server_file, "w") as out:
-    json.dump([{"url": url("first"), "articles": server},
-               {"url": url("gone") + "/", "articles": [(site + "exact", 1)]},
-               {"url": url("many"), "articles": many},
-               {"url": url("freshrss"), "articles": []},
-               {"url": url("empty"), "articles": []}], out)
+    served = [(url("first"), "zqtitle 3", server),
+              (url("gone") + "/", "zqtitle 5", [(site + "exact", 1)]),
+              (url("many"), "zqtitle 8", many), (url("freshrss"), "zqtitle 9", []),
+              (url("empty"), "zqtitle 10", [])]
+    served += [(address, title, []) for _, _, addresses, _, title in unmatched
+               for address in addresses]
+    # Server feeds with no title, which no Local feed matches by its title.
+    served += [(base + "untitled", "", []), (base + "untitled-also", "", []), (base + "untitled-third", "", [])]
+    json.dump([{"url": address, "title": title, "articles": articles}
+               for address, title, articles in served], out)
 
 
 # A date can have a fraction of 9 digits.
@@ -520,7 +558,7 @@ db.executescript("""
     PRAGMA wal_checkpoint(TRUNCATE);
 """)
 for number, source, address, articles in feeds:
-    db.execute("INSERT INTO feeds VALUES (?, ?, ?, 'zqtitle')", (number, source, address))
+    db.execute("INSERT INTO feeds VALUES (?, ?, ?, ?)", (number, source, address, titles[number]))
     db.executemany("INSERT INTO articles (feed_id, title, link, published_at)"
                    " VALUES (?, 'zqtitle', ?, ?)",
                    [(number, link, date(published)) for link, published in articles])
@@ -543,12 +581,24 @@ expected = [
     "# Article links in R2S2 and FreshRSS", "",
     "A feed number is the id of the feed in the test database.", "",
     "## Feeds", "",
-    "- Local feeds: 4",
-    "- Local feeds with no article: 1",
+    "- Local feeds: 22",
+    "- Local feeds with no article: 19",
+    "- Server feeds: 23",
     "- With a server feed of the same URL: 3",
-    "- With no server feed of the same URL: 1",
-    "- Their numbers: 5",
+    "- With no server feed of the same URL: 19",
+    "- Their numbers: 5, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37",
+    "- Feeds with a server feed that has no article: 10",
     "- The read stream holds an article: no", "",
+    "## Why a Local feed has no server feed of the same URL", "",
+    "- Same title, URL differs by scheme only: 1, numbers: 20",
+    "- Same title, URL differs by trailing slash only: 2, numbers: 21, 32",
+    "- Same title, URL differs by www only: 1, numbers: 22",
+    "- Same title, URL differs by the letter case of the scheme or host only: 3, numbers: 33, 34, 36",
+    "- Same title, URL differs by a mix of those: 2, numbers: 23, 35",
+    "- Same title, another path or query on the same host: 3, numbers: 5, 24, 25",
+    "- Same title, another host: 1, numbers: 26",
+    "- No server feed with that title: 3, numbers: 27, 31, 37",
+    "- A title that two server feeds or two Local feeds share: 3, numbers: 28, 29, 30", "",
     "## All feeds with a server feed", "",
 ] + counts(1019, 1018, 1018, 1005, 13, (2, 1, 1, 1, 6), (1, 1), (1, 1)) + [
     "", "## Feed 3", "",
@@ -578,7 +628,7 @@ report() {
 
 # no_value WHERE FILE: FILE holds no value of the owner.
 no_value() {
-    grep -qE 'zqpass|zquser|zqsignin|zqtitle|zqlink|zqfeed|127\.0\.0\.1' "$2" 2>/dev/null &&
+    grep -qE 'zqpass|zquser|zqsignin|zqtitle|zq |zqlink|zqfeed|zqother|127\.0\.0\.1' "$2" 2>/dev/null &&
         fail "links: $1 holds a value: $(grep -E 'zq|127' "$2" | head -n 3)"
 }
 
@@ -641,7 +691,7 @@ else
 
     python3 -I -c 'import sqlite3, sys
 sqlite3.connect(sys.argv[1]).executescript("""CREATE TABLE sources (id, kind);
-    CREATE TABLE feeds (id, source_id, url);""")' "$run/empty.db"
+    CREATE TABLE feeds (id, source_id, url, title);""")' "$run/empty.db"
     links "$run/empty.db" && fail "links: a database with no Local feed gives no error"
     grep -qF 'copy the data folder into the test folder first' "$work/out" ||
         fail "links: wrong text for no Local feed: $(cat "$work/out")"

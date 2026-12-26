@@ -518,6 +518,7 @@ Without it, the build changes your real database.
    The copy can hold older articles than the server has.
    They count as articles whose link no server article has, and not as near misses.
 10. A feed "with no server feed of the same URL" does not move.
+    The results say why, from the server feed with the same title.
     To see which feed a number is, put the number in place of `<number>`:
 
     ```sh
