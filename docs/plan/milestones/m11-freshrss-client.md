@@ -704,7 +704,8 @@ The move rests on equal link text, so this runs on the owner's real feeds before
 - Files: `freshrss/api.rs`, `freshrss/sync.rs`, `freshrss/moves.rs`.
 - Spec move: "Some server feeds with no article on the server are not stored and do not show",
   with the Behavior line that it widens.
-  The title compare rule stays in Planned until step 4c, which also uses it for a move.
+  The title compare rule moves to Behavior for the hidden feeds.
+  Planned keeps only that a move uses it too, until step 4c.
 - It moves no feed, so it is safe on its own.
 - The documentation agent updates `README.md`, "Local feeds that are also on the server",
   and `docs/known-gaps.md`, "FreshRSS source", for the hidden server feeds.

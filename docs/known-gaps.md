@@ -222,7 +222,12 @@ Each gap below is known and open.
   The Add FreshRSS Account dialog says that a Local feed which is also on the server moves, with its articles and marks.
 - A server feed whose URL is in the Local source does not show in the FreshRSS source.
   Removing the Local feed loses its articles, the starred ones too.
-  The URLs compare as exact text, so a feed whose URL the server changed shows in both sources.
+  This rule compares the URLs as exact text.
+  So a feed whose URL the server changed can show in both sources.
+- A new server feed with no article on the server does not show when a Local feed has its title or a near URL.
+  A near URL matches by rule 2 of the [URL rules](spec/main-window.md#refresh).
+  This also hides another feed that only has the same title, until the server has an article for it.
+  The app gives no sign of a feed that it hides.
 - A feed that changes its URL on the server to the URL of a Local feed keeps its old URL, and shows twice.
 - A feed that changes both its URL and its name between two syncs can lose its stored articles to another feed.
   [docs/spec/freshrss.md](spec/freshrss.md#feeds-and-sources) names the two cases.

@@ -154,8 +154,19 @@ File > Export OPML… writes the Local feeds to a file, which you can import in 
 
 R2S2 does not move a Local feed to FreshRSS yet, although the Add FreshRSS Account dialog says so.
 A server feed with the same URL as a Local feed does not show in the FreshRSS source.
-To get it there, remove the Local feed, then choose View > Refresh All.
-Remove Feed deletes the articles of the Local feed, the starred ones too, and sends no mark to the server.
+A server feed can also match a Local feed with another URL text.
+It matches when the two have the same title,
+or when their URLs differ only in `http` or `https`, `www.`, a final slash, or the letter case of the scheme and host.
+Such a feed that is new to R2S2 does not show while the server has no article for it.
+When the server has an article, it shows beside the Local feed.
+
+What to do about a feed that does not show depends on the server:
+
+- The server has no article for the feed.
+  Keep the Local feed until the server can fetch the feed, because the Local feed holds the only copy of its articles.
+- The server has articles for the feed, and it has the same URL as the Local feed.
+  Remove the Local feed, then choose View > Refresh All.
+  Remove Feed deletes the articles of the Local feed, the starred ones too, and sends no mark to the server.
 
 ### Remove the account
 

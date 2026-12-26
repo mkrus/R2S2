@@ -68,6 +68,8 @@ pub enum IdList {
     Starred,
     /// The read articles since this time, in seconds since the Unix epoch.
     ReadSince(i64),
+    /// Every article of one feed, of any age.
+    All,
 }
 
 /// A change of the state of articles on the server.
@@ -328,6 +330,7 @@ impl FreshRssApi for HttpFreshRssApi {
         let stream: &[(&str, &str)] = match list {
             IdList::Unread => &[("s", feed.unwrap_or(READING_LIST)), ("xt", READ_STATE)],
             IdList::Starred => &[("s", STARRED_STATE)],
+            IdList::All => &[("s", feed.unwrap_or(READING_LIST))],
             IdList::ReadSince(time) => {
                 since = time.to_string();
                 match feed {
@@ -969,6 +972,23 @@ mod tests {
         assert!(lines[0].contains(xt), "{lines:?}");
         let it = "?s=feed%2F7&it=user%2F-%2Fstate%2Fcom.google%2Fread&ot=1700000000&n=1000 ";
         assert!(lines[1].contains(it), "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn the_list_of_all_ids_of_a_feed_has_no_filter_and_pages() {
+        let (server, requests) = serve_by(|line, _| {
+            json_answer(match line.contains("c=12") {
+                false => r#"{"itemRefs":[{"id":"12"}],"continuation":"12"}"#,
+                true => r#"{"itemRefs":[{"id":"13"}]}"#,
+            })
+        });
+
+        let ids = api().item_ids(&account(&server), IdList::All, Some("feed/7")).await;
+
+        assert_eq!(ids, Ok(vec![12, 13]));
+        let path = "GET /api/greader.php/reader/api/0/stream/items/ids?s=feed%2F7&n=1000";
+        assert_eq!(requests.all()[0].0[0], format!("{path} HTTP/1.1"));
+        assert_eq!(requests.all()[1].0[0], format!("{path}&c=12 HTTP/1.1"));
     }
 
     #[tokio::test]

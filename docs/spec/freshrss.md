@@ -21,6 +21,20 @@ The menu items, the dialogs, the source header and the disabled actions are in [
 ### Feeds and sources
 
 - A server feed whose URL is in the Local source does not show in the FreshRSS source.
+- Some server feeds with no article on the server are not stored and do not show.
+  This holds for a server feed that the app does not have yet, when one of these is true:
+  - its URL matches a Local feed by rule 1 or 2 of the [URL rules](main-window.md#refresh);
+  - its title is the title of a Local feed.
+
+  Such a feed with articles shows, unless its URL is the same text as a Local URL.
+  A Local feed that the user adds during a sync can hide a matched server feed with articles until the next sync.
+- In the compare of a Local title with a server title, each of these wide forms counts as its plain character, in both titles:
+
+  | Wide form | `＆` | `＜` | `＞` | `’` | `＂` | `＾` | `？` | `＼` | `／` | `，` | `；` |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | Plain character | `&` | `<` | `>` | `'` | `"` | `^` | `?` | `\` | `/` | `,` | `;` |
+
+  A feed with no title matches no title.
 - The URL of a FreshRSS feed can change on the server to the exact URL of a Local feed.
   The app then keeps the old URL for the FreshRSS feed while the Local feed has the new one.
   The Local feed stays, and no sync merges the two, so the user sees the feed twice.
@@ -126,14 +140,7 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
   3. the title is the same, and at least one article link is the same, one that is unique in the feed on both sides.
 
   Rule 3 and its uniqueness check use all articles that the server has for the feed, of any age.
-- **Not built** Each compare of a Local title with a server title, also for a hidden server feed, follows these rules.
-  In both titles, each of these wide forms counts as its plain character:
-
-  | Wide form | `＆` | `＜` | `＞` | `’` | `＂` | `＾` | `？` | `＼` | `／` | `，` | `；` |
-  |---|---|---|---|---|---|---|---|---|---|---|---|
-  | Plain character | `&` | `<` | `>` | `'` | `"` | `^` | `?` | `\` | `/` | `,` | `;` |
-
-  A feed with no title matches no title.
+- **Not built** A move compares a Local title with a server title by the [title compare rule](#feeds-and-sources) of Behavior.
 - **Not built** The app runs each of the three rules over all feeds before it runs the next one.
   - A Local feed moves only when a rule finds exactly one Local feed and exactly one server feed for each other.
   - A server feed with no article counts as a candidate.
@@ -149,15 +156,8 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
   "A server feed whose URL is in the Local source does not show in the FreshRSS source."
 - **Not built** A Local feed moves only when the server has at least one article for its server feed.
   With none, it stays in the Local source and keeps fetching, and a later sync can move it.
-- **Not built** Some server feeds with no article on the server are not stored and do not show.
-  This holds for a server feed that the app does not have yet, when one of these is true:
-  - its URL matches a Local feed by rule 1 or 2;
-  - its title is the title of a Local feed.
-
-  A server feed with articles can match a Local feed by its title only.
+- **Not built** A server feed with articles can match a Local feed by its title only.
   With no unique article link in common, it is another feed and shows.
-  This widens this line of Behavior:
-  "A server feed whose URL is in the Local source does not show in the FreshRSS source."
 - **Not built** For a moved feed, the app matches each Local article with a server article.
   It matches only by a link that is unique in the feed, on both sides.
   A matched pair is one article.

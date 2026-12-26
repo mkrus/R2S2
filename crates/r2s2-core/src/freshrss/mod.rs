@@ -2,4 +2,5 @@
 
 pub mod account;
 pub mod api;
+mod moves;
 pub mod sync;

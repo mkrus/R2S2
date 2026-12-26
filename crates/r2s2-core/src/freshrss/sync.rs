@@ -9,6 +9,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::Connection;
 
 use super::api::{FreshRssApi, FreshRssError, IdList, Mark, ServerFeed, ServerItem};
+use super::moves::{self, LocalFeed};
 use crate::db::queries::{self, RemoteArticle, RemoteFeed};
 use crate::db::SqliteStore;
 use crate::feed::html::{html_to_display_text, title_to_plain_text};
@@ -37,6 +38,8 @@ pub struct Dropped {
 struct Server {
     /// The titles are as the app stores them.
     feeds: Vec<ServerFeed>,
+    /// The server ids of the feeds that a Local feed matches and that have an article.
+    with_article: HashSet<String>,
     unread: HashSet<i64>,
     starred: HashSet<i64>,
     /// The stored articles that had a server copy when the sync asked the server.
@@ -136,6 +139,18 @@ async fn read_server<A: FreshRssApi>(
     for feed in &mut feeds {
         feed.title = server_title(&feed.title).unwrap_or_default();
     }
+    let (stored_feeds, local) = load_feeds(store.connection(), account.source_id)?;
+    let mut with_article = HashSet::new();
+    let matched = matched_new_feeds(&stored_feeds, &local, &feeds);
+    for feed in feeds.iter().filter(|feed| matched.contains(feed.remote_id.as_str())) {
+        // A feed with a Local URL never shows, so its ids have no use.
+        if local.iter().any(|l| l.url == feed.url) {
+            continue;
+        }
+        if !api.item_ids(account, IdList::All, Some(&feed.remote_id)).await?.is_empty() {
+            with_article.insert(feed.remote_id.clone());
+        }
+    }
     let since = IdList::ReadSince((now - READ_AGE).timestamp());
     let mut unread: HashSet<i64> = api.item_ids(account, IdList::Unread, None).await?.into_iter().collect();
     let starred: HashSet<i64> = api.item_ids(account, IdList::Starred, None).await?.into_iter().collect();
@@ -154,8 +169,10 @@ async fn read_server<A: FreshRssApi>(
         .filter(|a| ![&unread, &starred, &read].iter().any(|list| list.contains(&a.remote_id)))
         .map(|a| a.remote_id)
         .collect();
+    // Read again, because the Local feeds can change while the server answers.
     let (stored_feeds, local) = load_feeds(store.connection(), account.source_id)?;
-    let placed = place_feeds(&stored_feeds, &local, &feeds);
+    let hidden = hidden_feeds(&stored_feeds, &local, &feeds, &with_article);
+    let placed = place_feeds(&stored_feeds, &local, &feeds, &hidden);
     let shown: HashSet<&str> =
         feeds.iter().zip(&placed).filter(|(_, p)| p.url.is_some()).map(|(f, _)| f.remote_id.as_str()).collect();
     let mut new: Vec<i64> =
@@ -188,7 +205,7 @@ async fn read_server<A: FreshRssApi>(
             new_articles.push(new_article(item, is_read, is_starred));
         }
     }
-    Ok(Server { feeds, unread, starred, stored, items: new_articles, purged })
+    Ok(Server { feeds, with_article, unread, starred, stored, items: new_articles, purged })
 }
 
 fn new_article(item: ServerItem, is_read: bool, is_starred: bool) -> NewArticle {
@@ -215,16 +232,16 @@ struct Stored {
     title: Option<String>,
 }
 
-/// The feeds of the source, and the URLs of all other feeds.
-fn load_feeds(conn: &Connection, source_id: i64) -> anyhow::Result<(Vec<Stored>, HashSet<String>)> {
+/// The feeds of the source, and all other feeds, which are the Local ones.
+fn load_feeds(conn: &Connection, source_id: i64) -> anyhow::Result<(Vec<Stored>, Vec<LocalFeed>)> {
     let mut remote_ids = queries::feed_remote_ids(conn, source_id)?;
-    let (mut stored, mut local) = (Vec::new(), HashSet::new());
+    let (mut stored, mut local) = (Vec::new(), Vec::new());
     for feed in queries::get_feeds(conn)? {
         if feed.source_id == source_id {
             let remote_id = remote_ids.remove(&feed.id);
             stored.push(Stored { id: feed.id, url: feed.url, remote_id, title: feed.title });
         } else {
-            local.insert(feed.url);
+            local.push(LocalFeed { url: feed.url, title: feed.title });
         }
     }
     Ok((stored, local))
@@ -238,8 +255,34 @@ struct Placed<'a> {
     url: Option<&'a str>,
 }
 
+/// The listed feeds with no stored feed that a Local feed matches, by their server ids.
+fn matched_new_feeds<'a>(stored: &[Stored], local: &[LocalFeed], feeds: &'a [ServerFeed]) -> HashSet<&'a str> {
+    let matches = match_feeds(stored, feeds);
+    moves::candidates(local, feeds.iter().zip(matches).filter(|(_, m)| m.is_none()).map(|(feed, _)| feed))
+}
+
+/// The new feeds that the source does not store:
+/// a Local feed matches them, and the sync found no article of them.
+fn hidden_feeds<'a>(
+    stored: &[Stored],
+    local: &[LocalFeed],
+    feeds: &'a [ServerFeed],
+    with_article: &HashSet<String>,
+) -> HashSet<&'a str> {
+    let mut hidden = matched_new_feeds(stored, local, feeds);
+    hidden.retain(|&id| !with_article.contains(id));
+    hidden
+}
+
 /// The place of each listed feed, so that no two feeds have the same URL.
-fn place_feeds<'a>(stored: &'a [Stored], local: &HashSet<String>, feeds: &'a [ServerFeed]) -> Vec<Placed<'a>> {
+/// A `hidden` feed has no place, and keeps no URL from another feed.
+fn place_feeds<'a>(
+    stored: &'a [Stored],
+    local: &'a [LocalFeed],
+    feeds: &'a [ServerFeed],
+    hidden: &HashSet<&str>,
+) -> Vec<Placed<'a>> {
+    let local: HashSet<&str> = local.iter().map(|feed| feed.url.as_str()).collect();
     let matches = match_feeds(stored, feeds);
     let mut urls: Vec<Option<&str>> =
         feeds.iter().zip(&matches).map(|(feed, m)| m.map(|_| feed.url.as_str())).collect();
@@ -260,10 +303,10 @@ fn place_feeds<'a>(stored: &'a [Stored], local: &HashSet<String>, feeds: &'a [Se
     while let Some((l, old)) = blocked(&urls) {
         urls[l] = Some(old);
     }
-    let mut used: HashSet<&str> = local.iter().map(String::as_str).chain(urls.iter().flatten().copied()).collect();
+    let mut used: HashSet<&str> = local.iter().copied().chain(urls.iter().flatten().copied()).collect();
     for (l, feed) in feeds.iter().enumerate() {
         // A new feed whose URL is taken does not show.
-        if matches[l].is_none() && used.insert(&feed.url) {
+        if matches[l].is_none() && !hidden.contains(feed.remote_id.as_str()) && used.insert(&feed.url) {
             urls[l] = Some(&feed.url);
         }
     }
@@ -314,7 +357,7 @@ fn write(conn: &Connection, source_id: i64, server: &Server) -> anyhow::Result<O
     let mut next_article = queries::next_id(conn, "articles")?;
     let written = queries::total_changes(conn)?;
 
-    let feed_ids = write_feeds(conn, source_id, &server.feeds, &mut next_feed)?;
+    let feed_ids = write_feeds(conn, source_id, server, &mut next_feed)?;
 
     for article in &server.stored {
         let (read, starred) =
@@ -344,11 +387,13 @@ fn write(conn: &Connection, source_id: i64, server: &Server) -> anyhow::Result<O
 fn write_feeds<'a>(
     conn: &Connection,
     source_id: i64,
-    feeds: &'a [ServerFeed],
+    server: &'a Server,
     next_feed: &mut i64,
 ) -> anyhow::Result<HashMap<&'a str, i64>> {
+    let feeds = server.feeds.as_slice();
     let (stored, local) = load_feeds(conn, source_id)?;
-    let placed = place_feeds(&stored, &local, feeds);
+    let hidden = hidden_feeds(&stored, &local, feeds, &server.with_article);
+    let placed = place_feeds(&stored, &local, feeds, &hidden);
     // The deletes go first, because a kept or a new feed can take the URL of a deleted one.
     for (s, feed) in stored.iter().enumerate() {
         if !placed.iter().any(|p| p.matched == Some(s)) {
@@ -515,6 +560,9 @@ pub(crate) mod fake {
             match list {
                 IdList::Unread => self.call("unread", |f| f.stream(&f.unread, feed)),
                 IdList::Starred => self.call("starred", |f| f.starred.clone()),
+                IdList::All => self.call("all", |f| {
+                    f.items.iter().filter(|i| Some(i.feed_remote_id.as_str()) == feed).map(|i| i.remote_id).collect()
+                }),
                 IdList::ReadSince(since) => self.call("read", |f| {
                     f.since.push(since);
                     f.stream(&f.read, feed)
@@ -563,6 +611,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::*;
     use super::*;
+    use crate::store::FeedMetaUpdate;
 
     fn store() -> SqliteStore {
         let store = SqliteStore::open_in_memory().unwrap();
@@ -937,7 +986,9 @@ mod tests {
             f.unread = vec![3];
             f.items.push(item(3, 2, "Three"));
         });
-        for call in ["feeds", "unread", "starred", "read", "items"] {
+        store.insert_feed("https://c.example/feed", None).unwrap();
+        api.set(|f| f.feeds.push(feed(3, "http://c.example/feed", "C", "Other")));
+        for call in ["feeds", "all", "unread", "starred", "read", "items"] {
             api.set(|f| f.fail = Some((call, FreshRssError::ServerStatus(500))));
             assert_eq!(cause(run(&store, &api).await), FreshRssError::ServerStatus(500), "{call}");
             assert_eq!((feeds(&store), articles(&store)), before, "{call}");
@@ -1314,6 +1365,132 @@ mod tests {
         assert_eq!(feeds(&store), [triple("B", B, "")]);
         assert!(store.get_folders().unwrap().is_empty());
         assert_eq!(articles(&store).len(), 1);
+        assert!(!api.calls().contains(&"all"), "its ids have no use");
+    }
+
+    const NEAR_A: &str = "http://www.a.example/feed/";
+
+    fn local_feed(store: &SqliteStore, url: &str, title: &str) -> i64 {
+        let id = store.insert_feed(url, None).unwrap();
+        store.update_feed_meta(id, FeedMetaUpdate { title: Some(title.into()), ..Default::default() }).unwrap();
+        id
+    }
+
+    fn titles(store: &SqliteStore) -> Vec<String> {
+        feeds(store).into_iter().map(|(title, ..)| title).collect()
+    }
+
+    #[tokio::test]
+    async fn an_empty_new_server_feed_that_a_local_feed_matches_is_not_stored() {
+        let store = store();
+        local_feed(&store, NEAR_A, "Mine");
+        local_feed(&store, "https://local.example/feed", "R&D");
+        let api = two_feeds();
+        api.set(|f| {
+            f.feeds = vec![
+                feed(1, A, "A", "News"),
+                feed(2, B, "R\u{ff06}D", "Tech"),
+                feed(3, C, "C", "Uncategorized"),
+            ];
+            f.unread.clear();
+            f.items.clear();
+        });
+
+        ok(&store, &api).await;
+
+        assert_eq!(titles(&store), ["C"]);
+        assert!(store.get_folders().unwrap().is_empty());
+        assert_eq!(api.calls(), ["feeds", "all", "all", "unread", "starred", "read"]);
+    }
+
+    #[tokio::test]
+    async fn a_server_feed_with_an_article_that_a_local_feed_matches_shows() {
+        let store = store();
+        local_feed(&store, NEAR_A, "Mine");
+        local_feed(&store, "https://local.example/feed", "B");
+        let api = two_feeds();
+        // Old read articles, which no other list gives.
+        api.set(|f| f.unread.clear());
+
+        ok(&store, &api).await;
+
+        assert_eq!(titles(&store), ["A", "B"]);
+    }
+
+    #[tokio::test]
+    async fn a_stored_empty_feed_stays_when_a_local_feed_matches_it() {
+        let store = store();
+        let api = two_feeds();
+        api.set(|f| {
+            f.unread.clear();
+            f.items.clear();
+        });
+        ok(&store, &api).await;
+        local_feed(&store, NEAR_A, "B");
+
+        ok(&store, &api).await;
+
+        assert_eq!(titles(&store), ["A", "B"]);
+        assert!(!api.calls().contains(&"all"));
+    }
+
+    #[tokio::test]
+    async fn a_hidden_server_feed_does_not_keep_its_url_from_another_new_one() {
+        let store = store();
+        local_feed(&store, "https://local.example/feed", "Mine");
+        let api = two_feeds();
+        api.set(|f| {
+            f.feeds = vec![feed(1, A, "Mine", "News"), feed(2, A, "Two", "News")];
+            f.unread = vec![2];
+            f.items.remove(0);
+        });
+
+        ok(&store, &api).await;
+
+        assert_eq!(titles(&store), ["Two"]);
+        assert_eq!(guids(&store, A), ["2"]);
+    }
+
+    #[tokio::test]
+    async fn a_hidden_server_feed_shows_when_its_local_feed_goes() {
+        let store = store();
+        let local = local_feed(&store, NEAR_A, "Mine");
+        let api = two_feeds();
+        api.set(|f| {
+            f.unread = vec![2];
+            f.items.remove(0);
+        });
+        ok(&store, &api).await;
+        assert_eq!(titles(&store), ["B"]);
+
+        store.delete_feed(local).unwrap();
+        ok(&store, &api).await;
+
+        assert_eq!(titles(&store), ["A", "B"]);
+    }
+
+    #[tokio::test]
+    async fn a_local_feed_added_during_a_sync_hides_the_server_feed_until_its_ids_are_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("r2s2.db");
+        let store = SqliteStore::open(&path).unwrap();
+        store.add_freshrss_account("https://rss.example.com", "u", "t").unwrap();
+        let api = two_feeds();
+        api.set(|f| {
+            f.during = Some((
+                "items",
+                Box::new(move || {
+                    SqliteStore::open(&path).unwrap().insert_feed(NEAR_A, None).unwrap();
+                }),
+            ));
+        });
+
+        ok(&store, &api).await;
+        assert_eq!(titles(&store), ["B"]);
+
+        ok(&store, &api).await;
+        assert_eq!(titles(&store), ["A", "B"]);
+        assert_eq!(guids(&store, A), ["1"]);
     }
 
     #[tokio::test]
