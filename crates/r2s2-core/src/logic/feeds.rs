@@ -12,6 +12,36 @@ pub fn validate_feed_url(url: &str) -> anyhow::Result<String> {
     }
 }
 
+/// The text of a feed URL, apart from the parts that do not tell one feed from another.
+/// Those are `http` or `https`, the letter case of the scheme and host, a leading `www.`,
+/// and a slash at the end of the path.
+/// It works on the text, so that nothing else changes, such as percent encoding or a default port.
+/// A text with no `http` or `https` scheme is its own key.
+pub fn url_key(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return url.to_string();
+    }
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let (user_info, host) = authority.split_at(authority.rfind('@').map_or(0, |at| at + 1));
+    let host = host.to_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let (path, query) = tail.split_at(tail.find(['?', '#']).unwrap_or(tail.len()));
+    let path = path.strip_suffix('/').unwrap_or(path);
+    format!("https://{user_info}{host}{path}{query}")
+}
+
+/// The entry of `stored` for the feed that the address names.
+/// That is the one with the same URL text, else the first one with the same [`url_key`].
+pub fn find_by_url<'a, T>(address: &str, stored: &'a [T], url: impl Fn(&T) -> &str) -> Option<&'a T> {
+    stored.iter().find(|entry| url(entry) == address).or_else(|| {
+        let key = url_key(address);
+        stored.iter().find(|entry| url_key(url(entry)) == key)
+    })
+}
+
 /// Insert a new feed into the store and return its ID.
 /// The caller is responsible for queuing a sync command afterwards.
 pub fn add_feed(
@@ -142,6 +172,53 @@ mod tests {
     #[test]
     fn validate_rejects_ftp() {
         assert!(validate_feed_url("ftp://example.com/rss").is_err());
+    }
+
+    #[test]
+    fn url_key_ignores_the_scheme_www_a_last_slash_and_the_case_of_scheme_and_host() {
+        let key = url_key("https://example.com/feed");
+        for near in [
+            "http://example.com/feed",
+            "https://www.example.com/feed",
+            "https://example.com/feed/",
+            "HTTP://WWW.Example.COM/feed/",
+        ] {
+            assert_eq!(url_key(near), key, "{near}");
+        }
+        assert_eq!(url_key("https://example.com"), url_key("http://www.example.com/"));
+        assert_eq!(url_key("https://example.com/feed/?a=1"), url_key("https://example.com/feed?a=1"));
+    }
+
+    #[test]
+    fn url_key_keeps_everything_else() {
+        let key = url_key("https://example.com/feed?q=a");
+        for other in [
+            "https://example.com/Feed?q=a",
+            "https://example.com/feed?q=A",
+            "https://example.com/feed?q=a/",
+            "https://example.com/feed",
+            "https://example.com/feed?q=a#top",
+            "https://example.com:443/feed?q=a",
+            "https://user@example.com/feed?q=a",
+            "https://example.com/feed//?q=a",
+            "https://www.www.example.com/feed?q=a",
+            "https://example.com/f%65ed?q=a",
+        ] {
+            assert_ne!(url_key(other), key, "{other}");
+        }
+        assert_ne!(url_key("https://User@example.com/f"), url_key("https://user@example.com/f"));
+        for text in ["ftp://www.Example.com/f/", "example.com/f/"] {
+            assert_eq!(url_key(text), text);
+        }
+    }
+
+    #[test]
+    fn find_by_url_takes_the_same_text_and_else_the_first_near_one() {
+        let stored = ["http://example.com/f", "https://example.com/f"];
+        let find = |address| find_by_url(address, &stored, |url| url).copied();
+        assert_eq!(find("https://example.com/f"), Some(stored[1]));
+        assert_eq!(find("https://www.example.com/f"), Some(stored[0]));
+        assert_eq!(find("https://example.com/g"), None);
     }
 
     // ── FakeStore ─────────────────────────────────────────────────────────────

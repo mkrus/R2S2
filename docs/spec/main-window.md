@@ -423,7 +423,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The fetch of a Local feed does not write its folder, so a fetch keeps the move, and so does a restart.
   A [FreshRSS sync](freshrss.md#sync) writes the folders of the FreshRSS source.
   An OPML import does not undo a move.
-  The import skips a URL that is already stored, so a moved feed keeps its folder.
+  The import skips a [feed that the app already has](#refresh), so a moved feed keeps its folder.
   The moved feed takes its place in the new folder by the existing order, which is `position`, then `id`.
   No order data is written.
   The unread counts of the old folder, the new folder and their source are recalculated at once.
@@ -1249,6 +1249,8 @@ Where the design differs from a rule here, the rule holds.
 - Import OPML decodes the XML entities in attribute values, such as `&amp;` in a feed URL.
   It decodes each value once.
   So a file from "Export OPML…" imports with the same URLs and folder names.
+  There is one exception.
+  Two Local feeds whose URLs match by the [URL rules](#refresh) import into an empty app as one feed.
   A URL that is already stored with an entity stays as it is.
 
 ### Refresh
@@ -1278,10 +1280,21 @@ Where the design differs from a rule here, the rule holds.
   Nothing changes on screen, and the app logs a warning.
   A save that fails selects nothing and changes nothing on screen either, and the app logs a warning.
   An OPML import selects nothing.
-- A feed that the app already has is a feed whose stored URL is the same text as the address, without the white space around it.
-  The feed table has a `UNIQUE` constraint on the URL.
-  Such a feed keeps its folder, and Add Feed fetches it again.
+- For Add Feed and Import OPML, a URL rule decides whether the app already has a feed.
+  It has the feed when a stored URL matches the address by one of these two URL rules:
+  1. the URL is the same text;
+  2. the URL is the same, apart from `http` or `https`, a leading `www.`, a slash at the end of the path,
+     and the letter case of the scheme and host.
+
+  The app ignores the letter case of the scheme only in a stored URL.
+  Add Feed and Import OPML refuse an address whose scheme is not in lower case.
+  When more than one stored URL matches, Add Feed selects the feed with the same text.
+  With none, it selects the first in list order: the sidebar rows from the top.
+  Such a feed keeps its folder and its stored URL, and Add Feed fetches it again.
   A feed of the FreshRSS source is different: Add Feed selects it, adds nothing, and fetches nothing from its site.
+  An OPML import fetches a found Local feed again too.
+  It adds only the first of two matching addresses in one file, and fetches a feed only once.
+- Import OPML makes each top-level folder of the file, also one that gets no feed, and the sidebar shows it.
 
 ### Sync status
 
@@ -1518,16 +1531,6 @@ Where the design differs from a rule here, the rule holds.
 
 The rules of the FreshRSS account and its sync are in [freshrss.md](freshrss.md).
 That file defines "FreshRSS sync".
-
-### Add Feed and Import OPML
-
-- **Not built** For Add Feed and Import OPML, a URL rule decides whether the app already has a feed.
-  It has the feed when a stored URL matches the address by rule 1 or 2 of [freshrss.md](freshrss.md#planned).
-  When more than one stored URL matches, Add Feed selects the feed with the same text.
-  With none, it selects the first in list order: the sidebar rows from the top.
-  This changes these lines of Behavior:
-  - "A feed that the app already has is a feed whose stored URL is the same text as the address, without the white space around it."
-  - "The import skips a URL that is already stored, so a moved feed keeps its folder."
 
 ### Remove Source
 

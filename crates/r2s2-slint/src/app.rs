@@ -26,7 +26,7 @@ use r2s2_core::feed::parser::redacted;
 use r2s2_core::freshrss::account::{spawn_account_thread, AccountCommand, MarksSent, SignInResult};
 use r2s2_core::freshrss::api::{status_name, web_address, FreshRssError, HttpFreshRssApi, Mark};
 use r2s2_core::freshrss::sync::mark_batches;
-use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
+use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states, find_by_url, validate_feed_url};
 use r2s2_core::model::{
     Article, Feed, FreshRssAccount, Selection, SourceKind, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID,
 };
@@ -1273,8 +1273,31 @@ impl AppState {
         true
     }
 
+    /// The stored feeds in list order: the sidebar rows from the top, then the feeds that no source lists.
+    fn feeds_in_list_order(&self) -> anyhow::Result<Vec<Feed>> {
+        let mut feeds = self.store.get_feeds()?;
+        let rows: HashMap<i64, usize> = self
+            .source_states
+            .iter()
+            .flat_map(|ss| &ss.folder_states)
+            .flat_map(|fs| &fs.feeds)
+            .enumerate()
+            .map(|(row, feed)| (feed.id, row))
+            .collect();
+        feeds.sort_by_key(|feed| rows.get(&feed.id).copied().unwrap_or(usize::MAX));
+        Ok(feeds)
+    }
+
     /// Add the feeds of an OPML document, and ask the sync loop to fetch them.
+    /// A feed that the app already has is not added, and a Local one is fetched again.
     fn import_opml(&mut self, xml: &str) {
+        let Ok(feeds) = self.feeds_in_list_order().inspect_err(|e| log::error!("import_opml: get_feeds: {e}"))
+        else {
+            return;
+        };
+        // The URL of each feed that the app has, and whether the app fetches it from its site.
+        let mut stored: Vec<(String, bool)> =
+            feeds.into_iter().map(|f| (f.url, !self.is_freshrss(f.source_id))).collect();
         let mut added_urls: Vec<String> = Vec::new();
         for folder in r2s2_core::feed::opml::parse_opml(xml) {
             let folder_id: Option<i64> = match &folder.name {
@@ -1282,18 +1305,33 @@ impl AppState {
                 None => None,
             };
             for url in folder.feed_urls {
-                match core_add_feed(&url, folder_id, &self.store) {
-                    Ok(_) => added_urls.push(url),
+                let address = match validate_feed_url(&url) {
+                    Ok(address) => address,
+                    Err(e) => {
+                        log::warn!("{}", import_failed_message(&url, &e));
+                        continue;
+                    }
+                };
+                if let Some((url, local)) = find_by_url(&address, &stored, |(url, _)| url.as_str()) {
+                    if *local && !added_urls.contains(url) {
+                        added_urls.push(url.clone());
+                    }
+                    continue;
+                }
+                match core_add_feed(&address, folder_id, &self.store) {
+                    Ok(_) => {
+                        stored.push((address.clone(), true));
+                        added_urls.push(address);
+                    }
                     Err(e) => log::warn!("{}", import_failed_message(&url, &e)),
                 }
             }
         }
 
-        if !added_urls.is_empty() {
-            self.reload_sidebar();
-            for url in added_urls {
-                self.send_command(SyncCommand::AddFeed(url));
-            }
+        // A new folder shows also with no feed to fetch.
+        self.reload_sidebar();
+        for url in added_urls {
+            self.send_command(SyncCommand::AddFeed(url));
         }
     }
 
@@ -1608,6 +1646,7 @@ fn connect_move_feed(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 /// Add a feed by its URL in the folder of the selection, and ask the sync loop to fetch it.
+/// A feed that the app already has under this or a near URL is not added, and keeps its stored URL.
 /// Then select the feed, as a click on its row does.
 /// A FreshRSS feed is only selected, because the app never fetches it from its site.
 /// An empty URL does nothing.
@@ -1618,8 +1657,15 @@ fn add_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, url: &str) 
     let listed_id = {
         let mut s = state.borrow_mut();
         let folder_id = current_folder_id(&s);
-        match core_add_feed(url, folder_id, &s.store) {
-            Ok(id) => {
+        let added = validate_feed_url(url).and_then(|address| {
+            let feeds = s.feeds_in_list_order()?;
+            match find_by_url(&address, &feeds, |feed| feed.url.as_str()) {
+                Some(feed) => Ok((feed.id, feed.url.clone())),
+                None => core_add_feed(&address, folder_id, &s.store).map(|id| (id, address)),
+            }
+        });
+        match added {
+            Ok((id, stored_url)) => {
                 s.reload_sidebar();
                 let source = s.listed_feed(id).map(|f| f.source_id);
                 let listed = source.is_some();
@@ -1628,7 +1674,7 @@ fn add_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, url: &str) 
                 }
                 window.invoke_cancel_drag();
                 if !source.is_some_and(|source| s.is_freshrss(source)) {
-                    s.send_command(SyncCommand::AddFeed(url.to_string()));
+                    s.send_command(SyncCommand::AddFeed(stored_url));
                 }
                 ui_state::refresh(window, &s);
                 listed.then_some(id)
@@ -17526,6 +17572,84 @@ mod tests {
         assert_eq!(s.store.get_feeds().unwrap().len(), 4);
     }
 
+    /// The URLs of the `AddFeed` commands that wait.
+    fn fetched(rx: &mut tmpsc::UnboundedReceiver<SyncCommand>) -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|command| match command {
+                SyncCommand::AddFeed(url) => url,
+                _ => panic!("not an AddFeed"),
+            })
+            .collect()
+    }
+
+    fn watch_commands(f: &MenuFixture) -> tmpsc::UnboundedReceiver<SyncCommand> {
+        let (tx, rx) = tmpsc::unbounded_channel();
+        f.state.borrow_mut().tx_cmd = tx;
+        rx
+    }
+
+    #[test]
+    fn add_feed_of_a_near_address_selects_the_stored_feed_and_fetches_its_stored_url() {
+        let (f, w) = add_fixture();
+        let mut rx = watch_commands(&f);
+        f.window.invoke_feed_selected(w.u as i32);
+
+        add_feed_in_window(&f.state, &f.window, " http://WWW.a.example/feed/ ");
+
+        let s = f.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(w.a));
+        assert_eq!(s.store.get_feeds().unwrap().len(), 4, "no second feed");
+        assert_eq!(feed_of_url(&s, "https://a.example/feed"), Some(w.a), "the stored URL stays");
+        assert_eq!(fetched(&mut rx), ["https://a.example/feed"]);
+    }
+
+    #[test]
+    fn add_feed_takes_the_feed_with_the_same_text_and_else_the_first_near_one_in_the_sidebar() {
+        let (f, w) = add_fixture();
+        // The unfiled row is below the folder rows, though its feed is the older one.
+        let (low, high) = {
+            let mut s = f.state.borrow_mut();
+            let low = s.store.insert_feed("http://x.example/feed", None).unwrap();
+            let high = s.store.insert_feed("https://x.example/feed", Some(w.tech)).unwrap();
+            s.reload_sidebar();
+            (low, high)
+        };
+        let mut rx = watch_commands(&f);
+
+        add_feed_in_window(&f.state, &f.window, "https://www.x.example/feed");
+        assert_eq!(f.state.borrow().selected, Selection::Feed(high));
+        assert_eq!(fetched(&mut rx), ["https://x.example/feed"]);
+
+        add_feed_in_window(&f.state, &f.window, "http://x.example/feed");
+        assert_eq!(f.state.borrow().selected, Selection::Feed(low));
+        assert_eq!(fetched(&mut rx), ["http://x.example/feed"]);
+    }
+
+    #[test]
+    fn an_import_skips_a_near_address_and_keeps_the_folder_of_the_stored_feed() {
+        let (f, w) = add_fixture();
+        let mut rx = watch_commands(&f);
+
+        import_opml_in_window(
+            &f.state,
+            &f.window,
+            "<outline text=\"Other\">\n\
+             <outline xmlUrl=\"http://www.a.example/feed\"/>\n\
+             <outline xmlUrl=\"http://new.example/feed/\"/>\n\
+             <outline xmlUrl=\"https://www.new.example/feed\"/>\n\
+             </outline>\n",
+        );
+
+        let s = f.state.borrow();
+        assert_eq!(s.store.get_feeds().unwrap().len(), 5, "one new feed");
+        assert_eq!(folder_of(&s, w.a), Some(w.news));
+        assert!(feed_of_url(&s, "http://new.example/feed/").is_some(), "the first address of the file");
+        assert_eq!(
+            fetched(&mut rx),
+            ["https://a.example/feed", "http://new.example/feed/"]
+        );
+    }
+
     #[test]
     fn add_feed_closes_the_open_article_of_another_feed() {
         let (f, w) = add_fixture();
@@ -18844,6 +18968,48 @@ mod tests {
         assert_eq!(s.selected, Selection::Feed(r.feed));
         assert_eq!(s.store.get_feeds().unwrap().len(), 2);
         assert!(commands(&mut fx.sync_commands).is_empty());
+    }
+
+    #[test]
+    fn add_feed_of_an_address_near_a_freshrss_url_selects_it_and_fetches_nothing() {
+        let mut fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let near = REMOTE_URL.replacen("https://", "http://www.", 1) + "/";
+
+        add_feed_in_window(&fx.f.state, &fx.f.window, &near);
+
+        let s = fx.f.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(r.feed));
+        assert_eq!(s.store.get_feeds().unwrap().len(), 2);
+        assert!(commands(&mut fx.sync_commands).is_empty());
+    }
+
+    #[test]
+    fn an_import_of_an_address_near_a_freshrss_url_adds_and_fetches_nothing() {
+        let mut fx = sign_in_fixture();
+        add_account(&fx.f);
+        let near = REMOTE_URL.replacen("https://", "http://", 1);
+
+        import_opml_in_window(&fx.f.state, &fx.f.window, &format!("<outline xmlUrl=\"{near}\"/>\n"));
+
+        assert_eq!(fx.f.state.borrow().store.get_feeds().unwrap().len(), 2);
+        assert!(commands(&mut fx.sync_commands).is_empty());
+    }
+
+    #[test]
+    fn an_import_shows_a_new_folder_when_it_adds_no_feed() {
+        let fx = sign_in_fixture();
+        add_account(&fx.f);
+
+        import_opml_in_window(
+            &fx.f.state,
+            &fx.f.window,
+            &format!("<outline text=\"Copies\">\n<outline xmlUrl=\"{REMOTE_URL}\"/>\n</outline>\n"),
+        );
+
+        let s = fx.f.state.borrow();
+        let folder = s.store.get_folders().unwrap().into_iter().find(|f| f.name == "Copies").expect("the folder");
+        assert!(s.sidebar_row(SidebarKind::Folder, LOCAL_SOURCE_ID as i32, folder.id as i32).is_some());
     }
 
     #[test]

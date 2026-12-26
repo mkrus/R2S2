@@ -121,9 +121,8 @@ The server of the owner is in [freshrss-server.md](freshrss-server.md).
 - **Not built** A feed URL is in one source only.
   A feed that goes to FreshRSS leaves the Local source.
 - **Not built** A Local feed and a server feed are one feed by these rules, in this order:
-  1. the URL is the same text;
-  2. the URL is the same, apart from `http` or `https`, a leading `www.`, a slash at the end of the path,
-     and the letter case of the scheme and host;
+  1. the URLs match by rule 1 of the [URL rules](main-window.md#refresh);
+  2. the URLs match by rule 2 of those rules;
   3. the title is the same, and at least one article link is the same, one that is unique in the feed on both sides.
 
   Rule 3 and its uniqueness check use all articles that the server has for the feed, of any age.
