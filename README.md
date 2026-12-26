@@ -1,6 +1,7 @@
 # R2S2
 
 R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.dev) UI toolkit.
+It fetches feeds itself, and can also sync with a [FreshRSS](#freshrss) server.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-window-dark.png">
@@ -11,7 +12,8 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
 
 - Reads RSS, Atom and JSON feeds.
 - Groups feeds in folders, and imports OPML files, and exports the Local feeds as one.
-- Moves a feed to another folder of its source, by dragging its row onto a folder, or with Move to Folder in the Edit menu and in the context menu of a feed.
+- Syncs the feeds, folders, articles, and read and starred marks of one FreshRSS account.
+- Moves a Local feed to another folder, by dragging its row onto a folder, or with Move to Folder in the Edit menu and in the context menu of a feed.
 - Shows three panes: the sidebar with folders and feeds, the article list, and the article view.
 - Stars the open article with the Star button in the article view, the Article menu, or S.
 - Opens a context menu on a right-click of an article row.
@@ -25,7 +27,7 @@ R2S2 is a desktop feed reader, written in Rust with the [Slint](https://slint.de
   - Copy its URL.
 - Lists the starred articles of all feeds under the Starred row at the top of the sidebar.
   An article that you unstar there keeps its row until the next filter use or sidebar selection.
-- Refreshes all feeds every 15 minutes, and on demand.
+- Fetches the Local feeds and syncs FreshRSS at start, every 15 minutes, and on demand.
 - Shows the icon of each feed in the sidebar.
   The article list shows it while a folder, "Unfiled", a source header or the Starred row is selected, and not while one feed is.
   The app fetches each icon in the background, and keeps it with the feed.
@@ -63,6 +65,15 @@ The app keeps its data in one SQLite file:
 
 - macOS: `~/Library/Application Support/R2S2/r2s2.db`
 - Other systems: `$XDG_DATA_HOME/R2S2/r2s2.db`, or `~/.local/share/R2S2/r2s2.db`
+
+With a FreshRSS account, this file also holds the sign-in token, with no encryption.
+Anyone who can read the file can use the account.
+The API password is not stored.
+
+The first start of this version moves an older database to a new schema, version 5.
+Copy the database before that start.
+Quit the app, then copy `r2s2.db`, and also `r2s2.db-wal` when that file exists.
+An older build cannot use a database that holds a FreshRSS account.
 
 The downloaded article images are in a cache folder:
 
@@ -102,9 +113,70 @@ The three SVG drawings in that folder are its source.
 To change a drawing, run `crates/r2s2-slint/icon/make-icns.sh`, and commit the new `.icns` file.
 The script needs `rsvg-convert` and `iconutil`.
 
+## FreshRSS
+
+R2S2 syncs with a FreshRSS server over the Google Reader API.
+It was built against FreshRSS 1.31.1.
+The rules are in [docs/spec/freshrss.md](docs/spec/freshrss.md).
+
+### Connect
+
+1. In FreshRSS, allow API access, and set an API password in your profile.
+2. In R2S2, choose File > Add FreshRSS Account….
+3. Enter the server URL, the user and the API password, then press "Sign In".
+
+The server URL is the web address of FreshRSS.
+R2S2 adds the API path, and adds `https://` to an address with no scheme.
+The app has one FreshRSS account at most.
+It adds a "FreshRSS" source to the sidebar, next to the Local source.
+File > Enter API Password… signs in again, and keeps the local data.
+
+### Sync
+
+- A sync runs at start, after a sign-in, every 15 minutes, and on Refresh All or on Refresh Feed of a FreshRSS feed.
+- It brings all unread articles, all starred articles, and the read articles published in the last 30 days.
+- A read, unread, star or unstar change goes to the server at the next sync, not at once.
+  Until the server takes it, it stays pending, also after a restart, and it wins over the server state.
+- You manage the feeds and folders of the FreshRSS source in the FreshRSS web page.
+  R2S2 cannot add, remove or move them, or rename their folders.
+  Add Feed and Import OPML put feeds in the Local source.
+- A feed that you unsubscribe on the server leaves R2S2 at the next sync, with its starred articles.
+- **A feed that you set to "hidden" on the server also leaves R2S2, with its starred articles.**
+  In both cases there is one exception.
+  When the server then lists no feed at all, each sync fails, and R2S2 keeps its feeds.
+- After a failed sync, a panel at the bottom of the sidebar names the cause, until a sync succeeds.
+  For a sign-in error, the panel has an "Enter API Password…" button.
+  It takes no keyboard focus, so from the keyboard use File > Enter API Password….
+
+### Local feeds that are also on the server
+
+File > Export OPML… writes the Local feeds to a file, which you can import in the FreshRSS web page.
+
+R2S2 does not move a Local feed to FreshRSS yet, although the Add FreshRSS Account dialog says so.
+A server feed with the same URL as a Local feed does not show in the FreshRSS source.
+To get it there, remove the Local feed, then choose View > Refresh All.
+Remove Feed deletes the articles of the Local feed, the starred ones too, and sends no mark to the server.
+
+### Remove the account
+
+Remove Source on the FreshRSS source deletes its data and the login from R2S2, and nothing on the server.
+It first tries to send the pending marks, for 10 seconds at most.
+Cancel keeps the source.
+When the send fails, the app removes the source, and the marks that were not sent are lost.
+
+### The owner's server
+
+`deploy/freshrss/` holds the files of the owner's FreshRSS server.
+That server is reachable over Tailscale only.
+Its runbook is [deploy/freshrss/README.md](deploy/freshrss/README.md).
+
 ## Network use
 
-The app fetches each feed.
+The app fetches each Local feed.
+It does not fetch the feeds of the FreshRSS source from their sites, because the server does that.
+It does fetch their icons and article images, as for Local feeds.
+The site link of a FreshRSS feed comes from the server, and such a feed declares no image.
+
 To get the icon of a feed, it also fetches the home page of the feed.
 The home page is the site link of the feed.
 When the feed has no site link, the home page is the root of the host of the feed URL.
@@ -130,12 +202,13 @@ The log can hold the query string of an image address.
 A feed, a home page or an article can point the app at an address on your own network or machine.
 The app fetches that address.
 
-## FreshRSS server
-
-`deploy/freshrss/` holds the files of the owner's FreshRSS server.
-The server is reachable over Tailscale only.
-Its runbook is [deploy/freshrss/README.md](deploy/freshrss/README.md).
-R2S2 cannot sync with it yet.
+With an account, the app also connects to the FreshRSS server.
+It sends the API password at a sign-in only, and the token with each later request.
+The server gets your read and starred marks.
+An `http://` address sends the password, the token and the articles with no encryption, and the dialog warns.
+The app refuses a certificate that the system does not trust.
+It follows a redirect of the server only to the same host, and never from `https` to `http`.
+The log holds no password and no token.
 
 ## Keyboard
 
@@ -159,7 +232,7 @@ The menus show the other shortcuts.
 
 ## Project layout
 
-- `crates/r2s2-core`: the store, the feed fetch and parse code, the sync loop, and the article images.
+- `crates/r2s2-core`: the store, the feed fetch and parse code, the FreshRSS client, the sync loop, and the article images.
 - `crates/r2s2-slint`: the app and its `.slint` files.
 - `docs/spec/`: what the app does.
 - `docs/known-gaps.md`: the known open problems.
