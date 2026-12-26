@@ -1,6 +1,6 @@
 # Milestone 11: FreshRSS source
 
-Spec: `docs/spec/freshrss.md` and `docs/spec/main-window.md`, every **Not built** rule under "Planned" (`165f916`, `83a9f60`, `93a0c21`, `0fd7772`, `811a4bd`, `2cfb5d2`, and the commit "docs(spec): State the FreshRSS title characters and hidden feeds").
+Spec: `docs/spec/freshrss.md` and `docs/spec/main-window.md`, every **Not built** rule under "Planned" (`165f916`, `83a9f60`, `93a0c21`, `0fd7772`, `811a4bd`, `2cfb5d2`, and the commit "docs(spec): State the FreshRSS title characters and hidden feeds"; `a43c05b` for the match of moved feeds).
 Design: [design B](../../design/freshrss/README.md#design-b-a-block-under-the-header) (`818732d`).
 The owner chose another place for the message block: a fixed panel below the sidebar list.
 Issue: none, as the owner decided.
@@ -23,6 +23,7 @@ The read and starred state stays on one machine.
 - The account: two dialogs, the token, one source named "FreshRSS".
 - The sync of feeds, folders, articles and marks.
 - The move of Local feeds that the server also has.
+- The near-address rule of Add Feed and Import OPML.
 - The message block at the bottom of the sidebar.
 - Remove Source with pending marks.
 
@@ -100,9 +101,23 @@ From the FreshRSS 1.31.1 source (`greader.php`, `Entry.php`, and `lib_rss.php` a
   Its own stream `feed/<n>` does, and so does the starred stream.
 - The source has the read stream and the starred stream.
 
+Checked in the code, for step 4:
+
+- `place_feeds` in `freshrss/sync.rs` stores a new server feed unless a Local feed has the same URL text.
+  `write_feeds` changes URLs through temporary ones.
+- `IdList` in `freshrss/api.rs` has no list of all ids of a feed.
+  `probe.sh` read `stream/items/ids` of one feed with no filter.
+- The schema has `move_unmatched` and `removing`.
+  No sync code reads either of them.
+- `insert_remote_article` sets the `guid` of a server article to its server id.
+- `reload_after_sync` in `app.rs` clears a gone selection, and closes an article that left the list.
+- `add_feed` in `logic/feeds.rs` finds a stored feed by the exact URL text, through `ON CONFLICT(url)`.
+  `import_opml` in `app.rs` queues a fetch for each URL of the file, also a stored one.
+- `validate_feed_url` takes only an address that starts with `http://` or `https://` in lower case.
+
 Not checked:
 
-- whether R2S2 and FreshRSS give the same link text for one article;
+- whether R2S2 and FreshRSS give the same link text for every article;
 - a run of the read and starred streams with items, apart from the starred ids after a mark;
 - the name of the default category when the web page has another language.
 
@@ -230,11 +245,12 @@ One sync does these in order.
    That `ot` selects by the fetch time is an inference.
    For each feed with `frss:priority` "feed", also read its unread ids and its read ids from its stream `feed/<n>`.
    The starred list already holds its starred ids.
-   For each feed that moves (step 4), also read all the ids of that feed, with no time limit.
+   Steps 4b and 4c first read all the ids of some feeds, with no time limit.
 4. Read the contents of the ids that the database does not hold.
    A read article with a publish time older than 30 days is dropped.
-   An article of a moving feed is never dropped, so it can match, and it shows in the feed.
+   An article of a moving feed is never dropped for its age, so it can match, and it shows in the feed.
    An article whose `origin.streamId` is not a feed of the list from item 2 is dropped, as is one of a feed that does not show.
+   A server feed of a movable pair counts as shown here, also while `removing` is set (step 4c).
    The sync loop keeps the dropped ids in memory, and asks for one again only when its reason goes:
    the feed shows, or the old read article is unread or starred.
    Both titles are converted here, so the write converts nothing.
@@ -264,7 +280,7 @@ The write:
 - The write deletes the unlisted feeds before it writes a URL, because `url` is unique.
   Then each feed that changes its URL gets a temporary one, so that feeds can trade URLs.
 - A server feed with no match is new.
-  A new one whose URL is in Local is skipped (step 3), or moves (step 4).
+  A new one whose URL is in Local does not show, or moves (step 4c).
 - A stored FreshRSS feed whose new URL is in Local keeps its old URL.
   The Local feed stays, and no sync merges the two.
   When the Local feed goes, the next sync writes the new URL.
@@ -298,34 +314,114 @@ Icons: after a successful sync, each listed FreshRSS feed goes to `IconScheduler
 An empty `htmlUrl` counts as none, so the stored `site_url` stays.
 Refresh Feed forces the attempt.
 
-### Move of Local feeds (step 4)
+### One feed by its address (step 4a)
 
-Step 4 waits for the answers to open questions 1 and 2, and for step 3a.
-The text here shows option A of both.
+- `logic/feeds.rs` gets `url_key`: the text of a URL, apart from the parts that rule 2 of the spec ignores.
+  It works on the text, so that nothing else changes, such as percent encoding or a default port.
+  It lowercases the scheme and the host, and not the user info, path or query.
+  It maps `http` to `https`, drops one leading `www.`, and drops one `/` at the end of the path.
+  A text with no `http` or `https` scheme is its own key.
+- Rule 1 is equal text, and rule 2 is equal keys.
+- Add Feed refuses a bad address first, as now.
+  Then it looks for a stored feed with the key of the address, in any source.
+  It takes the feed with the same text, else the first in `source_states` order, which is the sidebar order.
+  A found feed is selected, and nothing is added.
+  A found Local feed is fetched again with its **stored** URL, because the sync loop looks it up by exact text.
+- Import OPML adds no feed whose key a stored feed has, one that the same file added included.
+  A found Local feed gets the fetch that it gets now, with its stored URL.
+- No stored URL changes.
 
-Inside the same transaction.
-A feed moves only when step 3 of this sync read all its ids.
-Only a new server feed moves a Local feed.
-A Local feed that the user adds during the sync waits for the next one.
+### Hidden empty server feeds (step 4b)
 
-- The two URLs must be exactly the same text.
-  No stored URL changes, in the move or in `migrate_v5`.
-- The Local feed changes its source, folder, `remote_id` and title.
-  It keeps its id, its articles and its icon.
-- Matching is one to one.
-  It matches by the link when the link is unique in the feed on both sides.
-  The server gives no guid, so no other article matches.
-  The Local link is the first link that `feed-rs` reads, as stored.
-  The server link is `canonical[0].href`.
-  The match compares the two texts exactly.
-  "Unique" counts each stored article of the feed, and each server article that the app has or just read.
-- A matched article keeps its row, takes the server id, and gets a flag for read when it is read, and for a star when it is starred.
-- An unmatched article stays, with no `remote_id`, and gets `move_unmatched`.
-- A later sync matches a new server article only against articles with `move_unmatched`, by the same rule.
-  A match clears the column.
-  A purged article never gets it, so a new article cannot merge into it.
-- A selection of the moved feed or of its Local folder stays on a row that exists, or clears.
-- A Local folder that the move empties stays.
+- `IdList` gets `All`, which is the stream `feed/<n>` with no `xt`, `it` or `ot`.
+  The fake server of the tests answers it too.
+- A title for a compare is the stored title with each wide form of the spec table as its plain character.
+  Both sides go through the same function.
+  No title, or an empty one, matches nothing.
+  The stored title does not change.
+- A candidate is a new server feed whose `url_key` or compare title is that of a Local feed.
+- The read phase asks for all ids of each candidate, before the other id lists.
+- A candidate with no id is not stored.
+  So it gets no feed row, and no folder only for it.
+- The write computes the candidates again from the Local feeds that it reads in its transaction.
+  A candidate whose ids this sync did not read is not stored, and the next sync reads them.
+- `place_feeds` gets the set of server ids that are not stored.
+  Such a feed takes no URL from another new feed.
+- A feed that the app already stores is never hidden by this rule.
+
+### Move of Local feeds (step 4c)
+
+New file `crates/r2s2-core/src/freshrss/moves.rs`: pure functions for the feed pairs and the article links.
+`sync.rs` calls them in the read phase and again in the write.
+
+**The pairs.**
+
+- The input is every Local feed, and every server feed of the list, the stored ones included.
+- Rules 1, 2 and 3 run in this order, each over all feeds that no earlier rule found.
+  A rule finds each Local feed and server feed that have at least one partner under it.
+  All of them leave the later rules.
+- A pair counts only when the Local feed has one partner, and the server feed has one partner.
+  A server feed with no article counts as a partner.
+- Rule 3 needs equal compare titles, and one link text that is unique on each side.
+  The Local side is every stored article of the feed.
+  The server side is every article that the server has for the feed, of any age.
+- A pair moves only when the server feed is new and has at least one article.
+
+**What the sync reads.**
+
+- For each candidate of step 4b, it now also asks for the contents of all its ids.
+- A stored server feed can block rule 3.
+  When rules 1 and 2 leave its title to a Local feed and a new server feed, the sync reads all its ids and contents too.
+- A feed that a move or a block does not need costs no request.
+- A pair is movable when the read phase finds it under the rules, its server feed is new, and it has an article.
+  `removing` does not change that.
+- A server feed of a movable pair counts as shown for the whole read phase, whether the write moves it or not.
+  Its ids ignore `Dropped`, its articles are not dropped as those of a feed that does not show, and none goes into `Dropped`.
+
+**The write**, in the same `IMMEDIATE` transaction.
+
+- It computes the pairs again, from the Local feeds and articles that it reads there.
+- It moves nothing when the Local feeds differ from those of the read phase, by their ids, URLs and titles.
+  The next sync moves.
+- It reads `removing` there.
+  While it is set, no feed moves.
+- A new server feed of a pair that cannot move now is not stored.
+  The causes are `removing`, Local feeds that differ, or ids that this sync did not read.
+  So it can still move later.
+- A new candidate whose articles this sync did not read is not stored, as in step 4b.
+- A move changes the row before `write_feeds`: the source, `remote_id` and title, and no folder.
+  The URL stays until `write_feeds` writes the server URL, through its temporary URL.
+  `write_feeds` then treats the row as a stored FreshRSS feed, and sets the folder and the site link.
+  The feed keeps its id, its articles and its icon.
+- A moved feed sets `move_unmatched` on all its articles, and then matches them as below.
+  So the move and a later match are one code path.
+
+**The article match.**
+
+- A link matches when exactly one stored article of the feed has it, and that article has `move_unmatched`,
+  and exactly one server article of this sync has it.
+  The texts compare exactly, as `feed-rs` and `canonical[0].href` give them.
+  No link matches nothing.
+- A matched article keeps its row, its title and its body.
+  It takes the server id as `remote_id` and `guid`, and loses `move_unmatched`.
+  It gets `read_pending` when it is read, and `star_pending` when it is starred.
+  Then `set_server_state` gives it the server state where no mark is pending.
+  Its server article is not inserted.
+- An unmatched article stays, with no `remote_id`, and keeps `move_unmatched`.
+- A purged article never has `move_unmatched`, so a new article cannot merge into it.
+- A later server article that matches is not dropped for its age.
+- The new marks go out at the next sync.
+
+**The app.**
+
+- No new update: a move changes rows, so the sync sends `SourceSynced`.
+- A Remove Feed confirmation can be open while its feed moves.
+  Its accept deletes the feed only while the feed is in a Local source, in one statement, and else changes nothing.
+  The dialog closes in both cases.
+  `write_feeds` keeps `delete_feed` for FreshRSS feeds.
+- A selection of the moved feed stays on it, under FreshRSS.
+  A selection of a Local folder stays, and "Unfiled" of Local clears when it goes.
+  A Local folder that the move empties stays.
 
 ### Message block (step 5)
 
@@ -450,21 +546,35 @@ A fake server answers with the recorded content types, `text/html` for `token` a
 | Results for a removed account are dropped | `sync.rs` | core | 3 |
 | Site link: a usable `htmlUrl` is stored, else the old one stays; no feed image; icon attempt times and Refresh Feed | loop | core | 3 |
 | The reload keeps selection, filter, kept rows and the open article; a gone selection clears; the Starred list rule | `app.rs`, `ui_test.rs` | app, window | 3 |
-| A moved feed keeps its articles; match by a unique link; marks are pending; unmatched stay with no mark; a later match, also for a feed that had no article on the server at the move | `sync.rs` | core | 4 |
-| Equal links, no link, and a purged stored article with the same link: the new article stays separate and unread | `sync.rs` | core | 4 |
-| A later match takes only `move_unmatched` articles | `sync.rs` | core | 4 |
-| A starred Local article older than 30 days matches a read server article, and gets its star; the other older articles of the feed stay | `sync.rs` | core | 4 |
-| A `remote_id` match stores the changed URL | `sync.rs` | core | 3 |
-| A feed rename on the server arrives at the next sync, and shows in the sidebar and the article rows | `sync.rs`, `app.rs` | core, app | 3 |
-| A dropped feed and a second feed that takes its URL, with its title unchanged: the second keeps its articles, and the dropped one goes | `sync.rs` | core | 3 |
-| A renumbered list with the same URLs keeps each feed's articles | `sync.rs` | core | 3 |
-| A renumbered list that also drops a feed: the listed `remote_id` has another title, so the URL match keeps the articles with their feed | `sync.rs` | core | 3 |
-| A dropped article is not asked for again, until its feed shows or it is unread or starred | `sync.rs`, loop | core | 3 |
-| A changed URL that is a Local URL: the old URL stays, also after a second sync, both feeds keep their articles, and the new URL arrives when the Local feed goes | `sync.rs` | core | 3, 4 |
-| Two feeds that swap URLs, or take each other's old URL, keep their own articles | `sync.rs` | core | 3 |
-| A Local feed added during a sync moves at the next sync | `sync.rs` | core | 4 |
-| A URL that differs by scheme, case or a trailing slash does not match, and nothing is lost | `sync.rs` | core | 4 |
-| A selection and an open article survive the move | `app.rs` | app | 4 |
+| A moved feed keeps its id, articles and icon, takes the server URL, title and folder, and leaves Local | `sync.rs` | core | 4c |
+| Match by a unique link: the row, title and body stay; `remote_id` and `guid` change; a read and a star are pending and go out at the next sync | `sync.rs` | core | 4c |
+| A Local read and unread article against the other server state: the mark wins, and else the server state | `sync.rs` | core | 4c |
+| Shared links on either side, no link, and a link that differs in one character: no match, no mark, both copies stay | `moves.rs`, `sync.rs` | core | 4c |
+| A later match takes only `move_unmatched` articles, also for a feed with no server article for them at the move, and an old read one | `sync.rs` | core | 4c |
+| A purged stored article with the same link: the new article stays separate and unread | `sync.rs` | core | 4c |
+| A starred Local article older than 30 days matches a read server article and gets its star; the other old articles of the feed are stored | `sync.rs` | core | 4c |
+| `url_key`: `http` and `https`, `www.`, the last slash, the case of scheme and host; not the case of the path, the query, the port, the user info or two slashes | `logic/feeds.rs` | core | 4a |
+| Add Feed of a near address selects the stored feed, adds nothing, and fetches the stored URL; the same text wins, else the first in list order; a FreshRSS feed is not fetched | `app.rs`, `ui_test.rs` | app, window | 4a |
+| Import skips a near address, also a second one in one file, and keeps the folder of the stored feed | `app.rs` | app | 4a |
+| Each wide form compares as its plain character, on both sides; no title matches no title | `moves.rs` | core | 4b |
+| An empty new server feed with a near URL or an equal title is not stored and makes no folder; one with neither is stored; a stored empty feed stays | `sync.rs` | core | 4b |
+| A hidden feed shows when its Local feed goes; a Local feed added during a sync hides it until its ids are read | `sync.rs` | core | 4b |
+| The list of all ids asks for the feed stream with no filter, and pages | `api.rs` | core | 4b |
+| Each rule moves a feed; the rules run in order; a feed that a rule finds takes no later part | `moves.rs` | core | 4c |
+| Two Local or two server feeds for one rule: none moves; a server feed with articles shows, and an empty one is hidden | `moves.rs`, `sync.rs` | core | 4c |
+| An empty server feed and a stored server feed each block a pair of rule 1 or 2 | `moves.rs`, `sync.rs` | core | 4c |
+| Rule 3 finds a shared link only in an old read article, or counts it shared because of one; a stored server feed blocks it | `sync.rs` | core | 4c |
+| Equal titles with no shared link: the Local feed stays, and the server feed shows | `sync.rs` | core | 4c |
+| A server feed with no article does not move; the Local feed still fetches; a later sync with an article moves it | `sync.rs`, loop | core | 4c |
+| A moved feed that trades or takes a URL of another feed writes with no `UNIQUE` error | `sync.rs` | core | 4c |
+| A failed list of all ids, or a failed contents request, writes nothing and moves nothing | `sync.rs` | core | 4c |
+| `removing`, set while the sync reads the server: no move and no stored server feed; the next sync with it clear moves | `sync.rs` | core | 4c |
+| A Local feed added, removed or retitled during a sync: that sync moves nothing, and the next one moves | `sync.rs` | core | 4c |
+| A rule 1 move is matched and pending in the same sync, with an old read article and one that an earlier sync put in `Dropped` | `sync.rs` | core | 4c |
+| The same after a sync with `removing` set: that sync puts nothing of the feed in `Dropped`, and the next one matches it all | `sync.rs` | core | 4c |
+| A Remove Feed confirmation that is open while its feed moves removes nothing, and closes | `app.rs` | app | 4c |
+| A new server article with the link of an already stored one merges nothing, with or without an unmatched article of that link | `sync.rs` | core | 4c |
+| A selection and an open article survive the move; a gone "Unfiled" selection clears | `app.rs` | app | 4c |
 | Block: each cause with heading, sentence and full sentence, the empty list too; it goes after a success; it shows while collapsed; a certificate, a refused redirect and a not-FreshRSS answer map as the table says | `ui_test.rs` | window | 5 |
 | A click on the block selects nothing and keeps the focused pane; it is not a drop target | `ui_test.rs` | window | 5 |
 | The block sits below the list; in a low window the list shrinks and the block keeps its height | `ui_test.rs` | window | 5 |
@@ -475,12 +585,18 @@ A fake server answers with the recorded content types, `text/html` for `token` a
 | Remove checks again; no mark gives an immediate delete | `app.rs` | app | 6 |
 | A mark during the send goes out before the delete | `app.rs` | app | 6 |
 | A flag that a second connection sets after the last send stops the delete, and goes out | `queries.rs`, `app.rs` | core, app | 6 |
-| A sync write moves no feed while `removing` is set | `sync.rs` | core | 6 |
 | The column is set when the confirmation opens; Cancel, Escape, close, Quit, a replacing dialog and a start clear it | `app.rs`, `ui_test.rs` | app, window | 6 |
 | Cancel, Escape, close and Quit keep the source and the unsent marks | `ui_test.rs`, `app.rs` | window, app | 6 |
 | The 10 second limit; each failed send heading and cause; the source is gone | `app.rs`, `ui_test.rs` | app, window | 6 |
 | No second removal dialog while it sends | `ui_test.rs` | window | 6 |
 | A sync that runs beside the send writes nothing for the removed source | `sync.rs` | core | 6 |
+
+Some tests of `freshrss/sync.rs` give a Local feed the URL of a server feed with articles.
+Step 4c changes what they expect, because that feed now moves.
+`a_server_feed_with_a_local_url_does_not_show` covers a server feed with no article instead,
+and the move has its own tests.
+The dropped-article tests need another reason for a feed that does not show, such as `removing`.
+Each keeps all that it checks.
 
 Existing tests that expect schema version 4 get version 5.
 Tests of the File menu get the new items.
@@ -488,35 +604,38 @@ The new rules need that, so it is not a loosening.
 
 ## Progress
 
-Create these tasks.
+Steps 1, 2, 3, 3a, 5, 6 and 7 are built.
+Create these tasks for step 4.
 Each has `metadata.stage` and `metadata.step`.
 
 | Task | `metadata.stage` | `metadata.step` |
 |---|---|---|
-| Build step N, for N from 1 to 6 | `build` | `sN` |
-| Build step 3a | `build` | `s3a` |
-| Compare the links (owner runs the script) | `verify` | `s3a` |
-| Report step 3a | `report` | `s3a` |
-| Verify step N (gate, owner checks listed) | `verify` | `sN` |
-| Report step N | `report` | `sN` |
-| Build step 7 (documentation agent) | `build` | `s7` |
-| Report step 7 | `report` | `s7` |
+| Build step 4a | `build` | `s4a` |
+| Verify step 4a (gate) | `verify` | `s4a` |
+| Report step 4a | `report` | `s4a` |
+| Build step 4b | `build` | `s4b` |
+| Describe the hidden feeds (documentation agent) | `build` | `s4b` |
+| Verify step 4b (gate) | `verify` | `s4b` |
+| Report step 4b | `report` | `s4b` |
+| Build step 4c | `build` | `s4c` |
+| Describe the move (documentation agent) | `build` | `s4d` |
+| Verify step 4c (gate, owner checks listed) | `verify` | `s4c` |
+| Report step 4c | `report` | `s4c` |
 
 The review loop creates its own review task, with `metadata.stage` `review`.
 The coordinator then sets that task's `metadata.step` with one `TaskUpdate`.
 
-Parallel strands: step 1 only.
-It needs no server, and can run while milestone 10 runs.
-Steps 2 to 6 build on each other in `schema.rs`, `sync/mod.rs`, `app.rs` and `main.slint`.
-Step 4 starts only after step 3a and after open questions 1 and 2 have answers.
-Step 3a needs step 1 only.
+Parallel strands: none.
+Step 4b uses `url_key` of step 4a, and step 4c uses the reads of step 4b.
+Each of them changes `freshrss/sync.rs` or `app.rs`.
 
 ## Delivery
 
 Each step is one commit on the branch `freshrss`.
+Step 4 is three commits, 4a, 4b and 4c, each with its own review.
 Each passes `cargo test --workspace` and clippy with no warning for r2s2.
 Steps 2 and 6 also run `cargo build --release -p r2s2`.
-The branch merges after step 7, because steps 2 and 3 leave the move for step 4.
+The branch merges after step 4c, because no earlier step moves a Local feed.
 Each step moves the rules that it makes true from Planned to Behavior, and replaces the Behavior lines that they name.
 A rule that a step makes only in part stays in Planned until the last part.
 No step runs `cargo fmt`.
@@ -573,14 +692,59 @@ The move rests on equal link text, so this runs on the owner's real feeds before
 - The result goes to a file of its own, `deploy/freshrss/link-facts.md`, because `probe.sh` overwrites `api-facts.md`.
 - A difference from this plan, a near miss included, goes back to planning before step 4.
 
-### Step 4: `feat(core): Move Local feeds that FreshRSS has to FreshRSS`
+### Step 4a: `feat(slint): Treat a near feed address as a feed you have`
 
-- Files: `freshrss/sync.rs`, `db/queries.rs`, `app.rs`.
-- Spec move: "A feed URL is in one source only" and the move rules, the exact URL text included.
-  That covers the unique-link match, the older articles and the old URL that stays.
-- Waits for step 3a, and for the answers to open questions 1 and 2.
-  With option A of question 1, the specification agent first removes the guid from the match rule.
-- Owner check: on a test home folder, export, import, connect, and look at one moved feed.
+- Files: `logic/feeds.rs`, `app.rs`, `ui_test.rs`.
+- Spec move: "Add Feed and Import OPML" of `main-window.md`, with the two Behavior lines that it names.
+  Its link for rules 1 and 2 stays on the Planned rules of `freshrss.md` until step 4c.
+- No sync changes, and no stored URL changes.
+
+### Step 4b: `feat(core): Hide an empty server feed that a Local feed matches`
+
+- Files: `freshrss/api.rs`, `freshrss/sync.rs`, `freshrss/moves.rs`.
+- Spec move: "Some server feeds with no article on the server are not stored and do not show",
+  with the Behavior line that it widens.
+  The title compare rule stays in Planned until step 4c, which also uses it for a move.
+- It moves no feed, so it is safe on its own.
+- The documentation agent updates `README.md`, "Local feeds that are also on the server",
+  and `docs/known-gaps.md`, "FreshRSS source", for the hidden server feeds.
+  Its changes join the commit of step 4b by an amend.
+
+### Step 4c: `feat(core): Move Local feeds that FreshRSS has to FreshRSS`
+
+One commit holds the feed pairs, the move, the article match, the pending marks and `removing`.
+No part of it can go in alone, because a move with no match or no mark loses read and star state.
+
+- Files: `freshrss/moves.rs`, `freshrss/sync.rs`, `db/queries.rs`, `db/mod.rs`, `app.rs`, `deploy/freshrss/README.md`.
+- Seed data: server answers in the `freshrss` test fake, with old, starred and shared-link articles.
+- Spec move: every other rule of "Feeds and sources" under Planned in `freshrss.md`,
+  and "Remove Source" under Planned in `main-window.md`.
+  Replace the Behavior line that the rules name.
+  Make the links to `freshrss.md#planned` point to the Behavior rules.
+- `deploy/freshrss/README.md`, "Compare the article links": step 10 says that such a feed does not move.
+  Make it say which feeds move.
+- Owner check, on a test home folder first: export, import into FreshRSS, connect,
+  and look at one moved feed, one starred article in the web page, and one feed that the server cannot fetch.
+- Owner check, before the first run on real data: copy the database.
+  When that data already has the FreshRSS account, use Remove Source and add the account again.
+  A server feed that the app stores does not take a Local feed.
+- Tell the owner with these checks: a moved feed is a FreshRSS feed.
+  Remove Source, an unsubscribe on the server and "hidden" on the server delete it,
+  with its unmatched Local articles, the starred ones too.
+  Those articles exist nowhere else.
+
+### Step 4d: `docs(readme): Describe the move of Local feeds`
+
+For the documentation agent.
+Its changes join the commit of step 4c by an amend, because the rules file wants code and documents together.
+
+- `README.md`: "Local feeds that are also on the server" describes which feeds move, when, and what does not match.
+  It names the database copy, and Remove Source and add again for an account of an earlier build.
+  It says that Remove Source, an unsubscribe and "hidden" then delete a moved feed with its unmatched Local articles,
+  the starred ones too, and that those articles exist nowhere else.
+- `docs/known-gaps.md`, "FreshRSS source": the move gap and the exact-URL lines go.
+  Add the limits under Risks: another path or host, a link that differs, the account of an earlier build,
+  and the unmatched Local articles that go with a moved feed.
 
 ### Step 5: `feat(slint): Show FreshRSS errors below the sidebar list`
 
@@ -609,9 +773,9 @@ For the documentation agent.
 - **Size.**
   This is the largest milestone so far: a client, a migration, a sync, three dialogs and a new header look.
   The rules drive it.
-  The two costly rules are the move with its matching (step 4) and the send before Remove Source (step 6).
+  The two costly rules are the move with its matching (steps 4a to 4c) and the send before Remove Source (step 6).
   Without them the owner loses history at the start, or marks at the end.
-  The plan keeps each in its own step, so the owner can stop before either.
+  The plan keeps each in its own steps, so the owner can stop before either.
 - **FreshRSS facts.**
   The client rests on `api-facts.md`, from one server with small probe feeds.
   The rest comes from the source of that version.
@@ -619,27 +783,35 @@ For the documentation agent.
 - **Link text.**
   R2S2 reads a link with `feed-rs`, and FreshRSS with its own parser.
   A difference leaves both copies, and the star stays in R2S2.
-  Step 3a measures it on the real feeds.
+  The comparison of step 3a found that a few links can differ in another way than the kinds it names.
 - **Bodies.**
   A new FreshRSS article can show enclosures that the Local fetch does not show.
 - **A cheaper move.**
-  With no move, step 4 and its matching go, and so do step 3a and questions 1 and 2.
-  The owner then removes each Local feed by hand, and loses its stars and read history.
+  Without rule 3, the sync reads no contents of a stored server feed, and `moves.rs` is smaller.
+  A feed whose path or host differs then stays in Local, and shows twice.
+  The owner chose rule 3, so the plan keeps it.
+- **A moved feed goes as a FreshRSS feed does.**
+  Remove Source, an unsubscribe and "hidden" delete its unmatched Local articles, the starred ones too.
+  Those articles exist nowhere else.
 - **The move cannot be undone.**
   A bad match mixes two articles.
   The database copy is the only way back.
-- **URL text.**
-  The match is exact.
-  A feed that FreshRSS rewrites stays in Local, and shows twice.
-  The owner then removes the Local one, and loses its articles, the starred ones too.
-  This happens to each feed with a permanent redirect (open question 2).
+- **Feeds that no rule finds.**
+  A feed with another path or host and no shared link, or another title, stays in Local and shows twice.
+- **An account that an earlier build added.**
+  Each server feed that the app already stores takes no Local feed.
+  The owner must use Remove Source and add the account again.
+- **A shown server feed cannot move later.**
+  This holds for an unclear pair with articles, and for an equal title with no shared link.
+- **Requests for hidden feeds.**
+  Each sync reads all ids of each server feed that stays hidden.
 - **Old `&amp;` URLs** from an earlier import stay as they are, and such a feed can fail on the server.
 - **After the last unsubscribe** on the server, each sync fails until the owner uses Remove Source.
 - **"Uncategorized" is found by its name.**
   A server that renames or translates it gives a folder of that name (not checked: the probe skipped another language).
 - **Equal links.**
   Some feeds give each article the same link.
-  The server gives no guid, so both copies of such an article stay (open question 1).
+  The server gives no guid, so both copies of such an article stay.
 - **Older articles of moving feeds** can make the first sync large.
 - **A changed URL onto a Local URL** shows the feed twice until the user removes the Local one.
 - **Rule 1 of the feed match reads the title.**
@@ -665,10 +837,12 @@ The spec holds these rules (`93a0c21`, `0fd7772`, `811a4bd`, `2cfb5d2`, and the 
 - An empty feed list while the app has FreshRSS feeds is a failed sync.
 - Redirects are followed on the same host only, another port included, and never from `https` to `http`.
 - A stored article is not fetched again.
-- A Local feed moves only on the exact URL, and only for a server feed that the app does not have yet.
+- A Local feed moves by the same URL text, a near URL, or the same title and a shared link (`a43c05b`).
+  It moves only for one Local and one server feed, to a server feed that the app does not have yet,
+  and only when the server has an article for it.
+- In every unclear case no Local feed moves.
 - No stored URL changes for an entity.
-- A match takes the link only when it is unique on both sides, and else the guid.
-  The server gives no guid (open question 1).
+- An article of a moved feed matches by a link that is unique on both sides, and by nothing else.
 - A server URL that changes to a Local URL leaves both feeds, and the FreshRSS feed keeps its old URL.
 - No sync moves a Local feed from the time the Remove Source confirmation opens until the dialog closes or the send ends.
 - Import OPML decodes XML entities.
@@ -680,42 +854,4 @@ The spec holds these rules (`93a0c21`, `0fd7772`, `811a4bd`, `2cfb5d2`, and the 
 
 ## Open questions
 
-### 1. The match of a moved feed with no guid
-
-The spec matches by a unique link, "and else by the guid".
-The FreshRSS API sends no guid, so the second part cannot be built.
-The first part needs the same link text in R2S2 and in FreshRSS, and nothing checked that.
-This blocks step 4.
-
-- **A. Match by the unique link only.**
-  An article with a shared link, or with none, stays unmatched.
-  It shows beside the server copy, and its star stays in R2S2.
-  A unique link gives no wrong merge.
-  Cost: one spec line, and duplicates where a link is shared or differs.
-- **B. Match the rest by title and publish time, unique on both sides.**
-  Cost: a new rule, more tests, and a wrong merge is possible.
-  The server changes some title characters, so the app must map them back to compare.
-
-Recommendation: A, and read the result of step 3a before the build of step 4.
-
-### 2. A feed that the server gets through a permanent redirect
-
-FreshRSS stores the new URL, and Local keeps the old one.
-The exact URL match then fails: the feed stays in Local, and shows twice.
-This blocks step 4.
-The answer is needed before step 4 reaches real data:
-a move happens only for a server feed that the app does not have yet, so a later rule cannot move such a feed.
-
-- **A. Keep the exact match.**
-  The owner removes the Local copy with Remove Feed.
-  That deletes its articles, the starred ones too, and no star or read state reaches the server.
-  Cost: nothing to build.
-- **B. A Local fetch stores the new URL after a permanent redirect.**
-  The export and the match then agree.
-  Cost: a new rule for every Local feed, a change of stored URLs, and a case for two feeds that end at one URL.
-- **C. Also match a URL that differs only by `https` or `www`.**
-  Cost: a new rule that covers these two redirects only, and can match two different feeds.
-
-Recommendation: A, when the owner has few stars in such feeds.
-Step 3a shows how many Local feeds have no server feed with their URL.
-The owner checks the stars of those feeds in the real app.
+None.
