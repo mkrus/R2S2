@@ -241,6 +241,64 @@ pub(crate) fn insert_remote_article(conn: &Connection, article: &Article, remote
     Ok(())
 }
 
+/// The guid and link of a stored article, and whether a move left it with no server article.
+pub(crate) struct ArticleLink {
+    pub id: i64,
+    pub guid: String,
+    /// Empty with no link.
+    pub link: String,
+    pub unmatched: bool,
+}
+
+pub(crate) fn article_links(conn: &Connection, feed_id: i64) -> anyhow::Result<Vec<ArticleLink>> {
+    let mut stmt = conn
+        .prepare_cached("SELECT id, guid, COALESCE(link, ''), move_unmatched FROM articles WHERE feed_id = ?1 ORDER BY id")
+        .context("prepare article_links")?;
+    let rows = stmt
+        .query_map(params![feed_id], |r| Ok(ArticleLink { id: r.get(0)?, guid: r.get(1)?, link: r.get(2)?, unmatched: r.get(3)? }))
+        .context("query article_links")?;
+    rows.collect::<Result<_, _>>().context("collect article_links")
+}
+
+/// Move a Local feed with its articles to the FreshRSS source, as the server feed `remote_id`.
+/// It is in no folder, and keeps its URL.
+/// Each of its articles has no server article yet.
+pub(crate) fn move_to_source(
+    conn: &Connection,
+    feed_id: i64,
+    source_id: i64,
+    remote_id: &str,
+    title: Option<&str>,
+) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE feeds SET source_id = ?2, remote_id = ?3, title = ?4, folder_id = NULL WHERE id = ?1",
+        params![feed_id, source_id, remote_id, title],
+    )
+    .context("move_to_source: feed")?;
+    conn.execute("UPDATE articles SET move_unmatched = 1 WHERE feed_id = ?1", params![feed_id])
+        .context("move_to_source: articles")?;
+    Ok(())
+}
+
+/// Give an article of a moved feed the identity of its server article.
+/// A read state and a star that it has become pending marks.
+pub(crate) fn match_article(conn: &Connection, article_id: i64, remote_id: i64) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE articles
+         SET remote_id = ?2, guid = ?3, move_unmatched = 0, read_pending = is_read, star_pending = is_starred
+         WHERE id = ?1",
+        params![article_id, remote_id, remote_id.to_string()],
+    )
+    .context("match_article")?;
+    Ok(())
+}
+
+/// Whether a removal of the source is open.
+pub(crate) fn is_removing(conn: &Connection, source_id: i64) -> anyhow::Result<bool> {
+    conn.query_row("SELECT removing FROM freshrss_accounts WHERE source_id = ?1", params![source_id], |r| r.get(0))
+        .context("is_removing")
+}
+
 /// The server id of each feed of a source that has one, by feed id.
 pub(crate) fn feed_remote_ids(conn: &Connection, source_id: i64) -> anyhow::Result<HashMap<i64, String>> {
     let mut stmt = conn
@@ -473,6 +531,18 @@ pub fn delete_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<()> {
     conn.execute("DELETE FROM feeds WHERE id = ?1", params![feed_id])
         .context("delete_feed")?;
     Ok(())
+}
+
+/// Delete a feed while a Local source holds it.
+/// Returns false when the feed is gone, or in another source.
+pub fn delete_local_feed(conn: &Connection, feed_id: i64) -> anyhow::Result<bool> {
+    let deleted = conn
+        .execute(
+            "DELETE FROM feeds WHERE id = ?1 AND source_id IN (SELECT id FROM sources WHERE kind = 'local')",
+            params![feed_id],
+        )
+        .context("delete_local_feed")?;
+    Ok(deleted == 1)
 }
 
 pub fn update_feed_meta(

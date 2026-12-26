@@ -9,7 +9,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::Connection;
 
 use super::api::{FreshRssApi, FreshRssError, IdList, Mark, ServerFeed, ServerItem};
-use super::moves::{self, LocalFeed};
+use super::moves::{self, Listed, LocalFeed};
 use crate::db::queries::{self, RemoteArticle, RemoteFeed};
 use crate::db::SqliteStore;
 use crate::feed::html::{html_to_display_text, title_to_plain_text};
@@ -38,8 +38,10 @@ pub struct Dropped {
 struct Server {
     /// The titles are as the app stores them.
     feeds: Vec<ServerFeed>,
-    /// The server ids of the feeds that a Local feed matches and that have an article.
-    with_article: HashSet<String>,
+    /// The new feeds that a Local feed matches, and the stored ones that can block a move, by server id.
+    read_feeds: HashMap<String, ReadFeed>,
+    /// The Local feeds at the start of the sync.
+    local: Vec<LocalFeed>,
     unread: HashSet<i64>,
     starred: HashSet<i64>,
     /// The stored articles that had a server copy when the sync asked the server.
@@ -48,6 +50,13 @@ struct Server {
     items: Vec<NewArticle>,
     /// The ids of the stored articles that the server purged.
     purged: HashSet<i64>,
+}
+
+/// What the server holds of one feed, of any age.
+struct ReadFeed {
+    has_article: bool,
+    /// The article links that one article of the feed has.
+    links: HashSet<String>,
 }
 
 /// An article of the server that the app does not have yet.
@@ -139,18 +148,29 @@ async fn read_server<A: FreshRssApi>(
     for feed in &mut feeds {
         feed.title = server_title(&feed.title).unwrap_or_default();
     }
-    let (stored_feeds, local) = load_feeds(store.connection(), account.source_id)?;
-    let mut with_article = HashSet::new();
-    let matched = matched_new_feeds(&stored_feeds, &local, &feeds);
-    for feed in feeds.iter().filter(|feed| matched.contains(feed.remote_id.as_str())) {
-        // A feed with a Local URL never shows, so its ids have no use.
-        if local.iter().any(|l| l.url == feed.url) {
-            continue;
-        }
-        if !api.item_ids(account, IdList::All, Some(&feed.remote_id)).await?.is_empty() {
-            with_article.insert(feed.remote_id.clone());
-        }
+    let (stored_feeds, mut local) = load_feeds(store.connection(), account.source_id)?;
+    load_links(store.connection(), &mut local)?;
+    let new: Vec<bool> = match_feeds(&stored_feeds, &feeds).iter().map(Option::is_none).collect();
+    let candidates = matched_new_feeds(&stored_feeds, &local, &feeds);
+    let listed: Vec<Listed> = feeds.iter().map(|feed| Listed { feed, links: None }).collect();
+    let mut wanted_feeds: Vec<usize> =
+        (0..feeds.len()).filter(|&i| candidates.contains(feeds[i].remote_id.as_str())).collect();
+    wanted_feeds.extend(moves::title_blockers(&local, &listed, &new));
+    let mut read_feeds = HashMap::new();
+    let mut read_items = Vec::new();
+    // Read before the other id lists, so that each unread or starred article here is in them too.
+    for feed in wanted_feeds.into_iter().map(|i| &feeds[i]) {
+        let ids = api.item_ids(account, IdList::All, Some(&feed.remote_id)).await?;
+        let items = if ids.is_empty() { Vec::new() } else { api.items(account, &ids).await? };
+        let links = moves::unique_links(items.iter().map(|item| item.link.as_str()));
+        read_feeds.insert(feed.remote_id.clone(), ReadFeed { has_article: !items.is_empty(), links });
+        read_items.extend(items);
     }
+    let movable: HashSet<&str> = plan_moves(&stored_feeds, &local, &feeds, &read_feeds, true)
+        .movable
+        .into_iter()
+        .map(|(_, i)| feeds[i].remote_id.as_str())
+        .collect();
     let since = IdList::ReadSince((now - READ_AGE).timestamp());
     let mut unread: HashSet<i64> = api.item_ids(account, IdList::Unread, None).await?.into_iter().collect();
     let starred: HashSet<i64> = api.item_ids(account, IdList::Starred, None).await?.into_iter().collect();
@@ -170,11 +190,21 @@ async fn read_server<A: FreshRssApi>(
         .map(|a| a.remote_id)
         .collect();
     // Read again, because the Local feeds can change while the server answers.
-    let (stored_feeds, local) = load_feeds(store.connection(), account.source_id)?;
-    let hidden = hidden_feeds(&stored_feeds, &local, &feeds, &with_article);
-    let placed = place_feeds(&stored_feeds, &local, &feeds, &hidden);
-    let shown: HashSet<&str> =
+    let (stored_feeds, local_now) = load_feeds(store.connection(), account.source_id)?;
+    let hidden = empty_matches(&stored_feeds, &local_now, &feeds, &read_feeds);
+    let placed = place_feeds(&stored_feeds, &local_now, &feeds, &hidden);
+    let mut shown: HashSet<&str> =
         feeds.iter().zip(&placed).filter(|(_, p)| p.url.is_some()).map(|(f, _)| f.remote_id.as_str()).collect();
+    shown.extend(&movable);
+    // The links that a new article of a feed can match, by the server id of the feed.
+    let mut unmatched: HashMap<&str, HashSet<String>> = HashMap::new();
+    for (feed, p) in feeds.iter().zip(&placed) {
+        if let Some(s) = p.matched {
+            let links = queries::article_links(store.connection(), stored_feeds[s].id)?;
+            let links = links.into_iter().filter(|a| a.unmatched && !a.link.is_empty()).map(|a| a.link);
+            unmatched.insert(&feed.remote_id, links.collect());
+        }
+    }
     let mut new: Vec<i64> =
         unread.iter().chain(&starred).chain(&read).copied().filter(|id| !held.contains(id)).collect();
     new.sort_unstable();
@@ -184,8 +214,15 @@ async fn read_server<A: FreshRssApi>(
         Some(None) => unread.contains(id) || starred.contains(id),
         Some(Some(feed)) => shown.contains(feed.as_str()),
     });
-    let wanted: Vec<i64> = new.iter().chain(&left).copied().collect();
-    let items = if wanted.is_empty() { Vec::new() } else { api.items(account, &wanted).await? };
+    // Each article of a feed that moves is stored, also one that is in no list or that a sync dropped.
+    read_items.retain(|item| {
+        !held.contains(&item.remote_id)
+            && (movable.contains(item.feed_remote_id.as_str()) || new.binary_search(&item.remote_id).is_ok())
+    });
+    let at_hand: HashSet<i64> = read_items.iter().map(|item| item.remote_id).collect();
+    let wanted: Vec<i64> = new.iter().filter(|id| !at_hand.contains(id)).chain(&left).copied().collect();
+    let mut items = if wanted.is_empty() { Vec::new() } else { api.items(account, &wanted).await? };
+    items.extend(read_items);
 
     let found: HashSet<i64> = items.iter().map(|item| item.remote_id).collect();
     let purged = stored
@@ -199,13 +236,18 @@ async fn read_server<A: FreshRssApi>(
         let (is_read, is_starred) = (!unread.contains(&item.remote_id), starred.contains(&item.remote_id));
         if !shown.contains(item.feed_remote_id.as_str()) {
             dropped.items.insert(item.remote_id, Some(item.feed_remote_id));
-        } else if is_read && !is_starred && item.published.is_some_and(|time| time < oldest) {
+        } else if is_read
+            && !is_starred
+            && item.published.is_some_and(|time| time < oldest)
+            && !movable.contains(item.feed_remote_id.as_str())
+            && !unmatched.get(item.feed_remote_id.as_str()).is_some_and(|links| links.contains(&item.link))
+        {
             dropped.items.insert(item.remote_id, None);
         } else {
             new_articles.push(new_article(item, is_read, is_starred));
         }
     }
-    Ok(Server { feeds, with_article, unread, starred, stored, items: new_articles, purged })
+    Ok(Server { feeds, read_feeds, local, unread, starred, stored, items: new_articles, purged })
 }
 
 fn new_article(item: ServerItem, is_read: bool, is_starred: bool) -> NewArticle {
@@ -241,10 +283,19 @@ fn load_feeds(conn: &Connection, source_id: i64) -> anyhow::Result<(Vec<Stored>,
             let remote_id = remote_ids.remove(&feed.id);
             stored.push(Stored { id: feed.id, url: feed.url, remote_id, title: feed.title });
         } else {
-            local.push(LocalFeed { url: feed.url, title: feed.title });
+            local.push(LocalFeed { id: feed.id, url: feed.url, title: feed.title, links: HashSet::new() });
         }
     }
     Ok((stored, local))
+}
+
+/// Load the article links of the Local feeds, which only `plan_moves` reads.
+fn load_links(conn: &Connection, local: &mut [LocalFeed]) -> anyhow::Result<()> {
+    for feed in local {
+        let links = queries::article_links(conn, feed.id)?;
+        feed.links = moves::unique_links(links.iter().map(|a| a.link.as_str()));
+    }
+    Ok(())
 }
 
 /// Where a listed feed goes.
@@ -261,17 +312,61 @@ fn matched_new_feeds<'a>(stored: &[Stored], local: &[LocalFeed], feeds: &'a [Ser
     moves::candidates(local, feeds.iter().zip(matches).filter(|(_, m)| m.is_none()).map(|(feed, _)| feed))
 }
 
-/// The new feeds that the source does not store:
-/// a Local feed matches them, and the sync found no article of them.
-fn hidden_feeds<'a>(
+/// What a sync does with the new feeds that a Local feed matches.
+struct Moves<'a> {
+    /// The Local feed id and the index of the listed feed of each feed that moves.
+    movable: Vec<(i64, usize)>,
+    /// The new feeds that the source does not store.
+    hidden: HashSet<&'a str>,
+}
+
+/// The new feeds that a Local feed matches, and that the sync found no article of.
+fn empty_matches<'a>(
     stored: &[Stored],
     local: &[LocalFeed],
     feeds: &'a [ServerFeed],
-    with_article: &HashSet<String>,
+    read_feeds: &HashMap<String, ReadFeed>,
 ) -> HashSet<&'a str> {
-    let mut hidden = matched_new_feeds(stored, local, feeds);
-    hidden.retain(|&id| !with_article.contains(id));
-    hidden
+    let mut empty = matched_new_feeds(stored, local, feeds);
+    empty.retain(|&id| !read_feeds.get(id).is_some_and(|read| read.has_article));
+    empty
+}
+
+/// A new listed feed that is one with a Local feed moves when it has an article, and while `may_move` holds.
+/// Else it is not stored, so that it can move later.
+/// The feeds of `empty_matches` are not stored either.
+fn plan_moves<'a>(
+    stored: &[Stored],
+    local: &[LocalFeed],
+    feeds: &'a [ServerFeed],
+    read_feeds: &HashMap<String, ReadFeed>,
+    may_move: bool,
+) -> Moves<'a> {
+    let matches = match_feeds(stored, feeds);
+    let has_article = |id: &str| read_feeds.get(id).is_some_and(|read| read.has_article);
+    let listed: Vec<Listed> = feeds
+        .iter()
+        .map(|feed| Listed { feed, links: read_feeds.get(&feed.remote_id).map(|read| &read.links) })
+        .collect();
+    let mut hidden = empty_matches(stored, local, feeds, read_feeds);
+    let mut movable = Vec::new();
+    for (l, s) in moves::pairs(local, &listed) {
+        if matches[s].is_some() {
+            continue;
+        }
+        if may_move && has_article(&feeds[s].remote_id) {
+            movable.push((local[l].id, s));
+        } else {
+            hidden.insert(&feeds[s].remote_id);
+        }
+    }
+    Moves { movable, hidden }
+}
+
+/// Whether the Local feeds are those of `before`.
+fn same_local_feeds(local: &[LocalFeed], before: &[LocalFeed]) -> bool {
+    let of = |feed: &LocalFeed| (feed.id, feed.url.clone(), feed.title.clone());
+    local.iter().map(of).eq(before.iter().map(of))
 }
 
 /// The place of each listed feed, so that no two feeds have the same URL.
@@ -357,7 +452,17 @@ fn write(conn: &Connection, source_id: i64, server: &Server) -> anyhow::Result<O
     let mut next_article = queries::next_id(conn, "articles")?;
     let written = queries::total_changes(conn)?;
 
-    let feed_ids = write_feeds(conn, source_id, server, &mut next_feed)?;
+    // A move that the read did not prepare waits for the next sync, as does one during a Remove Source.
+    let (stored, mut local) = load_feeds(conn, source_id)?;
+    load_links(conn, &mut local)?;
+    let may_move = same_local_feeds(&local, &server.local) && !queries::is_removing(conn, source_id)?;
+    let moved = plan_moves(&stored, &local, &server.feeds, &server.read_feeds, may_move);
+    for (feed_id, i) in moved.movable {
+        let feed = &server.feeds[i];
+        let title = (!feed.title.is_empty()).then_some(feed.title.as_str());
+        queries::move_to_source(conn, feed_id, source_id, &feed.remote_id, title)?;
+    }
+    let feed_ids = write_feeds(conn, source_id, &server.feeds, &moved.hidden, &mut next_feed)?;
 
     for article in &server.stored {
         let (read, starred) =
@@ -370,7 +475,9 @@ fn write(conn: &Connection, source_id: i64, server: &Server) -> anyhow::Result<O
         queries::drop_server_copy(conn, id)?;
     }
 
-    for new in &server.items {
+    let matched = match_articles(conn, server, &feed_ids)?;
+
+    for new in server.items.iter().filter(|new| !matched.contains(&new.remote_id)) {
         let Some(&feed_id) = feed_ids.get(new.feed_remote_id.as_str()) else { continue };
         let article = Article { id: next_article, feed_id, ..new.article.clone() };
         queries::insert_remote_article(conn, &article, new.remote_id)?;
@@ -382,18 +489,43 @@ fn write(conn: &Connection, source_id: i64, server: &Server) -> anyhow::Result<O
     Ok(Some(Synced { feeds, changed }))
 }
 
+/// Make each article of a moved feed one with its new server article.
+/// Returns the server ids of the new articles that get no row of their own:
+/// those of the matched ones, and each one that an unmatched article has as its guid,
+/// because the insert would merge the two.
+fn match_articles(conn: &Connection, server: &Server, feed_ids: &HashMap<&str, i64>) -> anyhow::Result<HashSet<i64>> {
+    let mut new: HashMap<i64, Vec<(i64, &str)>> = HashMap::new();
+    for item in &server.items {
+        if let Some(&feed_id) = feed_ids.get(item.feed_remote_id.as_str()) {
+            new.entry(feed_id).or_default().push((item.remote_id, item.article.link.as_deref().unwrap_or_default()));
+        }
+    }
+    let mut matched = HashSet::new();
+    for (feed_id, items) in new {
+        let stored = queries::article_links(conn, feed_id)?;
+        let guids: HashSet<&str> = stored.iter().filter(|a| a.unmatched).map(|a| a.guid.as_str()).collect();
+        matched.extend(items.iter().map(|&(id, _)| id).filter(|id| guids.contains(id.to_string().as_str())));
+        for (article_id, remote_id) in moves::article_matches(&stored, &items) {
+            queries::match_article(conn, article_id, remote_id)?;
+            let read = !server.unread.contains(&remote_id);
+            queries::set_server_state(conn, article_id, read, server.starred.contains(&remote_id))?;
+            matched.insert(remote_id);
+        }
+    }
+    Ok(matched)
+}
+
 /// Make the feeds and folders of the source follow the server list.
 /// Returns the feed id of each listed feed that the source now has, by server id.
 fn write_feeds<'a>(
     conn: &Connection,
     source_id: i64,
-    server: &'a Server,
+    feeds: &'a [ServerFeed],
+    hidden: &HashSet<&str>,
     next_feed: &mut i64,
 ) -> anyhow::Result<HashMap<&'a str, i64>> {
-    let feeds = server.feeds.as_slice();
     let (stored, local) = load_feeds(conn, source_id)?;
-    let hidden = hidden_feeds(&stored, &local, feeds, &server.with_article);
-    let placed = place_feeds(&stored, &local, feeds, &hidden);
+    let placed = place_feeds(&stored, &local, feeds, hidden);
     // The deletes go first, because a kept or a new feed can take the URL of a deleted one.
     for (s, feed) in stored.iter().enumerate() {
         if !placed.iter().any(|p| p.matched == Some(s)) {
@@ -1358,6 +1490,10 @@ mod tests {
         let store = store();
         store.insert_feed(A, None).unwrap();
         let api = two_feeds();
+        api.set(|f| {
+            f.unread = vec![2];
+            f.items.remove(0);
+        });
 
         ok(&store, &api).await;
         ok(&store, &api).await;
@@ -1365,7 +1501,6 @@ mod tests {
         assert_eq!(feeds(&store), [triple("B", B, "")]);
         assert!(store.get_folders().unwrap().is_empty());
         assert_eq!(articles(&store).len(), 1);
-        assert!(!api.calls().contains(&"all"), "its ids have no use");
     }
 
     const NEAR_A: &str = "http://www.a.example/feed/";
@@ -1511,32 +1646,34 @@ mod tests {
         assert_eq!(guids(&store, C), ["1"]);
     }
 
-    fn old_read_and_hidden() -> (SqliteStore, i64, FakeApi) {
-        let store = store();
-        let local = store.insert_feed(A, None).unwrap();
+    /// Feed 3 takes the URL of feed 1, so feed 1 does not show. Article 2 is old and read.
+    fn old_read_and_hidden() -> (SqliteStore, FakeApi) {
         let api = two_feeds();
         api.set(|f| {
+            f.feeds.insert(0, feed(3, A, "Three", "News"));
             f.unread = vec![1];
             f.read = vec![2];
             f.items[1].published = Some(Utc::now().timestamp() - 31 * 24 * 3600);
         });
-        (store, local, api)
+        (store(), api)
     }
 
     #[tokio::test]
     async fn an_article_that_a_sync_drops_is_not_asked_for_again() {
-        let (store, _, api) = old_read_and_hidden();
+        let (store, api) = old_read_and_hidden();
 
         assert_eq!(asked(&store, &api, &mut Dropped::default(), 3).await, [[1, 2]]);
     }
 
     #[tokio::test]
     async fn a_dropped_article_is_asked_for_again_when_its_reason_goes() {
-        let (store, local, api) = old_read_and_hidden();
+        let (store, api) = old_read_and_hidden();
         let dropped = &mut Dropped::default();
         asked(&store, &api, dropped, 1).await;
 
-        store.delete_feed(local).unwrap();
+        api.set(|f| {
+            f.feeds.remove(0);
+        });
         assert_eq!(asked(&store, &api, dropped, 2).await, [[1]], "the feed of article 1 shows");
         assert_eq!(guids(&store, A), ["1"]);
 
@@ -1547,7 +1684,7 @@ mod tests {
 
     #[tokio::test]
     async fn another_account_asks_for_the_dropped_articles() {
-        let (store, _, api) = old_read_and_hidden();
+        let (store, api) = old_read_and_hidden();
         let dropped = &mut Dropped::default();
         asked(&store, &api, dropped, 1).await;
 
@@ -1621,5 +1758,638 @@ mod tests {
 
         assert!(feed_id(&store, C) > feed_b);
         assert!(article(&store, 3).id > article_b);
+    }
+
+    // ── The move of Local feeds ──────────────────────────────────────────────
+
+    const LOCAL: &str = "https://local.example/feed";
+
+    /// The link that the fake server gives article `id`.
+    fn link(id: i64) -> String {
+        format!("https://a.example/{id}")
+    }
+
+    /// Add articles to a Local feed, as a guid and a link each, and return their ids by guid.
+    fn local_articles(store: &SqliteStore, feed_id: i64, articles: &[(&str, &str)]) -> HashMap<String, i64> {
+        let articles: Vec<Article> = articles
+            .iter()
+            .map(|&(guid, link)| Article {
+                id: 0,
+                feed_id,
+                guid: guid.into(),
+                title: Some(format!("Local {guid}")),
+                link: (!link.is_empty()).then(|| link.into()),
+                body: Some(format!("Local body {guid}")),
+                published_at: DateTime::from_timestamp(1_000_000, 0),
+                is_read: false,
+                is_starred: false,
+            })
+            .collect();
+        store.upsert_articles(&articles).unwrap();
+        store.get_articles_for_feed(feed_id).unwrap().into_iter().map(|a| (a.guid, a.id)).collect()
+    }
+
+    fn local_urls(store: &SqliteStore) -> Vec<String> {
+        store.get_local_feeds().unwrap().into_iter().map(|f| f.url).collect()
+    }
+
+    /// The article with this row id, of any feed of the FreshRSS source.
+    fn row(store: &SqliteStore, id: i64) -> Article {
+        articles(store).into_values().find(|a| a.id == id).unwrap_or_else(|| panic!("no row {id}"))
+    }
+
+    /// The server id and the two pending flags of an article row.
+    fn marks_of(store: &SqliteStore, id: i64) -> (Option<i64>, bool, bool) {
+        let sql = "SELECT remote_id, read_pending, star_pending FROM articles WHERE id = ?1";
+        store.connection().query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+    }
+
+    fn old() -> Option<i64> {
+        Some(Utc::now().timestamp() - 31 * 24 * 3600)
+    }
+
+    /// A database file with the account, for a second connection that writes during a sync.
+    fn shared_store() -> (tempfile::TempDir, std::path::PathBuf, SqliteStore) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("r2s2.db");
+        let store = SqliteStore::open(&path).unwrap();
+        store.add_freshrss_account("https://rss.example.com", "u", "t").unwrap();
+        (folder, path, store)
+    }
+
+    fn set_removing(store: &SqliteStore, removing: bool) {
+        let source = store.get_freshrss_account().unwrap().unwrap().source_id;
+        store.set_removing(source, removing).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_moved_feed_keeps_its_id_articles_and_icon_and_takes_the_server_feed() {
+        let store = store();
+        let folder = store.insert_folder("Mine").unwrap();
+        let id = store.insert_feed(NEAR_A, Some(folder)).unwrap();
+        let meta = FeedMetaUpdate { title: Some("Old title".into()), ..Default::default() };
+        store.update_feed_meta(id, meta).unwrap();
+        queries::set_feed_icon(store.connection(), id, NEAR_A, Some(b"png"), Utc::now()).unwrap();
+        let kept = local_articles(&store, id, &[("x", "https://a.example/elsewhere")]);
+        let api = two_feeds();
+
+        assert!(changed(&store, &api).await);
+
+        assert_eq!(feeds(&store), [triple("A", A, "News"), triple("B", B, "")]);
+        assert_eq!(feed_id(&store, A), id);
+        assert_eq!(local_urls(&store), Vec::<String>::new());
+        assert_eq!(queries::get_feed_icons(store.connection()).unwrap(), [(id, b"png".to_vec())]);
+        assert_eq!(row(&store, kept["x"]).title.as_deref(), Some("Local x"));
+        assert_eq!(marks_of(&store, kept["x"]), (None, false, false));
+        assert!(store.get_folders().unwrap().iter().any(|f| f.id == folder), "an empty Local folder stays");
+    }
+
+    #[tokio::test]
+    async fn a_feed_that_moves_to_a_server_feed_with_no_title_keeps_its_row() {
+        let store = store();
+        let id = local_feed(&store, NEAR_A, "Mine");
+        let kept = local_articles(&store, id, &[("x", "https://a.example/elsewhere")]);
+        let api = two_feeds();
+        api.set(|f| f.feeds[0].title = String::new());
+
+        ok(&store, &api).await;
+
+        assert_eq!(feed_id(&store, A), id);
+        assert_eq!(row(&store, kept["x"]).title.as_deref(), Some("Local x"));
+    }
+
+    #[tokio::test]
+    async fn a_matched_article_takes_the_server_identity_and_sends_its_marks_next() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        let ids = local_articles(&store, id, &[("x", &link(1)), ("y", &link(3))]);
+        store.mark_read(ids["x"]).unwrap();
+        store.set_starred(ids["y"], true).unwrap();
+        let api = two_feeds();
+        api.set(|f| {
+            f.unread = vec![1, 3, 2];
+            f.items.push(item(3, 1, "Three"));
+        });
+
+        ok(&store, &api).await;
+
+        let x = row(&store, ids["x"]);
+        let text = (x.guid.as_str(), x.title.as_deref(), x.body.as_deref());
+        assert_eq!(text, ("1", Some("Local x"), Some("Local body x")));
+        assert_eq!(marks_of(&store, ids["x"]), (Some(1), true, false));
+        assert_eq!(marks_of(&store, ids["y"]), (Some(3), false, true));
+        assert_eq!(store.get_articles_for_feed(id).unwrap().len(), 2, "no second copy");
+        assert_eq!(api.edits(), [], "the marks go out at the next sync");
+
+        ok(&store, &api).await;
+
+        assert_eq!(api.edits(), [(Mark::Read(true), vec![1]), (Mark::Starred(true), vec![3])]);
+    }
+
+    #[tokio::test]
+    async fn a_server_id_that_another_article_has_as_its_guid_matches_nothing() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        let ids = local_articles(&store, id, &[("x", &link(1)), ("1", "https://a.example/elsewhere")]);
+        // The server has its article 1 as unread.
+        store.mark_read(ids["1"]).unwrap();
+        let api = two_feeds();
+
+        ok(&store, &api).await;
+
+        assert_eq!(feed_id(&store, A), id);
+        assert_eq!(marks_of(&store, ids["x"]), (None, false, false));
+        assert_eq!(marks_of(&store, ids["1"]), (None, false, false));
+        assert!(row(&store, ids["1"]).is_read);
+        assert_eq!(guids(&store, A), ["1", "x"]);
+    }
+
+    #[tokio::test]
+    async fn a_local_mark_wins_and_else_the_server_state_does() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        let links = [link(1), link(3), link(4), link(5)];
+        let ids = local_articles(
+            &store,
+            id,
+            &[("read", &links[0]), ("unread", &links[1]), ("unstarred", &links[2]), ("starred", &links[3])],
+        );
+        store.mark_read(ids["read"]).unwrap();
+        store.set_starred(ids["starred"], true).unwrap();
+        let api = two_feeds();
+        api.set(|f| {
+            // The server has 3 as read, and the others as unread. It has a star on 4 only.
+            f.unread = vec![1, 4, 5, 2];
+            f.read = vec![3];
+            f.starred = vec![4];
+            f.items.extend([item(3, 1, "Three"), item(4, 1, "Four"), item(5, 1, "Five")]);
+        });
+
+        ok(&store, &api).await;
+
+        let state = |name: &str| {
+            let a = row(&store, ids[name]);
+            (a.is_read, a.is_starred)
+        };
+        assert_eq!(state("read"), (true, false));
+        assert_eq!(state("unread"), (true, false));
+        assert_eq!(state("unstarred"), (false, true));
+        assert_eq!(state("starred"), (false, true));
+    }
+
+    #[tokio::test]
+    async fn a_shared_a_missing_or_a_different_link_merges_nothing() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        let (shared, other) = (link(1), format!("{}/", link(4)));
+        let ids = local_articles(
+            &store,
+            id,
+            &[("a", &shared), ("b", &shared), ("c", &link(3)), ("d", ""), ("e", &other)],
+        );
+        for &article in ids.values() {
+            store.mark_read(article).unwrap();
+        }
+        let api = two_feeds();
+        api.set(|f| {
+            f.unread = vec![1, 3, 4, 5, 6, 2];
+            f.items.extend([item(3, 1, "Three"), item(4, 1, "Four"), item(5, 1, "Five"), item(6, 1, "Six")]);
+            // Two server articles have the link of "c", and one has no link.
+            f.items[3].link = link(3);
+            f.items[4].link = String::new();
+        });
+
+        ok(&store, &api).await;
+
+        for (name, &article) in &ids {
+            assert_eq!(marks_of(&store, article), (None, false, false), "{name}");
+        }
+        // Five Local articles, and server articles 1, 3, 4, 5 and 6.
+        assert_eq!(store.get_articles_for_feed(id).unwrap().len(), 10);
+    }
+
+    #[tokio::test]
+    async fn a_later_sync_matches_an_unmatched_article_also_with_an_old_read_one() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        let ids = local_articles(&store, id, &[("late", &link(50))]);
+        store.mark_read(ids["late"]).unwrap();
+        store.set_starred(ids["late"], true).unwrap();
+        let api = two_feeds();
+        ok(&store, &api).await;
+        assert_eq!(marks_of(&store, ids["late"]), (None, false, false));
+
+        api.set(|f| {
+            f.read = vec![50];
+            f.items.push(item(50, 1, "Fifty"));
+            f.items[2].published = old();
+        });
+        ok(&store, &api).await;
+
+        assert_eq!(marks_of(&store, ids["late"]), (Some(50), true, true));
+        assert_eq!(row(&store, ids["late"]).title.as_deref(), Some("Local late"));
+        assert_eq!(guids(&store, A), ["1", "50"]);
+        ok(&store, &api).await;
+        assert_eq!(api.edits(), [(Mark::Read(true), vec![50]), (Mark::Starred(true), vec![50])]);
+    }
+
+    #[tokio::test]
+    async fn a_purged_article_takes_no_new_article_with_its_link() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        local_articles(&store, id, &[("x", &link(1))]);
+        let api = two_feeds();
+        ok(&store, &api).await;
+        api.set(|f| {
+            f.unread = vec![2];
+            f.items.remove(0);
+        });
+        ok(&store, &api).await;
+
+        api.set(|f| {
+            f.unread = vec![2, 10];
+            f.items.push(item(10, 1, "Again"));
+            f.items[1].link = link(1);
+        });
+        ok(&store, &api).await;
+
+        assert_eq!(guids(&store, A), ["1", "10"]);
+        assert!(!article(&store, 10).is_read);
+    }
+
+    #[tokio::test]
+    async fn a_starred_old_article_gets_its_star_and_the_other_old_articles_come_too() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        let ids = local_articles(&store, id, &[("starred", &link(20))]);
+        store.set_starred(ids["starred"], true).unwrap();
+        let api = two_feeds();
+        api.set(|f| {
+            // Article 20 is old and read. Article 21 is also in no list at all.
+            f.read = vec![20];
+            f.items.extend([item(20, 1, "Old"), item(21, 1, "Older")]);
+            f.items[2].published = old();
+            f.items[3].published = old();
+        });
+
+        ok(&store, &api).await;
+
+        assert_eq!(guids(&store, A), ["1", "20", "21"]);
+        assert_eq!(marks_of(&store, ids["starred"]), (Some(20), false, true));
+        assert!(row(&store, ids["starred"]).is_read);
+        assert!(article(&store, 21).is_read);
+        ok(&store, &api).await;
+        assert_eq!(api.edits(), [(Mark::Starred(true), vec![20])]);
+    }
+
+    #[tokio::test]
+    async fn two_local_feeds_for_one_server_feed_move_nothing() {
+        for empty in [false, true] {
+            let store = store();
+            store.insert_feed(NEAR_A, None).unwrap();
+            store.insert_feed("http://a.example/feed", None).unwrap();
+            let api = two_feeds();
+            if empty {
+                api.set(|f| {
+                    f.items.remove(0);
+                    f.unread = vec![2];
+                });
+            }
+
+            ok(&store, &api).await;
+
+            assert_eq!(local_urls(&store).len(), 2, "{empty}");
+            assert_eq!(titles(&store), if empty { vec!["B"] } else { vec!["A", "B"] });
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_or_a_stored_server_feed_blocks_a_near_url() {
+        let other = "https://a.example/feed/";
+        // Both server feeds are new, and one is empty.
+        let store_1 = store();
+        store_1.insert_feed(NEAR_A, None).unwrap();
+        let api = two_feeds();
+        api.set(|f| f.feeds.push(feed(3, other, "Empty", "News")));
+        ok(&store_1, &api).await;
+        assert_eq!(local_urls(&store_1), [NEAR_A]);
+        assert_eq!(titles(&store_1), ["A", "B"]);
+
+        // The app has one of them already.
+        let store_2 = store();
+        let api = two_feeds();
+        api.set(|f| f.feeds[0].url = other.into());
+        ok(&store_2, &api).await;
+        store_2.insert_feed(NEAR_A, None).unwrap();
+        api.set(|f| {
+            f.feeds.push(feed(3, A, "New", "News"));
+            f.unread.push(3);
+            f.items.push(item(3, 3, "Three"));
+        });
+        ok(&store_2, &api).await;
+        assert_eq!(local_urls(&store_2), [NEAR_A]);
+        assert_eq!(titles(&store_2), ["A", "B", "New"]);
+    }
+
+    /// A Local feed "A" with one article with the link of server article 30, and `two_feeds` with that old article.
+    fn title_match() -> (SqliteStore, FakeApi) {
+        let store = store();
+        let id = local_feed(&store, LOCAL, "A");
+        local_articles(&store, id, &[("x", &link(30))]);
+        let api = two_feeds();
+        api.set(|f| {
+            f.items.push(item(30, 1, "Thirty"));
+            f.items[2].published = old();
+        });
+        (store, api)
+    }
+
+    #[tokio::test]
+    async fn a_shared_link_in_an_old_read_article_moves_a_feed_by_its_title() {
+        let (store, api) = title_match();
+
+        ok(&store, &api).await;
+
+        assert_eq!(local_urls(&store), Vec::<String>::new());
+        assert_eq!(guids(&store, A), ["1", "30"]);
+    }
+
+    #[tokio::test]
+    async fn a_link_that_an_old_read_article_shares_on_the_server_moves_nothing() {
+        let (store, api) = title_match();
+        api.set(|f| f.items[0].link = link(30));
+
+        ok(&store, &api).await;
+
+        assert_eq!(local_urls(&store), [LOCAL]);
+        assert_eq!(titles(&store), ["A", "B"]);
+    }
+
+    #[tokio::test]
+    async fn a_stored_feed_blocks_a_title_only_with_a_shared_link() {
+        for shared in [true, false] {
+            let store = store();
+            let api = two_feeds();
+            api.set(|f| {
+                f.items.push(item(40, 1, "Forty"));
+                f.items[2].published = old();
+                f.read = vec![40];
+            });
+            // Stored before the Local feed comes, with article 40 in it.
+            ok(&store, &api).await;
+            let id = local_feed(&store, LOCAL, "A");
+            let ours = if shared { [link(40), link(30)] } else { [link(99), link(30)] };
+            local_articles(&store, id, &[("x", &ours[0]), ("y", &ours[1])]);
+            api.set(|f| {
+                f.feeds.push(feed(3, C, "A", "News"));
+                f.unread.push(30);
+                f.items.push(item(30, 3, "Thirty"));
+            });
+
+            ok(&store, &api).await;
+
+            if shared {
+                assert_eq!(local_urls(&store), [LOCAL]);
+                assert_eq!(titles(&store), ["A", "A", "B"]);
+            } else {
+                assert_eq!(local_urls(&store), Vec::<String>::new());
+                assert_eq!(feed_id(&store, C), id);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_feed_does_not_move_to_a_server_feed_that_the_app_has() {
+        let (store, api) = title_match();
+        // Feed A is stored before the Local feed comes, and only feed A shares its link.
+        store.delete_feed(feed_id(&store, LOCAL)).unwrap();
+        ok(&store, &api).await;
+        let id = local_feed(&store, LOCAL, "A");
+        local_articles(&store, id, &[("x", &link(30))]);
+        api.set(|f| {
+            f.feeds.push(feed(3, C, "A", "News"));
+            f.unread.push(3);
+            f.items.push(item(3, 3, "Three"));
+        });
+
+        ok(&store, &api).await;
+
+        assert_eq!(local_urls(&store), [LOCAL]);
+        assert_eq!(titles(&store), ["A", "A", "B"]);
+    }
+
+    #[tokio::test]
+    async fn equal_titles_with_no_shared_link_leave_the_local_feed() {
+        let (store, api) = title_match();
+        api.set(|f| {
+            f.items.pop();
+        });
+
+        ok(&store, &api).await;
+
+        assert_eq!(local_urls(&store), [LOCAL]);
+        assert_eq!(titles(&store), ["A", "B"]);
+    }
+
+    #[tokio::test]
+    async fn a_server_feed_with_no_article_takes_the_local_feed_once_it_has_one() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        let api = two_feeds();
+        api.set(|f| {
+            f.unread = vec![2];
+            f.items.remove(0);
+        });
+        ok(&store, &api).await;
+        assert_eq!(local_urls(&store), [A]);
+        assert_eq!(titles(&store), ["B"]);
+
+        api.set(|f| {
+            f.unread.push(3);
+            f.items.push(item(3, 1, "Three"));
+        });
+        ok(&store, &api).await;
+
+        assert_eq!(local_urls(&store), Vec::<String>::new());
+        assert_eq!(feed_id(&store, A), id);
+    }
+
+    #[tokio::test]
+    async fn a_moved_feed_takes_the_url_that_another_feed_gives_up() {
+        let store = store();
+        let api = two_feeds();
+        ok(&store, &api).await;
+        let id = local_feed(&store, LOCAL, "New");
+        local_articles(&store, id, &[("x", &link(3))]);
+        // Feed A moves to C, and a new feed, listed first, has the old URL of A.
+        api.set(|f| {
+            f.feeds[0].url = C.into();
+            f.feeds.insert(0, feed(3, A, "New", "News"));
+            f.unread.push(3);
+            f.items.push(item(3, 3, "Three"));
+        });
+
+        ok(&store, &api).await;
+
+        assert_eq!(feed_id(&store, A), id);
+        assert_eq!(guids(&store, C), ["1"]);
+        assert_eq!(local_urls(&store), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_a_feed_moves_nothing() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        local_articles(&store, id, &[("x", &link(1))]);
+        // With no article in another list, the articles of feed A are the only contents to ask for.
+        let api = two_feeds();
+        api.set(|f| f.unread.clear());
+        for call in ["all", "items"] {
+            api.set(|f| f.fail = Some((call, FreshRssError::Unreachable)));
+
+            assert_eq!(cause(run(&store, &api).await), FreshRssError::Unreachable, "{call}");
+
+            assert_eq!(local_urls(&store), [A], "{call}");
+            assert!(feeds(&store).is_empty(), "{call}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_feed_moves_while_a_removal_is_open() {
+        let (_folder, path, store) = shared_store();
+        let id = store.insert_feed(NEAR_A, None).unwrap();
+        local_articles(&store, id, &[("x", &link(1))]);
+        let api = two_feeds();
+        api.set(|f| {
+            f.during = Some(("unread", Box::new(move || set_removing(&SqliteStore::open(&path).unwrap(), true))));
+        });
+
+        ok(&store, &api).await;
+        assert_eq!(local_urls(&store), [NEAR_A]);
+        assert_eq!(titles(&store), ["B"], "the server feed waits");
+
+        set_removing(&store, false);
+        ok(&store, &api).await;
+        assert_eq!(local_urls(&store), Vec::<String>::new());
+        assert_eq!(feed_id(&store, A), id);
+    }
+
+    #[tokio::test]
+    async fn a_local_feed_that_changes_during_a_sync_moves_nothing_until_the_next_one() {
+        type Edit = (&'static str, fn(&SqliteStore));
+        let edits: [Edit; 3] = [
+            ("added", |store| {
+                store.insert_feed("https://new.example/", None).unwrap();
+            }),
+            ("removed", |store| store.delete_feed(feed_id(store, LOCAL)).unwrap()),
+            ("retitled", |store| {
+                let meta = FeedMetaUpdate { title: Some("Other".into()), ..Default::default() };
+                store.update_feed_meta(feed_id(store, NEAR_A), meta).unwrap();
+            }),
+        ];
+        for (name, edit) in edits {
+            let (_folder, path, store) = shared_store();
+            store.insert_feed(LOCAL, None).unwrap();
+            store.insert_feed(NEAR_A, None).unwrap();
+            let api = two_feeds();
+            api.set(|f| {
+                f.during = Some(("unread", Box::new(move || edit(&SqliteStore::open(&path).unwrap()))));
+            });
+
+            ok(&store, &api).await;
+            assert!(local_urls(&store).contains(&NEAR_A.to_string()), "{name}");
+            assert_eq!(titles(&store), ["B"], "{name}");
+
+            ok(&store, &api).await;
+            assert!(!local_urls(&store).contains(&NEAR_A.to_string()), "{name}");
+            assert_eq!(titles(&store), ["A", "B"], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_move_matches_an_old_article_and_one_that_an_earlier_sync_dropped() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        let ids = local_articles(&store, id, &[("new", &link(1)), ("old", &link(30))]);
+        for &article in ids.values() {
+            store.mark_read(article).unwrap();
+        }
+        let api = two_feeds();
+        api.set(|f| {
+            // Two server feeds with one URL, so the Local feed moves to neither.
+            f.feeds.push(feed(3, A, "Twin", "News"));
+            f.items.push(item(30, 1, "Thirty"));
+            f.items[2].published = old();
+        });
+        let dropped = &mut Dropped::default();
+        sync(&store, &api, dropped, Utc::now()).await.unwrap();
+        assert!(dropped.items.contains_key(&1), "the feed of article 1 does not show");
+
+        api.set(|f| {
+            f.feeds.pop();
+        });
+        sync(&store, &api, dropped, Utc::now()).await.unwrap();
+
+        assert_eq!(marks_of(&store, ids["new"]), (Some(1), true, false));
+        assert_eq!(marks_of(&store, ids["old"]), (Some(30), true, false));
+    }
+
+    #[tokio::test]
+    async fn a_sync_during_a_removal_drops_nothing_of_a_feed_that_can_move() {
+        let store = store();
+        let id = store.insert_feed(A, None).unwrap();
+        let ids = local_articles(&store, id, &[("new", &link(1)), ("old", &link(30))]);
+        let api = two_feeds();
+        api.set(|f| {
+            f.read = vec![30];
+            f.items.push(item(30, 1, "Thirty"));
+            f.items[2].published = old();
+        });
+        set_removing(&store, true);
+        let dropped = &mut Dropped::default();
+
+        sync(&store, &api, dropped, Utc::now()).await.unwrap();
+
+        assert!(dropped.items.is_empty(), "{:?}", dropped.items);
+        set_removing(&store, false);
+        sync(&store, &api, dropped, Utc::now()).await.unwrap();
+        assert_eq!(marks_of(&store, ids["new"]).0, Some(1));
+        assert_eq!(marks_of(&store, ids["old"]).0, Some(30));
+    }
+
+    #[tokio::test]
+    async fn a_new_article_with_the_link_of_a_stored_one_merges_nothing() {
+        // With an unmatched Local article of that link: the move finds two server articles with it.
+        let with_unmatched = store();
+        let id = with_unmatched.insert_feed(A, None).unwrap();
+        let ids = local_articles(&with_unmatched, id, &[("u", &link(7))]);
+        let api = two_feeds();
+        api.set(|f| {
+            f.unread = vec![1, 3, 2];
+            f.items.push(item(3, 1, "Three"));
+            f.items[0].link = link(7);
+            f.items[2].link = link(7);
+        });
+        ok(&with_unmatched, &api).await;
+        api.set(|f| {
+            f.unread.push(4);
+            f.items.push(item(4, 1, "Four"));
+            f.items[3].link = link(7);
+        });
+        ok(&with_unmatched, &api).await;
+        assert_eq!(marks_of(&with_unmatched, ids["u"]), (None, false, false));
+        assert_eq!(guids(&with_unmatched, A), ["1", "3", "4", "u"]);
+
+        // With none.
+        let plain = store();
+        let api = two_feeds();
+        ok(&plain, &api).await;
+        api.set(|f| {
+            f.unread.push(4);
+            f.items.push(item(4, 1, "Four"));
+            f.items[2].link = link(1);
+        });
+        ok(&plain, &api).await;
+        assert_eq!(guids(&plain, A), ["1", "4"]);
     }
 }

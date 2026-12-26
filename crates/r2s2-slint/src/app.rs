@@ -706,9 +706,14 @@ impl AppState {
         let article_removed = open_article.is_some_and(|id| {
             self.current_articles.iter().any(|a| a.id == id && a.feed_id == feed_id)
         });
-        if let Err(e) = self.store.delete_feed(feed_id) {
-            log::warn!("remove_feed: {e}");
-            return None;
+        // A FreshRSS sync can move the feed while its confirmation is open, and then nothing changes.
+        match self.store.delete_local_feed(feed_id) {
+            Ok(true) => {}
+            Ok(false) => return Some(FeedRemoval::Kept),
+            Err(e) => {
+                log::warn!("remove_feed: {e}");
+                return None;
+            }
         }
         self.reload_sidebar();
         Some(match self.selected {
@@ -19095,6 +19100,71 @@ mod tests {
             s.reload_sidebar();
         }
         (f, remote, folder)
+    }
+
+    /// What a sync writes when it moves a Local feed to the FreshRSS source.
+    fn move_sql(feed: i64, source: i64) -> String {
+        format!("UPDATE feeds SET source_id = {source}, remote_id = 'feed/9', folder_id = NULL WHERE id = {feed}")
+    }
+
+    /// A Local feed in no folder with the article "l1".
+    fn add_local_unfiled(f: &MenuFixture) -> i64 {
+        let mut s = f.state.borrow_mut();
+        let feed = s.store.insert_feed("https://moving.example/feed", None).unwrap();
+        s.store.upsert_articles(&[article(feed, "l1")]).unwrap();
+        s.reload_sidebar();
+        feed
+    }
+
+    #[test]
+    fn a_remove_feed_confirmation_of_a_feed_that_moved_removes_nothing() {
+        let (f, remote, db) = synced_fixture();
+        let local = add_local_unfiled(&f);
+        f.window.invoke_feed_selected(local as i32);
+        f.window.invoke_remove_feed(local as i32);
+        let dialog = f.removal.borrow().as_ref().expect("the dialog opens").clone_strong();
+        synced(&f, &db, &move_sql(local, remote.source));
+
+        click_dialog_button(&dialog, "Remove");
+
+        assert!(!dialog.window().is_visible());
+        let s = f.state.borrow();
+        assert!(s.store.get_feeds().unwrap().iter().any(|feed| feed.id == local));
+        assert_eq!(s.selected, Selection::Feed(local));
+        assert_eq!(row_titles(&s), ["l1"]);
+    }
+
+    #[test]
+    fn a_selection_and_an_open_article_survive_a_move() {
+        let (f, remote, db) = synced_fixture();
+        let local = add_local_unfiled(&f);
+        f.window.invoke_feed_selected(local as i32);
+        open_first(&f);
+        let open = f.window.get_selected_article_id();
+        assert!(open >= 0);
+
+        synced(&f, &db, &move_sql(local, remote.source));
+
+        let s = f.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(local));
+        assert_eq!(s.feed_source_id(local as i32), Some(remote.source as i32));
+        assert_eq!(f.window.get_selected_article_id(), open);
+    }
+
+    #[test]
+    fn an_unfiled_local_selection_clears_when_the_move_empties_it() {
+        let (f, remote, db) = synced_fixture();
+        let local = add_local_unfiled(&f);
+        let others = f.state.borrow().store.get_local_feeds().unwrap();
+        for other in others.iter().filter(|feed| feed.id != local) {
+            f.state.borrow().store.delete_feed(other.id).unwrap();
+        }
+        f.window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, UNFILED_FOLDER_ID as i32);
+        assert_ne!(f.state.borrow().selected, Selection::None);
+
+        synced(&f, &db, &move_sql(local, remote.source));
+
+        assert_eq!(f.state.borrow().selected, Selection::None);
     }
 
     /// Open an article as a click on a sidebar row does after the selection.

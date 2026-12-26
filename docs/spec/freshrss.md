@@ -20,13 +20,17 @@ The menu items, the dialogs, the source header and the disabled actions are in [
 
 ### Feeds and sources
 
-- A server feed whose URL is in the Local source does not show in the FreshRSS source.
-- Some server feeds with no article on the server are not stored and do not show.
+- A feed URL is in one source only.
+  A feed that goes to FreshRSS leaves the Local source.
+- A server feed whose URL is in the Local source does not show in the FreshRSS source, unless the Local feed
+  [moves](#moved-local-feeds) to it.
+- Some server feeds are not stored and do not show.
   This holds for a server feed that the app does not have yet, when one of these is true:
-  - its URL matches a Local feed by rule 1 or 2 of the [URL rules](main-window.md#refresh);
-  - its title is the title of a Local feed.
+  - it has no article on the server, and its URL matches a Local feed by rule 1 or 2 of the [URL rules](main-window.md#refresh);
+  - it has no article on the server, and its title is the title of a Local feed;
+  - it is one feed with a Local feed by the [move rules](#moved-local-feeds), and that Local feed cannot move yet.
 
-  Such a feed with articles shows, unless its URL is the same text as a Local URL.
+  Every other server feed with articles shows, unless its URL is the same text as a Local URL.
   A Local feed that the user adds during a sync can hide a matched server feed with articles until the next sync.
 - In the compare of a Local title with a server title, each of these wide forms counts as its plain character, in both titles:
 
@@ -69,6 +73,55 @@ The menu items, the dialogs, the source header and the disabled actions are in [
   The [message block](main-window.md#message-block) then shows a server error.
 - The feeds of the server category "Uncategorized" show in "Unfiled" of the FreshRSS source.
 
+### Moved Local feeds
+
+A FreshRSS sync can find a server feed that the app does not have yet.
+When it is one feed with a Local feed, that Local feed moves, and becomes the FreshRSS feed.
+
+- A Local feed and a server feed are one feed by these rules, in this order:
+  1. the URLs match by rule 1 of the [URL rules](main-window.md#refresh);
+  2. the URLs match by rule 2 of those rules;
+  3. the title is the same, and at least one article link is the same, one that is unique in the feed on both sides.
+
+  Rule 3 and its uniqueness check use all articles that the server has for the feed, of any age.
+- A move compares a Local title with a server title by the [title compare rule](#feeds-and-sources).
+- The app runs each of the three rules over all feeds before it runs the next one.
+  - A Local feed moves only when a rule finds exactly one Local feed and exactly one server feed for each other.
+  - A server feed with no article counts as a candidate.
+  - A server feed that the app already has also counts as a candidate, and can block a move.
+  - A Local feed moves only to a server feed that the app does not have yet.
+  - When a rule finds more than one candidate, none of those feeds moves.
+  - Each feed that a rule finds, moved or not, takes no part in a later rule.
+  - A server feed with articles that does not move shows, unless its URL is the same text as a Local URL.
+- A Local feed moves only when the server has at least one article for its server feed.
+  With none, it stays in the Local source and keeps fetching, and a later sync can move it.
+- A server feed with articles can match a Local feed by its title only.
+  With no unique article link in common, it is another feed and shows.
+- A moved feed keeps its articles and its icon.
+  It takes the URL, the title and the folder of the server feed.
+  A Local folder that the move empties stays.
+- A sync moves no Local feed in these cases, and a later sync can move it:
+  - a [Remove Source](main-window.md#remove-source) confirmation or send is open;
+  - a Local feed was added or removed, or got another URL or title, while the sync ran.
+- A selection of the moved feed stays on it.
+  A [Remove Feed](main-window.md#actions) confirmation that is open while its feed moves stays open.
+  When the user presses Remove, it closes and removes nothing.
+
+For a moved feed, the app matches each Local article with a server article.
+
+- It matches only by a link that is unique in the feed, on both sides.
+  A matched pair is one article.
+  The app keeps the Local article, and it takes the identity of the server article.
+- For each matched article, the app sends a read mark when the Local article is read, and a star when it is starred.
+  Each of these marks is pending from the moment of the move.
+- A moved Local article with no match gets no mark, and stays, and may show beside the server copy.
+- A later FreshRSS sync can bring a server article that matches an unmatched Local article of a moved feed.
+  The two then become one article, as above.
+  The app sends a read mark when the Local article is read, and a star when it is starred, each pending from that moment.
+- The match also covers server articles older than 30 days.
+  So a starred Local article gets its star on the server, however old it is.
+  The app keeps the older server articles that it gets for this match, so they show in the feed.
+
 ### Feed icons
 
 The [main-window.md](main-window.md#feed-icons) Feed icons lines hold for FreshRSS feeds, except where these rules differ.
@@ -100,12 +153,13 @@ The [main-window.md](main-window.md#feed-icons) Feed icons lines hold for FreshR
   The fetch of a Local feed after Add Feed is not a FreshRSS sync.
 - Every FreshRSS sync, from each time above, is a run of the sync loop, with the sync state "running".
 - A FreshRSS sync brings all unread articles, all starred articles, and the read articles published in the last 30 days.
+  A [moved feed](#moved-local-feeds) is an exception, and also gets older read articles.
 - A FreshRSS sync writes only after the server answered each request in full.
   So a failed sync changes nothing of the feeds, folders and articles.
   The marks that the server accepted before the failure stay sent.
 - The app keeps its copy of an article that the server purges.
-- A FreshRSS sync does not fetch again an article that the app already stores.
-  So a later change of its title or content on the server does not reach the app.
+- A FreshRSS sync does not change the title or content of an article that the app already stores.
+  So a later change of them on the server does not reach the app.
   The read state and starred state rules hold for it.
 - In the titles of FreshRSS articles and feeds, the app shows `＆`, `＜` and `＞` as `&`, `<` and `>`.
   The other characters that the server replaces stay as the server sends them.
@@ -117,6 +171,7 @@ The [main-window.md](main-window.md#feed-icons) Feed icons lines hold for FreshR
 
 - The app sends read, unread, starred and unstarred changes of FreshRSS articles to the server.
 - A mark is pending from the click or key of the user until the server accepts it.
+  A mark of a [moved feed](#moved-local-feeds) is pending from the move or the match that makes it.
   A pending mark wins over the state on the server.
 - A pending mark goes out with the next FreshRSS sync, not at once.
   The [Remove Source dialog](main-window.md#remove-source-dialog) sends the pending marks at once.
@@ -127,48 +182,4 @@ The [main-window.md](main-window.md#feed-icons) Feed icons lines hold for FreshR
 
 ## Planned
 
-The rule for a Local feed during a Remove Source is in [main-window.md](main-window.md#planned).
 The server of the owner is in [freshrss-server.md](freshrss-server.md).
-
-### Feeds and sources
-
-- **Not built** A feed URL is in one source only.
-  A feed that goes to FreshRSS leaves the Local source.
-- **Not built** A Local feed and a server feed are one feed by these rules, in this order:
-  1. the URLs match by rule 1 of the [URL rules](main-window.md#refresh);
-  2. the URLs match by rule 2 of those rules;
-  3. the title is the same, and at least one article link is the same, one that is unique in the feed on both sides.
-
-  Rule 3 and its uniqueness check use all articles that the server has for the feed, of any age.
-- **Not built** A move compares a Local title with a server title by the [title compare rule](#feeds-and-sources) of Behavior.
-- **Not built** The app runs each of the three rules over all feeds before it runs the next one.
-  - A Local feed moves only when a rule finds exactly one Local feed and exactly one server feed for each other.
-  - A server feed with no article counts as a candidate.
-  - A server feed that the app already has also counts as a candidate, and can block a move.
-  - A Local feed moves only to a server feed that the app does not have yet.
-  - When a rule finds more than one candidate, none of those feeds moves.
-  - Each feed that a rule finds, moved or not, takes no part in a later rule.
-  - A server feed with articles that does not move shows, unless its URL is the same text as a Local URL.
-- **Not built** A FreshRSS sync can find a server feed that the app does not have yet.
-  When it is one feed with a Local feed, that Local feed becomes the FreshRSS feed.
-  It keeps its articles, and it takes the URL of the server feed.
-  This changes this line of Behavior:
-  "A server feed whose URL is in the Local source does not show in the FreshRSS source."
-- **Not built** A Local feed moves only when the server has at least one article for its server feed.
-  With none, it stays in the Local source and keeps fetching, and a later sync can move it.
-- **Not built** A server feed with articles can match a Local feed by its title only.
-  With no unique article link in common, it is another feed and shows.
-- **Not built** For a moved feed, the app matches each Local article with a server article.
-  It matches only by a link that is unique in the feed, on both sides.
-  A matched pair is one article.
-  The app keeps the Local article, and it takes the identity of the server article.
-- **Not built** For each matched article, the app sends a read mark when the Local article is read, and a star when it is starred.
-  Each of these marks is pending from the moment of the move.
-- **Not built** A moved Local article with no match gets no mark, and stays, and may show beside the server copy.
-- **Not built** A later FreshRSS sync can bring a server article that matches an unmatched Local article of a moved feed.
-  The two then become one article, as above.
-  The app sends a read mark when the Local article is read, and a star when it is starred, each pending from that moment.
-- **Not built** For a moved feed, the match also covers server articles older than 30 days.
-  So a starred Local article gets its star on the server, however old it is.
-  The app keeps the older server articles that it gets for this match, so they show in the feed.
-  This is an exception to the Behavior rule on the read articles of the last 30 days.

@@ -218,13 +218,26 @@ Each gap below is known and open.
 
 ## FreshRSS source
 
-- R2S2 does not move a Local feed to FreshRSS yet.
-  The Add FreshRSS Account dialog says that a Local feed which is also on the server moves, with its articles and marks.
-- A server feed whose URL is in the Local source does not show in the FreshRSS source.
-  Removing the Local feed loses its articles, the starred ones too.
-  This rule compares the URLs as exact text.
-  So a feed whose URL the server changed can show in both sources.
-- A new server feed with no article on the server does not show when a Local feed has its title or a near URL.
+- The move of a Local feed to FreshRSS cannot be undone.
+  A wrong match of two feeds or two articles mixes them, and a copy of the database is the only way back.
+  The Add FreshRSS Account dialog does not say this.
+- A feed with another path or host moves only when its title is the same and it shares a unique article link.
+  Else it stays in Local, and when the server has articles it shows twice.
+- A server link that differs from the Local link does not match.
+  Both copies of the article stay, and the read state and star of the Local copy do not go to the server.
+  The same holds for a link that two articles of the feed share, and for an article with no link.
+- A server feed that shows in the FreshRSS source takes no Local feed later.
+  This holds for a feed that an account already stored before R2S2 moved Local feeds.
+  It also holds for an unclear match, and for an equal title with no shared link.
+  Remove Source and a new add of the account is the way to run the match again,
+  and it deletes the data of the source from R2S2.
+- Remove Source, an unsubscribe on the server and "hidden" on the server delete a moved feed with its old articles,
+  the starred ones too.
+  The old articles with no server copy exist nowhere else.
+- Each sync reads all articles of each server feed that a Local feed keeps hidden, to decide whether it can move.
+  It also reads all articles of a stored server feed that can block a move by the same title.
+  The first sync that moves feeds also reads all their server articles, of any age, so it can be large.
+- A new server feed with no article on the server does not show when a Local feed has its title, its URL or a near URL.
   A near URL matches by rule 2 of the [URL rules](spec/main-window.md#refresh).
   This also hides another feed that only has the same title, until the server has an article for it.
   The app gives no sign of a feed that it hides.

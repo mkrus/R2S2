@@ -466,7 +466,9 @@ The script marks some articles as read or starred, and then puts them back.
 ## Compare the article links
 
 **[owner]**, on the Mac, after "Check the API".
-A feed that moves to FreshRSS keeps its articles only when both give an article the same link.
+A feed that moves to FreshRSS keeps all its articles.
+An article matches its server article only when both give it the same link, one that no other article of the feed has.
+Only a matched article gets its read mark and its star on the server.
 This compares the links of your feeds.
 It works on a copy of your data, in a test home folder, and prints counts only.
 
@@ -517,7 +519,10 @@ Without it, the build changes your real database.
 9. Read `deploy/freshrss/link-facts.md`, then share or commit it.
    The copy can hold older articles than the server has.
    They count as articles whose link no server article has, and not as near misses.
-10. A feed "with no server feed of the same URL" does not move.
+10. The [move rules](../../docs/spec/freshrss.md#moved-local-feeds) say which feeds move.
+    A feed "with no server feed of the same URL" moves only when its URL differs by the scheme, a leading `www.`,
+    a final slash or the letter case of the scheme or host,
+    or when its server feed has the same title and a shared article link.
     The results say why, from the server feed with the same title.
     To see which feed a number is, put the number in place of `<number>`:
 

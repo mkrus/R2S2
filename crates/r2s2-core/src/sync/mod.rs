@@ -2051,6 +2051,20 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_local_feed_that_cannot_move_yet_still_fetches() {
+        let (db, store) = account_db("no-move");
+        // Server feed B has no article.
+        let local = store.insert_feed(SERVER_B, None).unwrap();
+        let feeds = Feeds::new(Answer::Fresh);
+
+        play_synced(store, feeds, Arc::new(NoIcons), server(), vec![], secs(1000)).await;
+
+        let store = SqliteStore::open(&db.0).unwrap();
+        assert_eq!(store.get_local_feeds().unwrap().into_iter().map(|f| f.id).collect::<Vec<_>>(), [local]);
+        assert_eq!(store.get_articles_for_feed(local).unwrap().len(), 1, "the Local fetch brings its article");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn each_freshrss_sync_tells_how_it_ended() {
         let (db, store) = account_db("status");
         let source_id = store.get_freshrss_account().unwrap().unwrap().source_id;

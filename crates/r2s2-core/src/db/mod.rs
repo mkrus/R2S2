@@ -140,6 +140,12 @@ impl SqliteStore {
 
     // ── Feeds ─────────────────────────────────────────────────────────────────
 
+    /// Delete a feed while a Local source holds it.
+    /// Returns false when the feed is gone, or in another source.
+    pub fn delete_local_feed(&self, feed_id: i64) -> anyhow::Result<bool> {
+        queries::delete_local_feed(&self.conn, feed_id)
+    }
+
     pub fn get_feeds(&self) -> anyhow::Result<Vec<Feed>> {
         queries::get_feeds(&self.conn)
     }

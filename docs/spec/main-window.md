@@ -1211,6 +1211,8 @@ Where the design differs from a rule here, the rule holds.
 - The send also takes each mark that the user makes while it runs, and then shows "Sending 1 more mark…".
   The app deletes the source only when no mark is pending, or when the send fails.
   The whole send takes 10 seconds at most.
+- From the time the confirmation opens until the dialog closes or the send ends,
+  no sync [moves a Local feed](freshrss.md#moved-local-feeds) into the FreshRSS source.
 - After a good send, the dialog closes and the source is gone.
   A send that fails with no mark left ends in the same way.
 - After a failed send, the app removes the source, and the dialog says why, with "Done".
@@ -1531,8 +1533,3 @@ Where the design differs from a rule here, the rule holds.
 
 The rules of the FreshRSS account and its sync are in [freshrss.md](freshrss.md).
 That file defines "FreshRSS sync".
-
-### Remove Source
-
-- **Not built** From the time the [confirmation](#remove-source-dialog) opens until the dialog closes or the send ends,
-  no sync moves a Local feed into the FreshRSS source.

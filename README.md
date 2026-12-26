@@ -13,6 +13,8 @@ It fetches feeds itself, and can also sync with a [FreshRSS](#freshrss) server.
 - Reads RSS, Atom and JSON feeds.
 - Groups feeds in folders, and imports OPML files, and exports the Local feeds as one.
 - Syncs the feeds, folders, articles, and read and starred marks of one FreshRSS account.
+- [Moves a Local feed to FreshRSS](#local-feeds-that-are-also-on-the-server) when the server has the same feed.
+  This move cannot be undone.
 - Moves a Local feed to another folder, by dragging its row onto a folder, or with Move to Folder in the Edit menu and in the context menu of a feed.
 - Shows three panes: the sidebar with folders and feeds, the article list, and the article view.
 - Stars the open article with the Star button in the article view, the Article menu, or S.
@@ -70,6 +72,10 @@ With a FreshRSS account, this file also holds the sign-in token, with no encrypt
 Anyone who can read the file can use the account.
 The API password is not stored.
 
+**A FreshRSS sync can [move Local feeds](#local-feeds-that-are-also-on-the-server) to FreshRSS, and no command undoes that.**
+Copy the database before you add an account.
+With an account already in the database, copy it before you first start this version.
+
 The first start of this version moves an older database to a new schema, version 5.
 Copy the database before that start.
 Quit the app, then copy `r2s2.db`, and also `r2s2.db-wal` when that file exists.
@@ -121,6 +127,8 @@ The rules are in [docs/spec/freshrss.md](docs/spec/freshrss.md).
 
 ### Connect
 
+Before you connect, read [which Local feeds move](#local-feeds-that-are-also-on-the-server), and copy the database.
+
 1. In FreshRSS, allow API access, and set an API password in your profile.
 2. In R2S2, choose File > Add FreshRSS Account….
 3. Enter the server URL, the user and the API password, then press "Sign In".
@@ -135,6 +143,7 @@ File > Enter API Password… signs in again, and keeps the local data.
 
 - A sync runs at start, after a sign-in, every 15 minutes, and on Refresh All or on Refresh Feed of a FreshRSS feed.
 - It brings all unread articles, all starred articles, and the read articles published in the last 30 days.
+  For a feed that moves from Local, it also brings older read articles.
 - A read, unread, star or unstar change goes to the server at the next sync, not at once.
   Until the server takes it, it stays pending, also after a restart, and it wins over the server state.
 - You manage the feeds and folders of the FreshRSS source in the FreshRSS web page.
@@ -152,25 +161,69 @@ File > Enter API Password… signs in again, and keeps the local data.
 
 File > Export OPML… writes the Local feeds to a file, which you can import in the FreshRSS web page.
 
-R2S2 does not move a Local feed to FreshRSS yet, although the Add FreshRSS Account dialog says so.
-A server feed with the same URL as a Local feed does not show in the FreshRSS source.
-A server feed can also match a Local feed with another URL text.
-It matches when the two have the same title,
-or when their URLs differ only in `http` or `https`, `www.`, a final slash, or the letter case of the scheme and host.
-Such a feed that is new to R2S2 does not show while the server has no article for it.
-When the server has an article, it shows beside the Local feed.
+**The move cannot be undone.**
+Copy [the database](#build-and-run) before the first sync with your feeds on the server.
+That copy is the only way back.
 
-What to do about a feed that does not show depends on the server:
+A FreshRSS sync moves a Local feed to the FreshRSS source when the server has the same feed.
+A Local feed and a server feed are the same by these rules, in this order:
 
-- The server has no article for the feed.
-  Keep the Local feed until the server can fetch the feed, because the Local feed holds the only copy of its articles.
-- The server has articles for the feed, and it has the same URL as the Local feed.
-  Remove the Local feed, then choose View > Refresh All.
-  Remove Feed deletes the articles of the Local feed, the starred ones too, and sends no mark to the server.
+1. The URL is the same.
+2. The URLs differ only in `http` or `https`, `www.`, a final slash, or the letter case of the scheme and host.
+3. The title is the same, and at least one article link is the same, one that only one article of the feed has on each side.
+
+The feed moves only when all of these are true:
+
+- A rule finds exactly one Local feed and exactly one server feed for each other.
+  In every unclear case, no Local feed moves.
+- R2S2 does not store that server feed yet.
+- The server has at least one article for it.
+  While the site refuses the server, for example, the Local feed stays and keeps fetching.
+  A later sync can move it.
+- No Remove Source confirmation or send is open, and the Local feeds do not change during the sync.
+
+A moved feed keeps its articles and its icon.
+It takes the URL, the title and the folder of the server feed.
+A Local folder that the move empties stays.
+
+R2S2 matches the articles of a moved feed with the server articles, by a link that is unique on both sides.
+The read state and the star of a matched article go to the server at the next sync.
+An article with no match stays in R2S2, gets no mark, and may show beside the server copy.
+
+These server feeds do not show in the FreshRSS source:
+
+- one with the exact URL of a Local feed that stays;
+- a new one with no article on the server, when its title or a near URL (rule 2) matches a Local feed;
+- a new one that is the same feed as a Local feed which cannot move yet.
+
+Every other server feed with articles shows, also beside a Local feed of the same title.
+A feed that shows in the FreshRSS source takes no Local feed at a later sync.
+Do not remove a Local feed whose server feed has no article, because it holds the only copy of its articles.
+
+**A moved feed is a FreshRSS feed.**
+Remove Source, an unsubscribe on the server, or "hidden" on the server deletes it from R2S2,
+with its old articles, the starred ones too.
+The old articles with no server copy then exist nowhere else.
+
+#### An account that already has server feeds
+
+A server feed that R2S2 already stores takes no Local feed.
+This can be so in a database whose account was added before R2S2 moved Local feeds.
+For those feeds to take Local feeds, copy the database, use Remove Source, and add the account again.
+
+Remove Source deletes all feeds, folders and articles of the FreshRSS source from R2S2, moved feeds included.
+The new sync brings back only what the server holds: unread articles, starred articles, and recent read articles.
+So you lose the older read articles of the source, and the articles that the server purged.
+**For a feed that already moved from Local, you also lose every article that the server does not hold.**
+That includes unread and starred articles.
+The stars of the articles with no server match never reached the server, so no copy of them is left.
+Unsent marks are lost when their send fails.
+A feed that is still Local stays, a moved feed does not go back to Local, and you enter the API password again.
 
 ### Remove the account
 
 Remove Source on the FreshRSS source deletes its data and the login from R2S2, and nothing on the server.
+That includes each feed that moved from Local, with its old articles.
 It first tries to send the pending marks, for 10 seconds at most.
 Cancel keeps the source.
 When the send fails, the app removes the source, and the marks that were not sent are lost.
