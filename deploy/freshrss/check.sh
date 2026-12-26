@@ -9,7 +9,12 @@ dir=$(cd "${1:-$(dirname "$0")}" && pwd) || exit 1
 failures=0
 work=$(mktemp -d) || exit 1
 fake=
+links_fake=
 cleanup() {
+    if [ -n "$links_fake" ]; then
+        kill "$links_fake" 2>/dev/null
+        wait "$links_fake" 2>/dev/null
+    fi
     if [ -n "$fake" ]; then
         kill "$fake" 2>/dev/null
         wait "$fake" 2>/dev/null
@@ -42,10 +47,10 @@ forbid() {
 }
 
 for file in freshrss.container freshrss-backup.sh freshrss-backup.service \
-    freshrss-backup.timer probe.sh probe.opml fake-api.py README.md check.sh; do
+    freshrss-backup.timer probe.sh probe.opml compare-links.sh fake-api.py README.md check.sh; do
     [ -f "$dir/$file" ] || fail "$file is missing"
 done
-for file in freshrss-backup.sh probe.sh check.sh; do
+for file in freshrss-backup.sh probe.sh compare-links.sh check.sh; do
     [ -x "$dir/$file" ] || fail "$file is not executable"
     bash -n "$dir/$file" || fail "$file has a syntax error"
 done
@@ -393,6 +398,307 @@ else
     grep -qxF -- '- Marks put back: True' "$run/facts.md" 2>/dev/null ||
         fail "probe: the results do not say that the marks are back"
     [ "$(curl -q -s "$api/changed")" = '[]' ] || fail "probe: it leaves marks changed"
+fi
+
+# Run the copy and start blocks of the runbook, with data that is behind symbolic links.
+owner=$work/owner
+repo=$work/repo
+copy="$owner/r2s2-test/Library/Application Support/R2S2"
+mkdir -p "$owner/Library/Application Support" "$owner/elsewhere" "$repo/target/release"
+echo real >"$owner/elsewhere/database"
+mkdir "$owner/folder"
+ln -s "$owner/elsewhere/database" "$owner/folder/r2s2.db"
+ln -s "$owner/folder" "$owner/Library/Application Support/R2S2"
+cat >"$repo/target/release/r2s2" <<FAKE
+#!/bin/bash
+echo "\$HOME" >"$work/started"
+FAKE
+chmod +x "$repo/target/release/r2s2"
+
+# links_block NUMBER: run that shell block of the comparison part of the runbook.
+links_block() {
+    awk -v wanted="$1" '/^## / { part = $0 == "## Compare the article links" }
+        part && /^ *```$/ { code = 0 }
+        code && number == wanted { sub(/^ +/, ""); print }
+        part && /^ *```sh$/ { code = 1; number++ }' "$dir/README.md" >"$work/block"
+    [ -s "$work/block" ] || fail "README.md: no block $1 to compare the links"
+    (cd "$repo" && HOME="$owner" bash "$work/block") >"$work/out" 2>&1
+}
+
+links_block 1 || fail "runbook: the copy fails: $(cat "$work/out")"
+[ "$(cat "$copy/r2s2.db" 2>/dev/null)" = real ] || fail "runbook: the copy does not hold the database"
+[ -z "$(find "$owner/r2s2-test" -type l)" ] || fail "runbook: the copy holds a link to the real data"
+echo later >"$owner/elsewhere/database"
+links_block 1 && fail "runbook: a second copy gives no error"
+[ "$(cat "$copy/r2s2.db" 2>/dev/null)" = real ] && [ ! -e "$copy/R2S2" ] ||
+    fail "runbook: a second copy changes the test folder"
+links_block 3 || fail "runbook: R2S2 does not start on the copy: $(cat "$work/out")"
+[ "$(cat "$work/started" 2>/dev/null)" = "$owner/r2s2-test" ] || fail "runbook: R2S2 does not get the test home"
+rm -f "${work:?}/started"
+ln -s "$owner/elsewhere/database" "$copy/link"
+links_block 3 && fail "runbook: a link in the test folder gives no error"
+[ ! -e "$work/started" ] || fail "runbook: R2S2 starts with a link in the test folder"
+
+# Run the link comparison on a made-up database, against a fake API.
+run=$work/links
+home=$run/home
+# A copy of the data folder in a test home folder, as the runbook makes it.
+db="$home/r2s2-test/Library/Application Support/R2S2/r2s2.db"
+mkdir -p "$run" "$(dirname "$db")"
+cp "$dir/compare-links.sh" "$run/"
+
+# The database of the test app, the server data and the expected report.
+# The database keeps its write-ahead log, as after a crash.
+python3 -I - "$db" "$run/server.json" "$run/expected" <<'PYTHON' || fail "links: no test data"
+import json
+import os
+import sqlite3
+import sys
+from datetime import datetime, timezone
+
+path, server_file, expected_file = sys.argv[1:]
+site = "https://zqlink.example/"
+
+
+def url(name):
+    return "https://zqfeed.example/%s?a=1&b=2" % name
+
+
+# Each pair is the Local link and the server link of one publish time.
+pairs = [
+    (site + "exact", site + "exact"),
+    ("http://zqlink.example/scheme", site + "scheme"),
+    (site + "slash", site + "slash/"),
+    (site + "query?from=rss", site + "query"),
+    ("/relative", site + "relative"),
+    (site + "old-name", site + "new-name"),
+    # A difference that is no scheme, slash or query.
+    (site + "newline\n", site + "newline"),
+    (site + "space ", site + "space"),
+    ("HTTPS://zqlink.example/upper", site + "upper"),
+    (site + "question?", site + "question"),
+    (site + "hash#", site + "hash"),
+]
+local = [(link, 1000 + n) for n, (link, _) in enumerate(pairs)]
+server = [(link, 1000 + n) for n, (_, link) in enumerate(pairs)]
+# Two server links of one time: the kind of the second one counts.
+local += [("http://zqlink.example/two", 6000)]
+server += [(site + "unrelated", 6000), (site + "two", 6000)]
+local += [(site + "no-time-on-server", 5000), (site + "no-date", None),
+          (site + "twice", 2000), (site + "twice", 2001), (None, 3000),
+          (site + "server-twice", 4000)]
+server += [(site + "twice", 2000), ("", 3000),
+           (site + "server-twice", 4000), (site + "server-twice", 4001)]
+# More than one page of ids, and more than one request of contents.
+many = [(site + "many/%d" % n, 10000 + n) for n in range(1001)]
+feeds = [(3, 1, url("first"), local), (5, 1, url("gone"), [(site + "exact", 1)]),
+         (8, 1, url("many"), many), (9, 2, url("freshrss"), []), (10, 1, url("empty"), [])]
+with open(server_file, "w") as out:
+    json.dump([{"url": url("first"), "articles": server},
+               {"url": url("gone") + "/", "articles": [(site + "exact", 1)]},
+               {"url": url("many"), "articles": many},
+               {"url": url("freshrss"), "articles": []},
+               {"url": url("empty"), "articles": []}], out)
+
+
+# A date can have a fraction of 9 digits.
+def date(seconds):
+    if seconds is None:
+        return None
+    text = datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    return text + (".123456789" if seconds == 1001 else "") + "+00:00"
+
+
+db = sqlite3.connect(path)
+db.executescript("""
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE sources (id INTEGER PRIMARY KEY, kind TEXT, name TEXT);
+    CREATE TABLE feeds (id INTEGER PRIMARY KEY, source_id INTEGER, url TEXT, title TEXT);
+    CREATE TABLE articles (id INTEGER PRIMARY KEY, feed_id INTEGER, title TEXT, link TEXT,
+                           published_at TEXT);
+    INSERT INTO sources VALUES (1, 'local', 'Local'), (2, 'freshrss', 'FreshRSS');
+    PRAGMA wal_checkpoint(TRUNCATE);
+""")
+for number, source, address, articles in feeds:
+    db.execute("INSERT INTO feeds VALUES (?, ?, ?, 'zqtitle')", (number, source, address))
+    db.executemany("INSERT INTO articles (feed_id, title, link, published_at)"
+                   " VALUES (?, 'zqtitle', ?, ?)",
+                   [(number, link, date(published)) for link, published in articles])
+db.commit()
+
+
+def counts(local, server, links, exact, absent, near, shared, without):
+    return [
+        "- Articles: Local %d, server %d" % (local, server),
+        "- Local links: %d" % links,
+        "- Exact matches: %d" % exact,
+        "- Local articles whose link no server article has: %d" % absent,
+        "- Near misses: scheme %d, trailing slash %d, query %d, relative link %d, other %d" % near,
+        "- Links that two or more articles share: Local %d, server %d" % shared,
+        "- Articles with no link: Local %d, server %d" % without,
+    ]
+
+
+expected = [
+    "# Article links in R2S2 and FreshRSS", "",
+    "A feed number is the id of the feed in the test database.", "",
+    "## Feeds", "",
+    "- Local feeds: 4",
+    "- Local feeds with no article: 1",
+    "- With a server feed of the same URL: 3",
+    "- With no server feed of the same URL: 1",
+    "- Their numbers: 5",
+    "- The read stream holds an article: no", "",
+    "## All feeds with a server feed", "",
+] + counts(1019, 1018, 1018, 1005, 13, (2, 1, 1, 1, 6), (1, 1), (1, 1)) + [
+    "", "## Feed 3", "",
+] + counts(18, 17, 17, 4, 13, (2, 1, 1, 1, 6), (1, 1), (1, 1)) + [
+    "", "## Feed 8", "",
+] + counts(1001, 1001, 1001, 1001, 0, (0, 0, 0, 0, 0), (0, 0), (0, 0)) + [
+    "", "## Feed 10", "",
+] + counts(0, 0, 0, 0, 0, (0, 0, 0, 0, 0), (0, 0), (0, 0))
+with open(expected_file, "w") as out:
+    out.write("\n".join(expected) + "\n")
+sys.stdout.flush()
+# No close, so the write-ahead log stays.
+os._exit(0)
+PYTHON
+
+# links DATABASE: run the comparison, with a home folder and a data folder of its own.
+links() {
+    printf '%s\nzquser\nzqpass-9137\n\n' "$links_api" |
+        HOME="$home" XDG_DATA_HOME="$run/xdg" "$run/compare-links.sh" "$1" "$run/facts.md" \
+            >"$work/out" 2>&1
+}
+
+# report: the results file without its date line.
+report() {
+    grep -v '^`compare-links.sh` wrote' "$run/facts.md" 2>/dev/null
+}
+
+# no_value WHERE FILE: FILE holds no value of the owner.
+no_value() {
+    grep -qE 'zqpass|zquser|zqsignin|zqtitle|zqlink|zqfeed|127\.0\.0\.1' "$2" 2>/dev/null &&
+        fail "links: $1 holds a value: $(grep -E 'zq|127' "$2" | head -n 3)"
+}
+
+python3 -I "$dir/fake-api.py" "$run/server.json" "$run/port" >"$work/fake.out" 2>&1 &
+links_fake=$!
+for _ in $(seq 50); do
+    [ -s "$run/port" ] && break
+    sleep 0.1
+done
+if [ ! -s "$run/port" ]; then
+    fail "the fake API for the links does not start: $(cat "$work/fake.out")"
+else
+    links_api=http://127.0.0.1:$(cat "$run/port")
+
+    # refused DATABASE WHAT: the comparison stops before it opens the database or asks anything.
+    refused() {
+        rm -f "${run:?}/facts.md"
+        links "$1" && fail "links: it accepts $2"
+        grep -qF 'database of the real app' "$work/out" || fail "links: it does not refuse $2: $(cat "$work/out")"
+        grep -qF 'Server address' "$work/out" && fail "links: it goes on with $2"
+    }
+    # The files in the home folder of this account do not exist, so no run can read the real data.
+    account=$(python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')
+    refused "$account/Library/Application Support/R2S2/zq-none.db" "the macOS folder of the account"
+    refused "$account/.local/share/R2S2/zq-none.db" "the Linux folder of the account"
+    for folder in "$home/Library/Application Support" "$home/.local/share" "$run/xdg"; do
+        mkdir -p "$folder/R2S2"
+        cp "$db" "$folder/R2S2/r2s2.db"
+        cp "$db-wal" "$folder/R2S2/r2s2.db-wal"
+        refused "$folder/R2S2/r2s2.db" "$folder"
+    done
+    ln -s "$run/xdg/R2S2/r2s2.db" "$run/symbolic.db"
+    refused "$run/symbolic.db" "a symbolic link to the real database"
+    ln "$run/xdg/R2S2/r2s2.db" "$run/hard.db"
+    refused "$run/hard.db" "a hard link to the real database"
+    cp "$db" "$run/xdg/R2S2/older.db"
+    ln -s "$run/xdg/R2S2/older.db" "$run/other.db"
+    refused "$run/other.db" "a symbolic link to another file of the real folder"
+    mkdir "$run/copy"
+    ln -s "$run/xdg/R2S2" "$run/copy/folder"
+    refused "$run/copy/folder/r2s2.db" "a link to the real folder"
+
+    # refused_results FILE WHAT: the comparison does not write FILE.
+    refused_results() {
+        local old
+        old=$(cksum "$1" 2>/dev/null)
+        printf '%s\nzquser\nzqpass-9137\n\n' "$links_api" |
+            HOME="$home" XDG_DATA_HOME="$run/xdg" "$run/compare-links.sh" "$db" "$1" >"$work/out" 2>&1 &&
+            fail "links: it writes its results to $2"
+        grep -qF 'the results file must' "$work/out" || fail "links: it does not refuse $2: $(cat "$work/out")"
+        [ "$(cksum "$1" 2>/dev/null)" = "$old" ] || fail "links: it changes $2"
+    }
+    refused_results "$run/xdg/R2S2/r2s2.db" "the real database"
+    refused_results "$run/xdg/R2S2/notes.md" "a .md file in the real folder"
+    refused_results "$db" "the test database"
+    ln "$db" "$run/database.md"
+    refused_results "$run/database.md" "a .md name of the test database"
+    rm "${run:?}/database.md"
+    refused_results "$run/results.txt" "a file that is not .md"
+
+    python3 -I -c 'import sqlite3, sys
+sqlite3.connect(sys.argv[1]).executescript("""CREATE TABLE sources (id, kind);
+    CREATE TABLE feeds (id, source_id, url);""")' "$run/empty.db"
+    links "$run/empty.db" && fail "links: a database with no Local feed gives no error"
+    grep -qF 'copy the data folder into the test folder first' "$work/out" ||
+        fail "links: wrong text for no Local feed: $(cat "$work/out")"
+
+    before=$(cksum <"$db")
+    links "$db" || fail "links: it fails against the fake API: $(cat "$work/out")"
+    [ "$(report)" = "$(cat "$run/expected")" ] ||
+        fail "links: wrong report: $(report | diff "$run/expected" -)"
+    no_value "the results file" "$run/facts.md"
+    no_value "the terminal" "$work/out"
+    [ "$(cksum <"$db")" = "$before" ] && [ -s "$db-wal" ] ||
+        fail "links: it writes to the database"
+
+    # A database that the app closed has no write-ahead log.
+    # The SQLite of macOS keeps the log at a close, so the check removes it.
+    python3 -I -c 'import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+db.close()' "$db"
+    rm -f "${db:?}-wal" "${db:?}-shm"
+    typed=zqpass-9137
+    sign_in=$(curl -q -s --data-urlencode "Email=zquser" --data-urlencode "Passwd=$typed" \
+        "$links_api/api/greader.php/accounts/ClientLogin" | sed -n 's/^Auth=//p')
+    first=$(curl -q -s -H "Authorization: GoogleLogin auth=$sign_in" \
+        "$links_api/api/greader.php/reader/api/0/stream/items/ids?s=feed/1&n=1" |
+        python3 -I -c 'import json, sys; print(json.load(sys.stdin)["itemRefs"][0]["id"])')
+    curl -q -s -o /dev/null -H "Authorization: GoogleLogin auth=$sign_in" \
+        --data-urlencode "i=$first" --data-urlencode "a=user/-/state/com.google/read" \
+        --data-urlencode "T=zqedit0123456789" "$links_api/api/greader.php/reader/api/0/edit-tag"
+    # It goes first, because a run can leave a log beside the database.
+    # The Python of macOS has another SQLite than a Python from Homebrew.
+    if [ -x /usr/bin/python3 ]; then
+        PATH="/usr/bin:$PATH" links "$db" ||
+            fail "links: it fails with /usr/bin/python3: $(cat "$work/out")"
+    fi
+    links "$db" || fail "links: it fails on a closed database: $(cat "$work/out")"
+    grep -qxF -- '- The read stream holds an article: yes' "$run/facts.md" 2>/dev/null ||
+        fail "links: it does not see the read article"
+
+    # A wrong password, and a server that is not there.
+    rm -f "${run:?}/facts.md"
+    printf '%s\nzquser\nzqpass-wrong\n' "$links_api" |
+        HOME="$home" "$run/compare-links.sh" "$db" "$run/facts.md" >"$work/out" 2>&1 &&
+        fail "links: a wrong password gives no error"
+    grep -qxF 'Stopped: the server answered with status 401' "$work/out" ||
+        fail "links: wrong text for a wrong password: $(cat "$work/out")"
+    no_value "the terminal after a wrong password" "$work/out"
+    printf 'https://zqhost.example.invalid\nzquser\nzqpass-9137\n' |
+        HOME="$home" "$run/compare-links.sh" "$db" "$run/facts.md" >"$work/out" 2>&1 &&
+        fail "links: a server that is not there gives no error"
+    grep -q 'zqhost' "$work/out" && fail "links: the error names the server"
+    [ ! -e "$run/facts.md" ] || fail "links: a failed run writes a results file"
+    printf 'http://zqhost.example.invalid\nzquser\nzqpass-9137\n' |
+        HOME="$home" "$run/compare-links.sh" "$db" "$run/facts.md" >"$work/out" 2>&1 &&
+        fail "links: it accepts an http address"
+    grep -qF 'Stopped: the address must start with https://' "$work/out" ||
+        fail "links: it does not refuse an http address: $(cat "$work/out")"
 fi
 
 if [ "$failures" -ne 0 ]; then

@@ -555,10 +555,13 @@ Owner checks run the app with `HOME=<folder>`, not on the owner's data.
 The move rests on equal link text, so this runs on the owner's real feeds before step 4 is built.
 
 - Files: `deploy/freshrss/compare-links.sh`, `check.sh`, `fake-api.py`, `README.md`.
-- The owner exports the Local feeds (step 1), and imports the file into FreshRSS.
-  The owner imports the same file into an R2S2 that runs with `HOME=<test folder>`, and lets it fetch.
+- The owner quits R2S2, and copies its data folder into a test folder.
+  The copy follows links, so the test folder holds no way to the real data.
+- The owner runs the branch build with `HOME=<test folder>` only, and lets it fetch.
+  The copy holds the Local feeds and articles.
+- The owner exports the Local feeds there (step 1), and imports the file into FreshRSS.
 - The owner then runs the script with the database of that test folder.
-  It refuses the database of the real app.
+  It refuses the database of the real app, also as the results file.
   It signs in as `probe.sh` does.
 - It prints no URL and no title: for each feed a number, and counts.
   The counts are Local links, exact matches, and near misses by kind: scheme, trailing slash, query, relative link, other.

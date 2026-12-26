@@ -1,8 +1,12 @@
 """A fake FreshRSS API on the loopback address, for `check.sh`.
 
 Usage: fake-api.py <OPML file> <OPML file to write> <file that gets the port>
+       fake-api.py <JSON file> <file that gets the port>
 
-It writes a copy of the OPML file whose feeds are on this server, so the probe reaches no other host.
+With an OPML file, it writes a copy whose feeds are on this server, so the probe reaches no other host.
+A JSON file gives the feeds and their articles for the link comparison, as a list of
+`{"url": ..., "articles": [[link, publish time], ...]}`.
+No article of it is read or starred.
 """
 import json
 import sys
@@ -21,15 +25,24 @@ READ = "user/-/state/com.google/read"
 STARRED = "user/-/state/com.google/starred"
 API = "/api/greader.php"
 
-tree = ElementTree.parse(sys.argv[1])
-feeds = [node for node in tree.iter("outline") if node.get("xmlUrl")]
 urls = []
 now = int(time.time())
 items = {}
-for feed in range(1, len(feeds) + 1):
-    for number in range(4):
-        items[now * 1000000 + feed * 100 + number] = {
-            "feed": feed, "read": number == 3, "star": number == 2}
+if sys.argv[1].endswith(".json"):
+    with open(sys.argv[1]) as source:
+        for feed, data in enumerate(json.load(source), 1):
+            urls.append(data["url"])
+            for number, (link, published) in enumerate(data["articles"]):
+                items[now * 1000000 + feed * 100000 + number] = {
+                    "feed": feed, "read": False, "star": False,
+                    "link": link, "published": published}
+else:
+    tree = ElementTree.parse(sys.argv[1])
+    feeds = [node for node in tree.iter("outline") if node.get("xmlUrl")]
+    for feed in range(1, len(feeds) + 1):
+        for number in range(4):
+            items[now * 1000000 + feed * 100 + number] = {
+                "feed": feed, "read": number == 3, "star": number == 2}
 initial = {key: (item["read"], item["star"]) for key, item in items.items()}
 
 
@@ -47,8 +60,9 @@ def select(stream, query):
 def content(key):
     item = items[key]
     return {"id": "tag:google.com,2005:reader/item/%016x" % key, "title": "A &amp; B",
-            "published": now - 90 * 86400, "crawlTimeMsec": str(now * 1000),
-            "canonical": [{"href": "https://example.org/?a=1&b=2"}],
+            "published": item.get("published", now - 90 * 86400),
+            "crawlTimeMsec": str(now * 1000),
+            "canonical": [{"href": item.get("link", "https://example.org/?a=1&b=2")}],
             "categories": [tag for tag, on in ((READ, item["read"]), (STARRED, item["star"]))
                            if on],
             "origin": {"streamId": "feed/%d" % item["feed"]}}
@@ -129,10 +143,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-for number, node in enumerate(feeds):
-    urls.append("http://127.0.0.1:%d/feed/%d?a=1&b=2" % (server.server_address[1], number))
-    node.set("xmlUrl", urls[-1])
-tree.write(sys.argv[2])
-with open(sys.argv[3], "w") as out:
+if not sys.argv[1].endswith(".json"):
+    for number, node in enumerate(feeds):
+        urls.append("http://127.0.0.1:%d/feed/%d?a=1&b=2" % (server.server_address[1], number))
+        node.set("xmlUrl", urls[-1])
+    tree.write(sys.argv[2])
+with open(sys.argv[-1], "w") as out:
     out.write("%d\n" % server.server_address[1])
 server.serve_forever()

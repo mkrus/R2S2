@@ -14,6 +14,7 @@ Tailscale Serve makes it reachable at `https://<name>.<tailnet>.ts.net`, inside 
 | `freshrss-backup.service`, `freshrss-backup.timer` | The systemd units of the backup |
 | `check.sh` | Static checks of these files |
 | `probe.sh`, `probe.opml` | The checks of the FreshRSS API, and their test feeds |
+| `compare-links.sh` | The comparison of the article links of R2S2 and FreshRSS |
 | `fake-api.py` | A fake API on the loopback address, for `check.sh` |
 
 Run `deploy/freshrss/check.sh` after each change to a file in this folder.
@@ -461,3 +462,93 @@ FreshRSS has one account, so run this with that account, before you import your 
 4. In the web page, delete the probe feeds and the folder "Probe folder".
 
 The script marks some articles as read or starred, and then puts them back.
+
+## Compare the article links
+
+**[owner]**, on the Mac, after "Check the API".
+A feed that moves to FreshRSS keeps its articles only when both give an article the same link.
+This compares the links of your feeds.
+It works on a copy of your data, in a test home folder, and prints counts only.
+
+Never start this build of R2S2 without the `env` command of step 4.
+Without it, the build changes your real database.
+
+1. Quit R2S2.
+2. Copy the data of R2S2 into the test home folder.
+   The command stops when `~/r2s2-test` exists.
+   `-L` copies the files behind a link, so the copy holds no way to the real data.
+
+   ```sh
+   mkdir "$HOME/r2s2-test" &&
+       mkdir -p "$HOME/r2s2-test/Library/Application Support" &&
+       cp -RL "$HOME/Library/Application Support/R2S2" "$HOME/r2s2-test/Library/Application Support/"
+   ```
+
+   If it stops, stop here: move or remove the old `~/r2s2-test` first.
+
+3. Build R2S2:
+
+   ```sh
+   cargo build --release -p r2s2
+   ```
+
+4. Start it on the copy:
+
+   ```sh
+   links=$(find "$HOME/r2s2-test" -type l) && [ -z "$links" ] &&
+       env -u XDG_DATA_HOME -u XDG_CACHE_HOME HOME="$HOME/r2s2-test" target/release/r2s2
+   ```
+
+   If R2S2 does not start, the test folder is missing or holds a link: stop.
+
+5. Wait until all feeds are fetched.
+   Do not add a FreshRSS account.
+6. Select File > Export OPML…, and save the file as `r2s2-feeds.opml` in your home folder.
+   Then quit this R2S2.
+7. In the FreshRSS web page, import `r2s2-feeds.opml`, and refresh the feeds.
+8. Run the comparison:
+
+   ```sh
+   deploy/freshrss/compare-links.sh "$HOME/r2s2-test/Library/Application Support/R2S2/r2s2.db"
+   ```
+
+   It asks for the server address, the user and the API password.
+   Then it asks you to mark one article as read in the web page.
+9. Read `deploy/freshrss/link-facts.md`, then share or commit it.
+   The copy can hold older articles than the server has.
+   They count as articles whose link no server article has, and not as near misses.
+10. A feed "with no server feed of the same URL" does not move.
+    To see which feed a number is, put the number in place of `<number>`:
+
+    ```sh
+    sqlite3 "$HOME/r2s2-test/Library/Application Support/R2S2/r2s2.db" \
+        "SELECT title, url FROM feeds WHERE id = <number>"
+    ```
+
+    Do not share this output.
+    Then look in your own R2S2 for starred articles of those feeds.
+11. Remove the test folder, which holds a copy of your data, and the OPML file, which holds your feed URLs:
+
+    ```sh
+    rm -rf "$HOME/r2s2-test"
+    rm "$HOME/r2s2-feeds.opml"
+    ```
+
+Keep the feeds in FreshRSS.
+
+On Linux, the data folder is `~/.local/share/R2S2`, or `$XDG_DATA_HOME/R2S2`.
+Use this command in step 2:
+
+```sh
+mkdir "$HOME/r2s2-test" &&
+    mkdir -p "$HOME/r2s2-test/.local/share" &&
+    cp -RL "${XDG_DATA_HOME:-$HOME/.local/share}/R2S2" "$HOME/r2s2-test/.local/share/"
+```
+
+If it stops, stop here: move or remove the old `~/r2s2-test` first.
+In steps 8 and 10, the database is `$HOME/r2s2-test/.local/share/R2S2/r2s2.db`.
+In step 8:
+
+```sh
+deploy/freshrss/compare-links.sh "$HOME/r2s2-test/.local/share/R2S2/r2s2.db"
+```
