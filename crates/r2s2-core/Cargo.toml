@@ -12,6 +12,10 @@ feed-rs     = "3"
 tokio       = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 htmd        = "0.7"
 url         = "2"
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+# The error type of a certificate that `reqwest` refuses.
+rustls      = { version = "0.23", default-features = false, features = ["std"] }
 html5ever   = "0.40"
 image       = { version = "0.25", features = ["png", "jpeg", "ico", "gif", "webp"], default-features = false }
 image-webp  = "0.2.5"
@@ -23,3 +27,6 @@ sha2        = "0.11"
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
+# The local TLS server of the FreshRSS client tests.
+rcgen    = "0.14"
+rustls   = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }

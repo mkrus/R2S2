@@ -1,0 +1,7 @@
+[Unit]
+Description=Back up the FreshRSS data
+After=freshrss.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/freshrss-backup.sh

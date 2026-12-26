@@ -4,9 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone, Utc};
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
@@ -19,9 +21,15 @@ use r2s2_core::article_images::{
 use r2s2_core::db::SqliteStore;
 use r2s2_core::feed::fetcher::HttpFetcher;
 use r2s2_core::feed::icon::HttpIconFetcher;
+use r2s2_core::feed::opml::write_opml;
 use r2s2_core::feed::parser::redacted;
-use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states};
-use r2s2_core::model::{Article, Feed, Selection, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID};
+use r2s2_core::freshrss::account::{spawn_account_thread, AccountCommand, MarksSent, SignInResult};
+use r2s2_core::freshrss::api::{status_name, web_address, FreshRssError, HttpFreshRssApi, Mark};
+use r2s2_core::freshrss::sync::mark_batches;
+use r2s2_core::logic::feeds::{add_feed as core_add_feed, build_source_states, find_by_url, validate_feed_url};
+use r2s2_core::model::{
+    Article, Feed, FreshRssAccount, Selection, SourceKind, SourceState, LOCAL_SOURCE_ID, UNFILED_FOLDER_ID,
+};
 use r2s2_core::sync::{spawn_sync_loop, SyncCommand, UiUpdate};
 
 use crate::actions::ActionInputs;
@@ -29,13 +37,24 @@ use crate::layout::{self, PaneLayout};
 use crate::rich_text;
 use crate::ui_state::{self, PaneTexts};
 use crate::{
-    AddFeedDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, FeedListItem, MoveTarget, PaneWidths,
-    RenameFolderDialog, SidebarKind,
+    AddAccountDialog, AddFeedDialog, ApiPasswordDialog, AppWindow, ArticleItem, ConfirmRemoveDialog, ErrorField,
+    FeedListItem, MessageDialog, MoveTarget, PaneWidths, RemoveAccountDialog, RemoveStep, RenameFolderDialog, SidebarKind, SyncMessage,
 };
 
 /// Apply an update from the sync loop, then copy the app state to the window.
 fn apply_update_to_window(state: &mut AppState, update: UiUpdate, window: &AppWindow) {
+    let synced = matches!(update, UiUpdate::SourceSynced);
+    let (selected, open) = (state.selected.clone(), state.selected_article);
     state.apply_update(update);
+    if synced {
+        if state.selected != selected {
+            show_selection(window, &state.selected);
+        } else if open.is_some() && state.selected_article.is_none() {
+            window.set_selected_article_id(-1);
+            window.set_article_has_content(false);
+        }
+        window.invoke_cancel_drag();
+    }
     ui_state::refresh(window, state);
 }
 
@@ -266,6 +285,11 @@ pub(crate) struct AppState {
     selection_has_articles: bool,
     /// True from `UiUpdate::SyncStarted` to `UiUpdate::SyncDone`.
     pub(crate) sync_running: bool,
+    /// The source and the error of the last FreshRSS sync, while it failed.
+    /// It is in memory only, because a sync runs at each start.
+    freshrss_error: Option<(i64, FreshRssError)>,
+    /// True while the send before a Remove Source runs.
+    pub(crate) removal_sending: bool,
 }
 
 /// A sidebar row of a feed or folder, as (source id, id).
@@ -311,6 +335,12 @@ impl AppState {
 
         let items = build_feed_items(&self.source_states, &self.feed_unread, self.starred_unread, &self.icons);
         self.feed_model.set_vec(items);
+    }
+
+    /// The message of the sidebar panel, empty with no failed sync or with its source gone.
+    pub(crate) fn sync_message(&self) -> SyncMessage {
+        let failed = self.freshrss_error.filter(|(source, _)| self.is_freshrss(*source));
+        failed.map(|(_, error)| sync_message(error)).unwrap_or_default()
     }
 
     /// Load the stored icon of each feed.
@@ -436,7 +466,29 @@ impl AppState {
             article_link_ok: open_link.is_some_and(is_web_link),
             open_unread_below: self.open_unread_below(),
             open_feed_unread: self.open_feed_unread(),
+            local_has_feed: self
+                .source_states
+                .iter()
+                .filter(|ss| ss.source.id == LOCAL_SOURCE_ID)
+                .flat_map(|ss| &ss.folder_states)
+                .any(|fs| !fs.feeds.is_empty()),
+            has_account: self.source_states.iter().any(|ss| ss.source.kind == SourceKind::FreshRss),
+            selection_in_freshrss: self.selection_source().is_some_and(|id| self.is_freshrss(id)),
+            removal_sending: self.removal_sending,
         }
+    }
+
+    /// The source of the selected feed, folder or source header.
+    fn selection_source(&self) -> Option<i64> {
+        match self.selected {
+            Selection::Source(source_id) | Selection::Folder { source_id, .. } => Some(source_id),
+            Selection::Feed(feed_id) => self.listed_feed(feed_id).map(|f| f.source_id),
+            Selection::Starred | Selection::None => None,
+        }
+    }
+
+    fn is_freshrss(&self, source_id: i64) -> bool {
+        self.source_states.iter().any(|ss| ss.source.id == source_id && ss.source.kind == SourceKind::FreshRss)
     }
 
     /// The index of the last unread row of the list, or -1 with none.
@@ -531,28 +583,28 @@ impl AppState {
         self.selected = Selection::Feed(feed_id);
         self.close_article();
         self.unread_only = ui_state::hides_read_by_default(&self.selected);
-        self.load_articles(&HashSet::new());
+        self.load_articles(&HashSet::new(), &[]);
     }
 
     fn load_folder(&mut self, source_id: i64, folder_id: i64) {
         self.selected = Selection::Folder { source_id, folder_id };
         self.close_article();
         self.unread_only = ui_state::hides_read_by_default(&self.selected);
-        self.load_articles(&HashSet::new());
+        self.load_articles(&HashSet::new(), &[]);
     }
 
     fn load_source(&mut self, source_id: i64) {
         self.selected = Selection::Source(source_id);
         self.close_article();
         self.unread_only = ui_state::hides_read_by_default(&self.selected);
-        self.load_articles(&HashSet::new());
+        self.load_articles(&HashSet::new(), &[]);
     }
 
     fn load_starred(&mut self) {
         self.selected = Selection::Starred;
         self.close_article();
         self.unread_only = ui_state::hides_read_by_default(&self.selected);
-        self.load_articles(&HashSet::new());
+        self.load_articles(&HashSet::new(), &[]);
     }
 
     fn select_feed(&mut self, feed_id: i64) {
@@ -607,6 +659,12 @@ impl AppState {
     /// With the Starred row selected, the list reloads, and the open article closes when it belongs to the source.
     /// Returns false when the store fails.
     fn remove_source(&mut self, source_id: i64) -> bool {
+        self.remove_source_by(source_id, |store| store.delete_source(source_id).map(|()| true))
+    }
+
+    /// Delete a source as `remove_source` does, with `delete` for the store.
+    /// `delete` returns false when it keeps the source.
+    fn remove_source_by(&mut self, source_id: i64, delete: impl FnOnce(&SqliteStore) -> anyhow::Result<bool>) -> bool {
         let after = selection_after_source_removal(&self.selected, source_id, &self.source_states);
         let source_feeds: HashSet<i64> = self
             .source_states
@@ -619,9 +677,13 @@ impl AppState {
         let article_removed = self.selected_article.is_some_and(|id| {
             self.current_articles.iter().any(|a| a.id == id && source_feeds.contains(&a.feed_id))
         });
-        if let Err(e) = self.store.delete_source(source_id) {
-            log::warn!("remove_source: {e}");
-            return false;
+        match delete(&self.store) {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(e) => {
+                log::warn!("remove_source: {e}");
+                return false;
+            }
         }
         self.reload_sidebar();
         if after != self.selected {
@@ -644,9 +706,14 @@ impl AppState {
         let article_removed = open_article.is_some_and(|id| {
             self.current_articles.iter().any(|a| a.id == id && a.feed_id == feed_id)
         });
-        if let Err(e) = self.store.delete_feed(feed_id) {
-            log::warn!("remove_feed: {e}");
-            return None;
+        // A FreshRSS sync can move the feed while its confirmation is open, and then nothing changes.
+        match self.store.delete_local_feed(feed_id) {
+            Ok(true) => {}
+            Ok(false) => return Some(FeedRemoval::Kept),
+            Err(e) => {
+                log::warn!("remove_feed: {e}");
+                return None;
+            }
         }
         self.reload_sidebar();
         Some(match self.selected {
@@ -775,22 +842,48 @@ impl AppState {
             .filter(|a| a.is_read || (starred_list && !a.is_starred))
             .map(|a| a.id)
             .collect();
-        self.load_articles(&keep);
+        let unstarred: Vec<i64> = self.current_articles.iter().filter(|a| !a.is_starred).map(|a| a.id).collect();
+        self.load_articles(&keep, &unstarred);
+    }
+
+    /// Show what a FreshRSS sync wrote.
+    /// Each row of the list stays while its article is in the selection, read or unstarred too.
+    /// A selection that is gone clears, and the saved keys stay.
+    fn reload_after_sync(&mut self) {
+        self.reload_sidebar();
+        if self.selection_gone() {
+            self.clear_selection();
+            return;
+        }
+        let listed: Vec<i64> = self.current_articles.iter().map(|a| a.id).collect();
+        // The sync can have removed any star, so the Starred list is given each of its rows.
+        self.load_articles(&listed.iter().copied().collect(), &listed);
+        if self.selected_article.is_some_and(|id| !self.current_articles.iter().any(|a| a.id == id)) {
+            self.close_article();
+        }
+    }
+
+    /// True when the sidebar data no longer holds the selected source, folder or feed.
+    fn selection_gone(&self) -> bool {
+        match self.selected {
+            Selection::None | Selection::Starred => false,
+            Selection::Source(id) => !self.source_states.iter().any(|ss| ss.source.id == id),
+            Selection::Folder { source_id, folder_id } => !self
+                .source_states
+                .iter()
+                .flat_map(|ss| &ss.folder_states)
+                .any(|fs| fs.folder.id == folder_id && fs.folder.source_id == source_id),
+            Selection::Feed(id) => self.listed_feed(id).is_none(),
+        }
     }
 
     /// Load the articles of the current selection into `article_model`.
     /// While the list shows unread articles only, a read article stays when `keep` holds its id.
-    /// The Starred list also holds the unstarred articles of the list that `keep` names, and the open article.
-    fn load_articles(&mut self, keep: &HashSet<i64>) {
+    /// The Starred list also holds the articles of `starred_rows` and the open article, starred or not.
+    fn load_articles(&mut self, keep: &HashSet<i64>, starred_rows: &[i64]) {
         let articles = match self.selected {
             Selection::Starred => {
-                let also: Vec<i64> = self
-                    .current_articles
-                    .iter()
-                    .filter(|a| !a.is_starred && keep.contains(&a.id))
-                    .map(|a| a.id)
-                    .chain(self.selected_article)
-                    .collect();
+                let also: Vec<i64> = starred_rows.iter().copied().chain(self.selected_article).collect();
                 self.store.get_starred_articles(&also)
             }
             Selection::Feed(feed_id) => self.store.get_articles_for_feed(feed_id),
@@ -823,7 +916,7 @@ impl AppState {
         }
         self.unread_only = !self.unread_only;
         let keep = self.selected_article.into_iter().collect();
-        self.load_articles(&keep);
+        self.load_articles(&keep, &[]);
         true
     }
 
@@ -1025,7 +1118,7 @@ impl AppState {
                 .flat_map(|ss| &ss.folder_states)
                 .flat_map(|fs| &fs.feeds)
                 .any(|f| f.id == feed_id),
-            // A new article is never starred.
+            // A new Local article is never starred.
             Selection::Starred | Selection::None => false,
         }
     }
@@ -1071,6 +1164,10 @@ impl AppState {
                     Ok(image) => self.set_icon(feed_id, Some(image)),
                     Err(_) => log::warn!("feed {feed_id}: the new icon does not load"),
                 }
+            }
+            UiUpdate::SourceSynced => self.reload_after_sync(),
+            UiUpdate::FreshRssStatus { source_id, error } => {
+                self.freshrss_error = error.map(|error| (source_id, error));
             }
             UiUpdate::SyncStarted => self.sync_running = true,
             UiUpdate::SyncDone => self.sync_running = false,
@@ -1181,8 +1278,31 @@ impl AppState {
         true
     }
 
+    /// The stored feeds in list order: the sidebar rows from the top, then the feeds that no source lists.
+    fn feeds_in_list_order(&self) -> anyhow::Result<Vec<Feed>> {
+        let mut feeds = self.store.get_feeds()?;
+        let rows: HashMap<i64, usize> = self
+            .source_states
+            .iter()
+            .flat_map(|ss| &ss.folder_states)
+            .flat_map(|fs| &fs.feeds)
+            .enumerate()
+            .map(|(row, feed)| (feed.id, row))
+            .collect();
+        feeds.sort_by_key(|feed| rows.get(&feed.id).copied().unwrap_or(usize::MAX));
+        Ok(feeds)
+    }
+
     /// Add the feeds of an OPML document, and ask the sync loop to fetch them.
+    /// A feed that the app already has is not added, and a Local one is fetched again.
     fn import_opml(&mut self, xml: &str) {
+        let Ok(feeds) = self.feeds_in_list_order().inspect_err(|e| log::error!("import_opml: get_feeds: {e}"))
+        else {
+            return;
+        };
+        // The URL of each feed that the app has, and whether the app fetches it from its site.
+        let mut stored: Vec<(String, bool)> =
+            feeds.into_iter().map(|f| (f.url, !self.is_freshrss(f.source_id))).collect();
         let mut added_urls: Vec<String> = Vec::new();
         for folder in r2s2_core::feed::opml::parse_opml(xml) {
             let folder_id: Option<i64> = match &folder.name {
@@ -1190,18 +1310,33 @@ impl AppState {
                 None => None,
             };
             for url in folder.feed_urls {
-                match core_add_feed(&url, folder_id, &self.store) {
-                    Ok(_) => added_urls.push(url),
+                let address = match validate_feed_url(&url) {
+                    Ok(address) => address,
+                    Err(e) => {
+                        log::warn!("{}", import_failed_message(&url, &e));
+                        continue;
+                    }
+                };
+                if let Some((url, local)) = find_by_url(&address, &stored, |(url, _)| url.as_str()) {
+                    if *local && !added_urls.contains(url) {
+                        added_urls.push(url.clone());
+                    }
+                    continue;
+                }
+                match core_add_feed(&address, folder_id, &self.store) {
+                    Ok(_) => {
+                        stored.push((address.clone(), true));
+                        added_urls.push(address);
+                    }
                     Err(e) => log::warn!("{}", import_failed_message(&url, &e)),
                 }
             }
         }
 
-        if !added_urls.is_empty() {
-            self.reload_sidebar();
-            for url in added_urls {
-                self.send_command(SyncCommand::AddFeed(url));
-            }
+        // A new folder shows also with no feed to fetch.
+        self.reload_sidebar();
+        for url in added_urls {
+            self.send_command(SyncCommand::AddFeed(url));
         }
     }
 
@@ -1215,7 +1350,11 @@ impl AppState {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /// Return the folder_id to assign to a newly added feed based on current selection.
+/// A selection in the FreshRSS source gives none, because the feed goes to the Local source.
 fn current_folder_id(s: &AppState) -> Option<i64> {
+    if s.selection_source().is_some_and(|id| s.is_freshrss(id)) {
+        return None;
+    }
     match s.selected {
         Selection::Folder { folder_id, .. } if folder_id != UNFILED_FOLDER_ID => Some(folder_id),
         Selection::Feed(feed_id) => s
@@ -1379,7 +1518,7 @@ fn restore_saved_selection(state: &RefCell<AppState>, window: &AppWindow, saved:
         }
     }
     if saved.article >= 0 {
-        state.borrow_mut().load_articles(&HashSet::from([i64::from(saved.article)]));
+        state.borrow_mut().load_articles(&HashSet::from([i64::from(saved.article)]), &[]);
         select_article_in_window(state, window, saved.article, OpenMark::Keep);
     }
 }
@@ -1460,19 +1599,32 @@ fn move_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, feed_id: i
 
 /// Remove a source, then show the selection in the window when it cleared.
 fn remove_source_in_window(state: &RefCell<AppState>, window: &AppWindow, source_id: i32) {
+    let source_id = i64::from(source_id);
+    remove_source_in_window_by(state, window, |s| s.remove_source(source_id));
+}
+
+/// As `remove_source_in_window`, with `remove` for the removal.
+/// Returns false when the source stays.
+fn remove_source_in_window_by(
+    state: &RefCell<AppState>,
+    window: &AppWindow,
+    remove: impl FnOnce(&mut AppState) -> bool,
+) -> bool {
     let mut s = state.borrow_mut();
     let before = s.selected.clone();
     let open_before = s.selected_article;
-    if s.remove_source(i64::from(source_id)) {
+    let removed = remove(&mut s);
+    if removed {
         if s.selected != before {
             show_selection(window, &s.selected);
         } else if open_before.is_some() && s.selected_article.is_none() {
             window.set_selected_article_id(-1);
             window.set_article_has_content(false);
         }
+        window.invoke_cancel_drag();
+        ui_state::refresh(window, &s);
     }
-    window.invoke_cancel_drag();
-    ui_state::refresh(window, &s);
+    removed
 }
 
 /// Connect the Edit item that moves the selected feed, and the context menu entry that moves its own row.
@@ -1499,7 +1651,9 @@ fn connect_move_feed(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 /// Add a feed by its URL in the folder of the selection, and ask the sync loop to fetch it.
+/// A feed that the app already has under this or a near URL is not added, and keeps its stored URL.
 /// Then select the feed, as a click on its row does.
+/// A FreshRSS feed is only selected, because the app never fetches it from its site.
 /// An empty URL does nothing.
 fn add_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, url: &str) {
     if url.is_empty() {
@@ -1508,15 +1662,25 @@ fn add_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, url: &str) 
     let listed_id = {
         let mut s = state.borrow_mut();
         let folder_id = current_folder_id(&s);
-        match core_add_feed(url, folder_id, &s.store) {
-            Ok(id) => {
+        let added = validate_feed_url(url).and_then(|address| {
+            let feeds = s.feeds_in_list_order()?;
+            match find_by_url(&address, &feeds, |feed| feed.url.as_str()) {
+                Some(feed) => Ok((feed.id, feed.url.clone())),
+                None => core_add_feed(&address, folder_id, &s.store).map(|id| (id, address)),
+            }
+        });
+        match added {
+            Ok((id, stored_url)) => {
                 s.reload_sidebar();
-                let listed = s.listed_feed(id).is_some();
+                let source = s.listed_feed(id).map(|f| f.source_id);
+                let listed = source.is_some();
                 if listed {
                     s.expand_to_feed(id);
                 }
                 window.invoke_cancel_drag();
-                s.send_command(SyncCommand::AddFeed(url.to_string()));
+                if !source.is_some_and(|source| s.is_freshrss(source)) {
+                    s.send_command(SyncCommand::AddFeed(stored_url));
+                }
                 ui_state::refresh(window, &s);
                 listed.then_some(id)
             }
@@ -1537,6 +1701,416 @@ fn import_opml_in_window(state: &RefCell<AppState>, window: &AppWindow, xml: &st
     s.import_opml(xml);
     window.invoke_cancel_drag();
     ui_state::refresh(window, &s);
+}
+
+/// Write a file through a temporary file in its folder.
+/// A failure leaves a file that was there before as it was.
+fn replace_file(path: &Path, contents: &str) -> io::Result<()> {
+    let nanos = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let temporary = path.with_file_name(format!(".r2s2-{}-{nanos}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&temporary)?;
+    let written = copy_permissions(path, &file)
+        .and_then(|()| file.write_all(contents.as_bytes()))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err()
+        && let Err(e) = std::fs::remove_file(&temporary)
+    {
+        log::warn!("replace_file: remove the temporary file: {e}");
+    }
+    written
+}
+
+/// Give `file` the permissions of the file at `path`, if there is one.
+fn copy_permissions(path: &Path, file: &std::fs::File) -> io::Result<()> {
+    match std::fs::metadata(path) {
+        Ok(old) => file.set_permissions(old.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Write the Local feeds to an OPML file.
+fn export_opml(store: &SqliteStore, path: &Path) -> anyhow::Result<()> {
+    let xml = write_opml(&store.get_folders()?, &store.get_feeds()?);
+    Ok(replace_file(path, &xml)?)
+}
+
+type MessageDialogHolder = Rc<RefCell<Option<MessageDialog>>>;
+
+/// Export to the chosen file, and show a dialog when that fails.
+fn export_opml_in_window(state: &RefCell<AppState>, window: &AppWindow, holder: &MessageDialogHolder, path: &Path) {
+    let Err(e) = export_opml(&state.borrow().store, path) else { return };
+    log::warn!("export_opml: {e:#}");
+    let Ok(dialog) = MessageDialog::new() else { return };
+    dialog.set_heading("R2S2 could not save the OPML file.".into());
+    dialog.set_detail(format!("{e:#}").into());
+    dialog.show().ok();
+    center_dialog_on_parent(window, &dialog, 380.0, 150.0);
+    if let Some(old) = holder.borrow_mut().replace(dialog) {
+        old.hide().ok();
+    }
+}
+
+// ── FreshRSS sign-in ─────────────────────────────────────────────────────────
+
+const NOT_A_WEB_ADDRESS: &str = "This is not a web address. Enter an address such as https://rss.example.com.";
+
+/// The dialog that a sign-in runs from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignInKind {
+    AddAccount,
+    ApiPassword,
+}
+
+/// The error text of a failed sign-in, and the field of the Add dialog that it is about.
+fn sign_in_error(error: FreshRssError, kind: SignInKind) -> (String, ErrorField) {
+    let add = kind == SignInKind::AddAccount;
+    let (text, field) = match error {
+        FreshRssError::SignInRefused if add => {
+            ("Sign-in failed. Check the user and the API password.", ErrorField::Password)
+        }
+        FreshRssError::SignInRefused => ("Sign-in failed. Check the API password.", ErrorField::Password),
+        FreshRssError::Unreachable if add => {
+            ("R2S2 cannot reach the server. Check the address and your connection.", ErrorField::Url)
+        }
+        FreshRssError::Unreachable => ("R2S2 cannot reach the server. Check your connection.", ErrorField::Url),
+        // A sign-in reads no feed list.
+        FreshRssError::NotFreshRss | FreshRssError::EmptyFeedList => (
+            "No FreshRSS API answers at this address. Check the address, and that FreshRSS allows API access.",
+            ErrorField::Url,
+        ),
+        FreshRssError::Certificate => {
+            ("R2S2 cannot trust the certificate of this server, so it did not sign in.", ErrorField::Url)
+        }
+        FreshRssError::ServerStatus(503) => (
+            "The server answered with error 503. Check that FreshRSS allows API access.",
+            ErrorField::SignIn,
+        ),
+        FreshRssError::ServerStatus(code) => {
+            let name = status_name(code).map(|name| format!(" ({name})")).unwrap_or_default();
+            return (format!("The server answered with error {code}{name}. Try again later."), ErrorField::SignIn);
+        }
+    };
+    (text.to_string(), field)
+}
+
+/// The texts of the sidebar panel after a failed FreshRSS sync.
+fn sync_message(error: FreshRssError) -> SyncMessage {
+    let message = |heading: &str, detail: &str, sentence: &str| SyncMessage {
+        heading: heading.into(),
+        detail: detail.into(),
+        sentence: sentence.into(),
+        sign_in: false,
+    };
+    match error {
+        FreshRssError::SignInRefused => SyncMessage {
+            sign_in: true,
+            ..message(
+                "Sign-in failed",
+                "Use File > Enter API Password. Your marks wait.",
+                "Sign-in failed. Choose File > Enter API Password. Your marks wait until then.",
+            )
+        },
+        FreshRssError::Unreachable => message(
+            "Server unreachable",
+            "Your marks wait for the next sync.",
+            "R2S2 cannot reach the server. Your marks wait for the next sync.",
+        ),
+        FreshRssError::Certificate => message(
+            "Server unreachable",
+            "The certificate is not trusted. Your marks wait for the next sync.",
+            "R2S2 cannot trust the server certificate. Your marks wait for the next sync.",
+        ),
+        FreshRssError::NotFreshRss => message(
+            "Server error",
+            "No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait.",
+            "No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait for the next sync.",
+        ),
+        FreshRssError::ServerStatus(503) => message(
+            "Server error",
+            "The server answered with error 503. Check that FreshRSS allows API access. Your marks wait.",
+            "The server answered with error 503. Check that FreshRSS allows API access. Your marks wait for the next sync.",
+        ),
+        FreshRssError::ServerStatus(code) => message(
+            "Server error",
+            &format!("Error {code}. Your marks wait for the next sync."),
+            &format!("The server answered with error {code}. Your marks wait for the next sync."),
+        ),
+        FreshRssError::EmptyFeedList => message(
+            "Server error",
+            "The server sent no feeds. R2S2 keeps your feeds.",
+            "The server sent no feeds. R2S2 keeps your feeds.",
+        ),
+    }
+}
+
+/// The open sign-in dialog.
+enum SignInDialog {
+    /// With the address and the user of the sign-in that runs.
+    Add(AddAccountDialog, Option<(String, String)>),
+    /// With the source that it signs in again.
+    Password(ApiPasswordDialog, i64),
+}
+
+impl SignInDialog {
+    /// Clear the password, hide the dialog and drop it.
+    fn close(self) {
+        let hidden = match &self {
+            Self::Add(dialog, _) => {
+                dialog.set_password(SharedString::new());
+                dialog.hide()
+            }
+            Self::Password(dialog, _) => {
+                dialog.set_password(SharedString::new());
+                dialog.hide()
+            }
+        };
+        if let Err(e) = hidden {
+            log::warn!("hide the sign-in dialog: {e}");
+        }
+    }
+}
+
+/// The sign-in dialog, and the sign-in that it waits for.
+struct SignIns {
+    tx: tmpsc::UnboundedSender<AccountCommand>,
+    /// The number of the last sign-in or cancel.
+    /// Only a result with this number counts, so a late one saves nothing.
+    generation: Cell<u64>,
+    dialog: RefCell<Option<SignInDialog>>,
+}
+
+impl SignIns {
+    fn send(&self, command: AccountCommand) {
+        if self.tx.send(command).is_err() {
+            log::warn!("account thread has stopped; command dropped");
+        }
+    }
+
+    /// Stop the sign-in that runs, so that its result saves nothing.
+    fn cancel(&self) {
+        self.generation.set(self.generation.get() + 1);
+        self.send(AccountCommand::Cancel);
+    }
+
+    fn start(&self, server_url: String, username: String, password: String) {
+        self.generation.set(self.generation.get() + 1);
+        let generation = self.generation.get();
+        self.send(AccountCommand::SignIn { generation, server_url, username, password });
+    }
+
+    /// Show a new dialog in place of the old one, and stop the sign-in of the old one.
+    fn replace(&self, dialog: SignInDialog) {
+        self.cancel();
+        let old = self.dialog.borrow_mut().replace(dialog);
+        if let Some(old) = old {
+            old.close();
+        }
+    }
+
+    /// Close the open dialog, so that no password stays in memory.
+    /// The caller holds no borrow of `dialog`.
+    fn close(&self) {
+        let old = self.dialog.borrow_mut().take();
+        if let Some(old) = old {
+            old.close();
+        }
+    }
+
+    /// Sign in to the address that the Add dialog holds.
+    fn submit_account(&self, typed: &str, username: &str, password: &str) {
+        let mut open = self.dialog.borrow_mut();
+        let Some(SignInDialog::Add(dialog, running)) = open.as_mut() else { return };
+        let Some(address) = web_address(typed) else {
+            dialog.invoke_show_error(NOT_A_WEB_ADDRESS.into(), ErrorField::Url);
+            return;
+        };
+        dialog.invoke_start_check();
+        *running = Some((address.clone(), username.to_string()));
+        self.start(address, username.to_string(), password.to_string());
+    }
+
+    /// Sign in again with the address and the user of the account.
+    fn submit_password(&self, state: &RefCell<AppState>, password: &str) {
+        let open = self.dialog.borrow();
+        let Some(SignInDialog::Password(dialog, source_id)) = open.as_ref() else { return };
+        let account = state.borrow().account();
+        let Some(account) = account.filter(|account| account.source_id == *source_id) else {
+            drop(open);
+            self.close();
+            return;
+        };
+        dialog.invoke_start_check();
+        self.start(account.server_url, account.username, password.to_string());
+    }
+}
+
+impl AppState {
+    fn account(&self) -> Option<FreshRssAccount> {
+        self.store
+            .get_freshrss_account()
+            .inspect_err(|e| log::warn!("get_freshrss_account: {e}"))
+            .ok()
+            .flatten()
+    }
+}
+
+/// Save a sign-in that the open dialog waits for, or show why it failed.
+fn apply_sign_in(state: &RefCell<AppState>, window: &AppWindow, sign_ins: &SignIns, done: SignInResult) {
+    if done.generation != sign_ins.generation.get() {
+        return;
+    }
+    let open = sign_ins.dialog.borrow();
+    match open.as_ref() {
+        Some(SignInDialog::Add(dialog, Some((address, username)))) => {
+            let token = match done.result {
+                Ok(token) => token,
+                Err(e) => {
+                    let (text, field) = sign_in_error(e, SignInKind::AddAccount);
+                    dialog.invoke_show_error(text.into(), field);
+                    return;
+                }
+            };
+            let mut s = state.borrow_mut();
+            if let Err(e) = s.store.add_freshrss_account(address, username, &token) {
+                log::warn!("add_freshrss_account: {e:#}");
+                dialog.invoke_show_error(format!("R2S2 could not save the account: {e:#}").into(), ErrorField::SignIn);
+                return;
+            }
+            s.reload_sidebar();
+            window.invoke_cancel_drag();
+            ui_state::refresh(window, &s);
+            s.send_command(SyncCommand::SyncFreshRss);
+            drop(open);
+            sign_ins.close();
+        }
+        Some(SignInDialog::Password(dialog, source_id)) => match done.result {
+            Ok(token) => {
+                let saved = state.borrow().store.set_freshrss_token(*source_id, &token);
+                match saved {
+                    // With the account gone, there is nothing to save.
+                    Ok(saved) => {
+                        if saved {
+                            state.borrow().send_command(SyncCommand::SyncFreshRss);
+                        }
+                        drop(open);
+                        sign_ins.close();
+                    }
+                    Err(e) => {
+                        log::warn!("set_freshrss_token: {e:#}");
+                        dialog.invoke_show_error(format!("R2S2 could not save the account: {e:#}").into());
+                    }
+                }
+            }
+            Err(e) => dialog.invoke_show_error(sign_in_error(e, SignInKind::ApiPassword).0.into()),
+        },
+        Some(SignInDialog::Add(_, None)) | None => {}
+    }
+}
+
+/// Open the Add FreshRSS Account dialog.
+fn open_add_account(state: &Rc<RefCell<AppState>>, window: &AppWindow, sign_ins: &Rc<SignIns>) {
+    if state.borrow().account().is_some() {
+        return;
+    }
+    let Ok(dialog) = AddAccountDialog::new() else { return };
+    dialog.on_is_plain_http(|typed| is_plain_http(&typed));
+    dialog.on_sign_in({
+        let sign_ins = Rc::downgrade(sign_ins);
+        move |address, username, password| {
+            if let Some(sign_ins) = sign_ins.upgrade() {
+                sign_ins.submit_account(&address, &username, &password);
+            }
+        }
+    });
+    dialog.on_cancelled(cancel_callback(sign_ins));
+    dialog.window().on_close_requested({
+        let mut cancel = cancel_callback(sign_ins);
+        move || {
+            cancel();
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    dialog.show().ok();
+    center_dialog_on_parent(window, &dialog, 440.0, 300.0);
+    sign_ins.replace(SignInDialog::Add(dialog, None));
+}
+
+/// Open the Enter API Password dialog of the account.
+fn open_api_password(state: &Rc<RefCell<AppState>>, window: &AppWindow, sign_ins: &Rc<SignIns>) {
+    let Some(account) = state.borrow().account() else { return };
+    let Ok(dialog) = ApiPasswordDialog::new() else { return };
+    dialog.set_plain_http(is_plain_http(&account.server_url));
+    dialog.set_server_url(account.server_url.into());
+    dialog.set_user(account.username.into());
+    dialog.on_sign_in({
+        let state = state.clone();
+        let sign_ins = Rc::downgrade(sign_ins);
+        move |password| {
+            if let Some(sign_ins) = sign_ins.upgrade() {
+                sign_ins.submit_password(&state, &password);
+            }
+        }
+    });
+    dialog.on_cancelled(cancel_callback(sign_ins));
+    dialog.window().on_close_requested({
+        let mut cancel = cancel_callback(sign_ins);
+        move || {
+            cancel();
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    dialog.show().ok();
+    center_dialog_on_parent(window, &dialog, 440.0, 180.0);
+    sign_ins.replace(SignInDialog::Password(dialog, account.source_id));
+}
+
+/// What Cancel, Escape and the close button of a sign-in dialog do.
+fn cancel_callback(sign_ins: &Rc<SignIns>) -> impl FnMut() + 'static {
+    let sign_ins = Rc::downgrade(sign_ins);
+    move || {
+        if let Some(sign_ins) = sign_ins.upgrade() {
+            sign_ins.cancel();
+            sign_ins.close();
+        }
+    }
+}
+
+/// Whether an address is not encrypted.
+fn is_plain_http(typed: &str) -> bool {
+    typed.trim_start().get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+}
+
+/// Connect the two sign-in items of the File menu and of the FreshRSS header.
+/// The callbacks keep the returned handle alive.
+fn connect_sign_in(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    tx: tmpsc::UnboundedSender<AccountCommand>,
+) -> Rc<SignIns> {
+    let sign_ins = Rc::new(SignIns { tx, generation: Cell::new(0), dialog: RefCell::new(None) });
+    window.on_add_freshrss_account({
+        let state = state.clone();
+        let sign_ins = sign_ins.clone();
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(win) = window_weak.upgrade() {
+                open_add_account(&state, &win, &sign_ins);
+            }
+        }
+    });
+    window.on_enter_api_password({
+        let state = state.clone();
+        let sign_ins = sign_ins.clone();
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(win) = window_weak.upgrade() {
+                open_api_password(&state, &win, &sign_ins);
+            }
+        }
+    });
+    sign_ins
 }
 
 /// What a removal dialog removes.
@@ -1585,15 +2159,391 @@ impl AppState {
 
 type RemovalDialogHolder = Rc<RefCell<Option<ConfirmRemoveDialog>>>;
 
+/// Give each answer of a send to the removal.
+/// The caller runs the future on the event loop.
+fn connect_marks_sent(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    removal: &Rc<AccountRemoval>,
+    mut answers: tmpsc::UnboundedReceiver<MarksSent>,
+) -> impl Future<Output = ()> + 'static {
+    let window_weak = window.as_weak();
+    let state = state.clone();
+    let removal = removal.clone();
+    async move {
+        while let Some(answer) = answers.recv().await {
+            if let Some(window) = window_weak.upgrade() {
+                removal.apply_sent(&state, &window, answer);
+            }
+        }
+    }
+}
+
+/// The longest time of the whole send before a Remove Source.
+const SEND_LIMIT: Duration = Duration::from_secs(10);
+
+/// A pending mark, as the article and whether it is the star.
+type MarkKey = (i64, bool);
+
+fn mark_key(mark: Mark, article_id: i64) -> MarkKey {
+    (article_id, matches!(mark, Mark::Starred(_)))
+}
+
+fn counted_marks(count: usize) -> String {
+    if count == 1 { "1 mark".to_string() } else { format!("{count} marks") }
+}
+
+/// The line of the confirmation, empty with no pending mark.
+fn pending_line(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => "1 mark is not sent yet. R2S2 tries to send it first. If it cannot, the mark is lost.".to_string(),
+        n => format!("{n} marks are not sent yet. R2S2 tries to send them first. Marks that it cannot send are lost."),
+    }
+}
+
+/// The send before a Remove Source.
+struct MarkSend {
+    /// The marks that were pending at its start.
+    first: HashSet<MarkKey>,
+    /// Each mark that it saw.
+    seen: HashSet<MarkKey>,
+    /// The marks that the server took.
+    sent: HashSet<MarkKey>,
+    /// The change and the articles of the request that runs.
+    batch: Option<(Mark, Vec<i64>)>,
+}
+
+impl MarkSend {
+    /// The progress line, which counts the marks of the start until only later ones are left.
+    fn progress(&self, pending: &HashSet<MarkKey>) -> String {
+        if pending.iter().any(|key| self.first.contains(key) && !self.sent.contains(key)) {
+            return format!("Sending {}…", counted_marks(self.first.len()));
+        }
+        match pending.len() {
+            1 => "Sending 1 more mark…".to_string(),
+            n => format!("Sending {n} more marks…"),
+        }
+    }
+}
+
+/// The heading of a failed send, with the marks that are left out of all that it had.
+fn failed_heading(left: usize, total: usize) -> String {
+    let were = if left == 1 { "was" } else { "were" };
+    if left == total {
+        format!("{} {were} not sent", counted_marks(left))
+    } else {
+        format!("{left} of {total} marks {were} not sent")
+    }
+}
+
+/// Why a send failed. `None` is the time limit.
+fn send_failure(error: Option<FreshRssError>) -> String {
+    match error {
+        None => format!("The send did not finish in {} seconds.", SEND_LIMIT.as_secs()),
+        Some(FreshRssError::SignInRefused) => "The server refused the sign-in.".to_string(),
+        Some(FreshRssError::Unreachable) => "R2S2 could not reach the server.".to_string(),
+        Some(FreshRssError::ServerStatus(code)) => format!("The server answered with error {code}."),
+        Some(FreshRssError::Certificate) => "R2S2 cannot trust the certificate of the server.".to_string(),
+        // A send reads no feed list.
+        Some(FreshRssError::NotFreshRss | FreshRssError::EmptyFeedList) => {
+            "The server did not answer as FreshRSS.".to_string()
+        }
+    }
+}
+
+struct OpenRemoval {
+    dialog: RemoveAccountDialog,
+    source_id: i64,
+    send: Option<MarkSend>,
+}
+
+/// The dialog that removes the FreshRSS source, and its send of the pending marks.
+struct AccountRemoval {
+    commands: tmpsc::UnboundedSender<AccountCommand>,
+    replies: tmpsc::UnboundedSender<MarksSent>,
+    /// The number of the last send or stop.
+    /// Only an answer with this number counts.
+    generation: Cell<u64>,
+    open: RefCell<Option<OpenRemoval>>,
+    /// The dialog of each failed send.
+    /// They are apart from `open`, so that no other removal closes them.
+    reports: RefCell<Vec<RemoveAccountDialog>>,
+    time_limit: slint::Timer,
+}
+
+impl AccountRemoval {
+    fn new(
+        commands: tmpsc::UnboundedSender<AccountCommand>,
+        replies: tmpsc::UnboundedSender<MarksSent>,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            commands,
+            replies,
+            generation: Cell::new(0),
+            open: RefCell::new(None),
+            reports: RefCell::default(),
+            time_limit: slint::Timer::default(),
+        })
+    }
+
+    fn command(&self, command: AccountCommand) {
+        if self.commands.send(command).is_err() {
+            log::warn!("account thread has stopped; command dropped");
+        }
+    }
+
+    /// Show the confirmation for the FreshRSS source.
+    fn open(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow, source_id: i64) {
+        let Ok(dialog) = RemoveAccountDialog::new() else { return };
+        {
+            let s = state.borrow();
+            let Some(name) = s.removal_target(RemovalKind::Source, source_id) else { return };
+            // Set before the reads, so that it covers what the dialog counts.
+            if let Err(e) = s.store.set_removing(source_id, true) {
+                log::warn!("set_removing: {e:#}");
+            }
+            let starred = s.store.starred_count_for_source(source_id).unwrap_or_else(|e| {
+                log::warn!("starred count for the remove dialog: {e}");
+                0
+            });
+            let pending = s.store.pending_marks().map_or_else(
+                |e| {
+                    log::warn!("pending_marks: {e:#}");
+                    0
+                },
+                |marks| marks.len(),
+            );
+            let (_, subject, detail) = removal_text(RemovalKind::Source, &name, starred);
+            dialog.set_subject(subject.into());
+            dialog.set_detail(detail.into());
+            dialog.set_pending(pending_line(pending).into());
+        }
+        let on_window = |run: fn(&Rc<Self>, &Rc<RefCell<AppState>>, &AppWindow)| {
+            let removal = Rc::downgrade(self);
+            let state = Rc::downgrade(state);
+            let window = window.as_weak();
+            move || {
+                if let (Some(removal), Some(state), Some(window)) = (removal.upgrade(), state.upgrade(), window.upgrade()) {
+                    run(&removal, &state, &window);
+                }
+            }
+        };
+        dialog.on_remove(on_window(Self::delete_or_send));
+        dialog.on_dismissed(on_window(Self::dismiss));
+        dialog.window().on_close_requested({
+            let dismiss = on_window(Self::dismiss);
+            move || {
+                dismiss();
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
+        dialog.show().ok();
+        center_dialog_on_parent(window, &dialog, 400.0, 190.0);
+        *self.open.borrow_mut() = Some(OpenRemoval { dialog, source_id, send: None });
+    }
+
+    /// Delete the source if no mark is pending, and else send the next pending marks.
+    fn delete_or_send(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow) {
+        let Some(source_id) = self.open.borrow().as_ref().map(|open| open.source_id) else { return };
+        let mut marks = Vec::new();
+        let removed = remove_source_in_window_by(state, window, |s| {
+            s.remove_source_by(source_id, |store| {
+                marks = store.delete_source_unless_pending(source_id)?;
+                Ok(marks.is_empty())
+            })
+        });
+        let account = state.borrow().account();
+        // With no mark, a source that stays is a store error.
+        let (false, Some(account), Some(batch)) = (removed, account, mark_batches(&marks).next()) else {
+            self.dismiss(state, window);
+            return;
+        };
+        let pending: HashSet<MarkKey> = marks.iter().map(|&(mark, id, _)| mark_key(mark, id)).collect();
+        {
+            let mut open = self.open.borrow_mut();
+            let Some(open) = open.as_mut() else { return };
+            let starts = open.send.is_none();
+            let send = open.send.get_or_insert_with(|| MarkSend {
+                first: pending.clone(),
+                seen: HashSet::new(),
+                sent: HashSet::new(),
+                batch: None,
+            });
+            send.seen.extend(&pending);
+            send.batch = Some((batch.mark, batch.article_ids));
+            open.dialog.set_progress(send.progress(&pending).into());
+            if starts {
+                self.generation.set(self.generation.get() + 1);
+                open.dialog.invoke_show_step(RemoveStep::Sending);
+                let removal = Rc::downgrade(self);
+                let state = Rc::downgrade(state);
+                let window = window.as_weak();
+                self.time_limit.start(slint::TimerMode::SingleShot, SEND_LIMIT, move || {
+                    if let (Some(removal), Some(state), Some(window)) =
+                        (removal.upgrade(), state.upgrade(), window.upgrade())
+                    {
+                        removal.fail(&state, &window, None);
+                    }
+                });
+            }
+            self.command(AccountCommand::SendMarks {
+                generation: self.generation.get(),
+                account,
+                mark: batch.mark,
+                remote_ids: batch.remote_ids,
+                reply: self.replies.clone(),
+            });
+        }
+        let mut s = state.borrow_mut();
+        s.removal_sending = true;
+        ui_state::refresh(window, &s);
+    }
+
+    /// Take the answer to the request that runs.
+    fn apply_sent(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow, answer: MarksSent) {
+        if answer.generation != self.generation.get() {
+            return;
+        }
+        if let Err(e) = answer.result {
+            self.fail(state, window, Some(e));
+            return;
+        }
+        let batch = self.open.borrow_mut().as_mut().and_then(|open| {
+            let send = open.send.as_mut()?;
+            let (mark, ids) = send.batch.take()?;
+            send.sent.extend(ids.iter().map(|&id| mark_key(mark, id)));
+            Some((mark, ids))
+        });
+        let Some((mark, ids)) = batch else { return };
+        let cleared = state.borrow().store.clear_pending_marks(mark, &ids);
+        if let Err(e) = cleared {
+            log::warn!("clear_pending_marks: {e:#}");
+            self.dismiss(state, window);
+            return;
+        }
+        self.delete_or_send(state, window);
+    }
+
+    /// Remove the source although marks are left, and say why they were not sent.
+    /// With marks that it cannot read, the source stays.
+    fn fail(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow, error: Option<FreshRssError>) {
+        let Some(source_id) =
+            self.open.borrow().as_ref().filter(|open| open.send.is_some()).map(|open| open.source_id)
+        else {
+            return;
+        };
+        let read = state.borrow().store.pending_marks();
+        let marks = match read {
+            Ok(marks) => marks,
+            Err(e) => {
+                log::warn!("pending_marks: {e:#}");
+                self.dismiss(state, window);
+                return;
+            }
+        };
+        state.borrow_mut().removal_sending = false;
+        if !remove_source_in_window_by(state, window, |s| s.remove_source(source_id)) {
+            self.dismiss(state, window);
+            return;
+        }
+        let taken = self.open.borrow_mut().as_mut().and_then(|open| open.send.take());
+        let Some(mut send) = taken else { return };
+        self.stop();
+        let left = marks.len();
+        send.seen.extend(marks.iter().map(|&(mark, id, _)| mark_key(mark, id)));
+        if left == 0 {
+            self.dismiss(state, window);
+            return;
+        }
+        let these = if left == 1 { "this article" } else { "these articles" };
+        let Some(OpenRemoval { dialog, .. }) = self.open.borrow_mut().take() else { return };
+        dialog.set_heading(failed_heading(left, send.seen.len()).into());
+        dialog.set_cause(send_failure(error).into());
+        dialog.set_rest(format!("The source is removed from R2S2. The server keeps the old state of {these}.").into());
+        dialog.invoke_show_step(RemoveStep::Failed);
+        self.keep_report(dialog);
+    }
+
+    /// Hold the dialog of a failed send, which now only closes itself.
+    fn keep_report(&self, dialog: RemoveAccountDialog) {
+        let weak = dialog.as_weak();
+        dialog.on_dismissed(move || {
+            if let Some(dialog) = weak.upgrade()
+                && let Err(e) = dialog.hide()
+            {
+                log::warn!("hide the remove dialog: {e}");
+            }
+        });
+        dialog.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+        self.reports.borrow_mut().push(dialog);
+    }
+
+    /// Close each dialog of a removal, the reports of failed sends too.
+    fn close(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow) {
+        self.dismiss(state, window);
+        for report in self.reports.take() {
+            if let Err(e) = report.hide() {
+                log::warn!("hide the remove dialog: {e}");
+            }
+        }
+    }
+
+    /// Stop the request that runs and the time limit, so that no answer counts.
+    fn stop(&self) {
+        self.time_limit.stop();
+        self.generation.set(self.generation.get() + 1);
+        self.command(AccountCommand::CancelSend);
+    }
+
+    /// Close the dialog, if one is open.
+    /// A send that runs stops, and the source stays.
+    /// After a send that had marks taken, a source that stays is synced again.
+    fn dismiss(self: &Rc<Self>, state: &Rc<RefCell<AppState>>, window: &AppWindow) {
+        let Some(open) = self.open.borrow_mut().take() else { return };
+        if open.send.is_some() {
+            self.stop();
+        }
+        let mut s = state.borrow_mut();
+        if let Err(e) = s.store.set_removing(open.source_id, false) {
+            log::warn!("set_removing: {e:#}");
+        }
+        s.removal_sending = false;
+        // A sync under way can have read the server before the marks arrived, and write the old state.
+        let sent_marks = open.send.is_some_and(|send| !send.sent.is_empty());
+        if sent_marks && s.source_states.iter().any(|ss| ss.source.id == open.source_id) {
+            s.send_command(SyncCommand::SyncFreshRss);
+        }
+        ui_state::refresh(window, &s);
+        if let Err(e) = open.dialog.hide() {
+            log::warn!("hide the remove dialog: {e}");
+        }
+    }
+}
+
 /// Show the dialog that asks before a removal.
 /// Its Remove button runs the removal.
+/// The new dialog replaces an open confirmation.
+/// While a send runs, there is no new dialog.
 fn confirm_removal(
     state: &Rc<RefCell<AppState>>,
     window: &AppWindow,
     holder: &RemovalDialogHolder,
+    account: &Rc<AccountRemoval>,
     kind: RemovalKind,
     id: i32,
 ) {
+    if state.borrow().removal_sending {
+        return;
+    }
+    account.dismiss(state, window);
+    if kind == RemovalKind::Source && state.borrow().is_freshrss(i64::from(id)) {
+        if let Some(old) = holder.borrow_mut().take() {
+            old.hide().ok();
+        }
+        account.open(state, window, i64::from(id));
+        return;
+    }
     let Some(name) = state.borrow().removal_target(kind, i64::from(id)) else {
         return;
     };
@@ -1634,48 +2584,56 @@ fn confirm_removal(
 /// Connect the removal callbacks of the window to the confirmation dialog.
 /// The callbacks keep the holder alive.
 /// The returned handle lets tests reach the open dialog.
-fn connect_removal(window: &AppWindow, state: &Rc<RefCell<AppState>>) -> RemovalDialogHolder {
+fn connect_removal(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    account: &Rc<AccountRemoval>,
+) -> RemovalDialogHolder {
     let holder: RemovalDialogHolder = Rc::new(RefCell::new(None));
     window.on_remove_feed({
         let state = state.clone();
         let holder = holder.clone();
+        let account = account.clone();
         let window_weak = window.as_weak();
         move |feed_id| {
             if let Some(win) = window_weak.upgrade() {
-                confirm_removal(&state, &win, &holder, RemovalKind::Feed, feed_id);
+                confirm_removal(&state, &win, &holder, &account, RemovalKind::Feed, feed_id);
             }
         }
     });
     window.on_remove_source({
         let state = state.clone();
         let holder = holder.clone();
+        let account = account.clone();
         let window_weak = window.as_weak();
         move |source_id| {
             if let Some(win) = window_weak.upgrade() {
-                confirm_removal(&state, &win, &holder, RemovalKind::Source, source_id);
+                confirm_removal(&state, &win, &holder, &account, RemovalKind::Source, source_id);
             }
         }
     });
     window.on_remove_selected_feed({
         let state = state.clone();
         let holder = holder.clone();
+        let account = account.clone();
         let window_weak = window.as_weak();
         move || {
             let selected = state.borrow().selected.clone();
             if let (Selection::Feed(id), Some(win)) = (selected, window_weak.upgrade()) {
-                confirm_removal(&state, &win, &holder, RemovalKind::Feed, id as i32);
+                confirm_removal(&state, &win, &holder, &account, RemovalKind::Feed, id as i32);
             }
         }
     });
     window.on_remove_selected_source({
         let state = state.clone();
         let holder = holder.clone();
+        let account = account.clone();
         let window_weak = window.as_weak();
         move || {
             let selected = state.borrow().selected.clone();
             match (selected, window_weak.upgrade()) {
                 (Selection::Source(id), Some(win)) if id != LOCAL_SOURCE_ID => {
-                    confirm_removal(&state, &win, &holder, RemovalKind::Source, id as i32);
+                    confirm_removal(&state, &win, &holder, &account, RemovalKind::Source, id as i32);
                 }
                 _ => {}
             }
@@ -1858,13 +2816,32 @@ fn quit(window: &AppWindow, store: &SqliteStore) {
     }
 }
 
-/// Connect the Quit item of the File menu.
-fn connect_quit(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    window.on_quit({
+/// Save the window state when the window is about to close.
+/// A removal of the FreshRSS source ends, so that no dialog of it keeps the app running.
+fn connect_close(window: &AppWindow, state: &Rc<RefCell<AppState>>, account: &Rc<AccountRemoval>) {
+    window.window().on_close_requested({
         let state = state.clone();
+        let account = account.clone();
         let window_weak = window.as_weak();
         move || {
             if let Some(win) = window_weak.upgrade() {
+                account.close(&state, &win);
+                save_session(&win, &state.borrow().store);
+            }
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+}
+
+/// Connect the Quit item of the File menu.
+fn connect_quit(window: &AppWindow, state: &Rc<RefCell<AppState>>, account: &Rc<AccountRemoval>) {
+    window.on_quit({
+        let state = state.clone();
+        let account = account.clone();
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(win) = window_weak.upgrade() {
+                account.close(&state, &win);
                 quit(&win, &state.borrow().store);
             }
         }
@@ -2480,11 +3457,13 @@ fn build_feed_items(
         folder_id: -2,
         move_targets: ModelRc::default(),
         url: SharedString::default(),
+        remote: false,
         block_start: -1,
         block_len: 0,
     }];
 
     for ss in source_states {
+        let remote = ss.source.kind == SourceKind::FreshRss;
         if multi_source {
             items.push(FeedListItem {
                 kind: SidebarKind::Source,
@@ -2504,6 +3483,7 @@ fn build_feed_items(
                 folder_id: -2,
                 move_targets: ModelRc::default(),
                 url: SharedString::default(),
+                remote,
                 block_start: -1,
                 block_len: 0,
             });
@@ -2527,6 +3507,7 @@ fn build_feed_items(
                     folder_id: state.folder.id as i32,
                     move_targets: ModelRc::default(),
                     url: SharedString::default(),
+                    remote,
                     block_start,
                     block_len,
                 });
@@ -2544,6 +3525,7 @@ fn build_feed_items(
                         folder_id: feed.folder_id.unwrap_or(UNFILED_FOLDER_ID) as i32,
                         move_targets: targets.clone(),
                         url: feed.url.as_str().into(),
+                        remote,
                         block_start,
                         block_len,
                     }));
@@ -3224,11 +4206,18 @@ fn connect_selection(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
+/// Open the store of the UI, and end a removal that a crash left open.
+fn open_store(path: &Path) -> anyhow::Result<SqliteStore> {
+    let store = SqliteStore::open(path)?;
+    store.clear_removing()?;
+    Ok(store)
+}
+
 pub fn run() -> anyhow::Result<()> {
     let path = db_path();
     log::info!("database: {}", path.display());
 
-    let store = SqliteStore::open(&path)?;
+    let store = open_store(&path)?;
 
     let window_state = WindowState::load(&store)?;
     let saved = SavedSelection::load(&store)?;
@@ -3268,6 +4257,8 @@ pub fn run() -> anyhow::Result<()> {
         unread_only: false,
         selection_has_articles: false,
         sync_running: false,
+        freshrss_error: None,
+        removal_sending: false,
     }));
 
     restore_images_visible(&window, &mut state.borrow_mut())?;
@@ -3278,9 +4269,12 @@ pub fn run() -> anyhow::Result<()> {
 
     connect_selection(&window, &state);
 
-    // ── Remove feed ───────────────────────────────────────────────────────────
+    // ── Remove feed and source ────────────────────────────────────────────────
 
-    connect_removal(&window, &state);
+    let (tx_account, rx_account) = tmpsc::unbounded_channel();
+    let (tx_marks_sent, rx_marks_sent) = tmpsc::unbounded_channel();
+    let account_removal = AccountRemoval::new(tx_account.clone(), tx_marks_sent);
+    connect_removal(&window, &state, &account_removal);
     connect_move_feed(&window, &state);
 
     // ── Rename folder ─────────────────────────────────────────────────────────
@@ -3343,6 +4337,31 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
 
+    let export_message: MessageDialogHolder = Rc::new(RefCell::new(None));
+
+    window.on_export_opml({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let state = state.clone();
+            let window_weak = window_weak.clone();
+            let export_message = export_message.clone();
+            slint::spawn_local(async move {
+                let Some(file) = rfd::AsyncFileDialog::new()
+                    .set_title("Export OPML")
+                    .add_filter("OPML", &["opml"])
+                    .set_file_name("R2S2.opml")
+                    .save_file()
+                    .await
+                else { return };
+
+                if let Some(win) = window_weak.upgrade() {
+                    export_opml_in_window(&state, &win, &export_message, file.path());
+                }
+            }).ok();
+        }
+    });
+
     connect_navigate_article(&window, &state);
 
     connect_mark_all_read(&window, &state);
@@ -3365,7 +4384,8 @@ pub fn run() -> anyhow::Result<()> {
 
     let fetcher = Arc::new(HttpFetcher::new()?);
     let icon_fetcher = Arc::new(HttpIconFetcher::new()?);
-    let mut rx_update = spawn_sync_loop(path, fetcher, icon_fetcher, rx_cmd);
+    let freshrss = Arc::new(HttpFreshRssApi::new()?);
+    let mut rx_update = spawn_sync_loop(path, fetcher, icon_fetcher, freshrss.clone(), rx_cmd);
 
     // Updates go through `AppState`, so the models on screen stay the ones it holds.
     slint::spawn_local({
@@ -3377,6 +4397,25 @@ pub fn run() -> anyhow::Result<()> {
                 match window_weak.upgrade() {
                     Some(window) => apply_update_to_window(&mut state, update, &window),
                     None => state.apply_update(update),
+                }
+            }
+        }
+    })?;
+
+    // ── FreshRSS account ──────────────────────────────────────────────────────
+
+    slint::spawn_local(connect_marks_sent(&window, &state, &account_removal, rx_marks_sent))?;
+
+    let sign_ins = connect_sign_in(&window, &state, tx_account);
+    let mut rx_signed_in = spawn_account_thread(freshrss, rx_account);
+
+    slint::spawn_local({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        async move {
+            while let Some(done) = rx_signed_in.recv().await {
+                if let Some(window) = window_weak.upgrade() {
+                    apply_sign_in(&state, &window, &sign_ins, done);
                 }
             }
         }
@@ -3418,18 +4457,9 @@ pub fn run() -> anyhow::Result<()> {
 
     // Save window size and panel widths when the window is about to close.
     // This fires for both the title-bar X button and Cmd-Q on macOS.
-    window.window().on_close_requested({
-        let state = state.clone();
-        let window_weak = window.as_weak();
-        move || {
-            if let Some(win) = window_weak.upgrade() {
-                save_session(&win, &state.borrow().store);
-            }
-            slint::CloseRequestResponse::HideWindow
-        }
-    });
+    connect_close(&window, &state, &account_removal);
 
-    connect_quit(&window, &state);
+    connect_quit(&window, &state, &account_removal);
 
     connect_refresh(&window, &state);
 
@@ -3452,8 +4482,6 @@ fn import_failed_message(url: &str, error: &dyn Display) -> String {
 
 #[cfg(test)]
 mod tests {
-    use r2s2_core::model::SourceKind;
-
     use super::*;
 
     #[test]
@@ -3511,6 +4539,11 @@ mod tests {
         }
     }
 
+    /// A removal of the FreshRSS source whose commands go nowhere.
+    fn test_removal() -> Rc<AccountRemoval> {
+        AccountRemoval::new(tmpsc::unbounded_channel().0, tmpsc::unbounded_channel().0)
+    }
+
     fn test_state() -> AppState {
         let (state, channels) = test_state_with_images();
         // The image threads of the app run as long as the state.
@@ -3539,6 +4572,8 @@ mod tests {
             unread_only: false,
             selection_has_articles: false,
             sync_running: false,
+            freshrss_error: None,
+            removal_sending: false,
         };
         state.load_icons();
         state.reload_sidebar();
@@ -4830,7 +5865,7 @@ mod tests {
         let state = Rc::new(RefCell::new(test_state()));
         let (_, second_feed) = two_unfiled_sources(&mut state.borrow_mut());
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
         window.invoke_remove_feed(second_feed as i32);
         holder
             .borrow()
@@ -4968,7 +6003,7 @@ mod tests {
         two_unfiled_sources(&mut state.borrow_mut());
         let second = source_ids(&state.borrow())[1];
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
 
         window.invoke_remove_source(second as i32);
         {
@@ -5007,7 +6042,7 @@ mod tests {
         let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1", "a2"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
 
         assert_eq!(
             open_dialog_detail(&window, &holder, local_feed),
@@ -5021,7 +6056,7 @@ mod tests {
         let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
 
         assert_eq!(
             open_dialog_detail(&window, &holder, local_feed),
@@ -5035,7 +6070,7 @@ mod tests {
         let (local_feed, second_feed) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
 
         assert_eq!(
             open_dialog_detail(&window, &holder, second_feed),
@@ -5070,7 +6105,7 @@ mod tests {
         star_guids(&state, local_feed, &["a1"]);
         state.borrow_mut().reload_sidebar();
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
 
         window.invoke_remove_source(second as i32);
 
@@ -5086,7 +6121,7 @@ mod tests {
         let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state);
+        let holder = connect_removal(&window, &state, &test_removal());
         let before = open_dialog_detail(&window, &holder, local_feed);
 
         star_guids(&state, local_feed, &["a2"]);
@@ -5619,7 +6654,7 @@ mod tests {
         let state = Rc::new(RefCell::new(test_state()));
         let window = crate::ui_test::new_window();
         window.set_sidebar_width(262.0);
-        connect_quit(&window, &state);
+        connect_quit(&window, &state, &test_removal());
         crate::ui_test::show(&window);
         (window, state)
     }
@@ -6385,6 +7420,177 @@ mod tests {
         assert_eq!(s.selected_article, Some(b1));
     }
 
+    // ── Export OPML ───────────────────────────────────────────────────────────
+
+    /// A folder for one test, removed at its end.
+    fn export_folder() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn file_names(folder: &Path) -> Vec<String> {
+        std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
+    #[test]
+    fn export_writes_the_local_feeds_and_replaces_an_old_file() {
+        let state = RefCell::new(test_state());
+        two_unfiled_sources(&mut state.borrow_mut());
+        let folder = export_folder();
+        let path = folder.path().join("feeds.opml");
+        std::fs::write(&path, "old").unwrap();
+        let window = crate::ui_test::new_window();
+        let holder = MessageDialogHolder::default();
+
+        export_opml_in_window(&state, &window, &holder, &path);
+
+        let xml = std::fs::read_to_string(&path).unwrap();
+        assert!(xml.contains("https://a.example/feed"), "{xml}");
+        assert!(!xml.contains("https://b.example/feed"), "a feed of another source: {xml}");
+        assert_eq!(file_names(folder.path()), ["feeds.opml"]);
+        assert!(holder.borrow().is_none(), "no dialog after a good export");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_export_leaves_the_old_file_and_shows_the_reason() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = RefCell::new(test_state());
+        let folder = export_folder();
+        let path = folder.path().join("feeds.opml");
+        std::fs::write(&path, "old").unwrap();
+        let set_mode = |mode| std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        let window = crate::ui_test::new_window();
+        let holder = MessageDialogHolder::default();
+
+        set_mode(0o555);
+        export_opml_in_window(&state, &window, &holder, &path);
+        set_mode(0o755);
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        let holder = holder.borrow();
+        let dialog = holder.as_ref().expect("the dialog opens");
+        assert!(dialog.window().is_visible());
+        assert_eq!(dialog.get_heading(), "R2S2 could not save the OPML file.");
+        assert!(dialog.get_detail().contains("Permission denied"), "{}", dialog.get_detail());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_keeps_the_permissions_of_the_old_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = export_folder();
+        let path = folder.path().join("feeds.opml");
+        std::fs::write(&path, "old").unwrap();
+        for mode in [0o600, 0o664] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+
+            replace_file(&path, "new").unwrap();
+
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, mode);
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_store_error_shows_its_cause() {
+        let state = RefCell::new(test_state());
+        let folder = export_folder();
+        let database = folder.path().join("test.db");
+        state.borrow_mut().store = SqliteStore::open(&database).unwrap();
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch("ALTER TABLE folders RENAME TO gone")
+            .unwrap();
+        let window = crate::ui_test::new_window();
+        let holder = MessageDialogHolder::default();
+
+        export_opml_in_window(&state, &window, &holder, &folder.path().join("feeds.opml"));
+
+        let detail = holder.borrow().as_ref().expect("the dialog opens").get_detail();
+        assert!(detail.starts_with("collect folders: no such table"), "{detail}");
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
+        let folder = export_folder();
+        let path = folder.path().join("feeds.opml");
+        std::fs::create_dir_all(path.join("inside")).unwrap();
+
+        assert!(replace_file(&path, "new").is_err());
+
+        assert_eq!(file_names(folder.path()), ["feeds.opml"]);
+    }
+
+    #[test]
+    fn done_and_escape_close_the_export_message() {
+        let state = RefCell::new(test_state());
+        let folder = export_folder();
+        let path = folder.path().join("missing").join("feeds.opml");
+        let window = crate::ui_test::new_window();
+        let holder = MessageDialogHolder::default();
+        let open = || {
+            export_opml_in_window(&state, &window, &holder, &path);
+            let holder = holder.borrow();
+            let dialog = holder.as_ref().expect("the dialog opens");
+            dialog.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+            assert!(dialog.get_done_has_focus());
+            dialog.clone_strong()
+        };
+
+        let dialog = open();
+        i_slint_backend_testing::ElementQuery::from_root(&dialog)
+            .match_accessible_label("Done")
+            .find_first()
+            .expect("a Done button")
+            .invoke_accessible_default_action();
+        assert!(!dialog.window().is_visible());
+
+        let dialog = open();
+        let escape: SharedString = slint::platform::Key::Escape.into();
+        dialog.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: escape });
+        assert!(!dialog.window().is_visible());
+    }
+
+    #[test]
+    fn export_is_enabled_only_while_the_local_source_has_a_feed() {
+        let fixture = menu_fixture(test_state());
+        let runs = Rc::new(Cell::new(0));
+        fixture.window.on_export_opml({
+            let runs = runs.clone();
+            move || runs.set(runs.get() + 1)
+        });
+        let other = fixture.state.borrow().store.insert_source(SourceKind::Local, "Other").unwrap();
+        fixture.state.borrow().store.insert_feed_in_source("https://b.example/feed", None, other).unwrap();
+        let refresh = || {
+            fixture.state.borrow_mut().reload_sidebar();
+            ui_state::refresh(&fixture.window, &fixture.state.borrow());
+        };
+
+        refresh();
+        fixture.click("File", "Export OPML…");
+        assert_eq!(runs.get(), 0, "only another source has a feed");
+
+        fixture.state.borrow().store.insert_feed("https://a.example/feed", None).unwrap();
+        refresh();
+        fixture.click("File", "Export OPML…");
+        assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn a_stored_url_with_an_entity_does_not_change_at_an_import() {
+        let mut s = test_state();
+        let stored = "https://example.com/feed?a=1&amp;b=2";
+        s.store.insert_feed(stored, None).unwrap();
+
+        s.import_opml(&format!("<outline xmlUrl=\"{stored}\"/>\n"));
+
+        let mut urls: Vec<String> = s.store.get_feeds().unwrap().into_iter().map(|f| f.url).collect();
+        urls.sort();
+        assert_eq!(urls, ["https://example.com/feed?a=1&amp;b=2", "https://example.com/feed?a=1&b=2"]);
+    }
+
     // ── Menus ─────────────────────────────────────────────────────────────────
 
     /// The state of a window test: the app state, the window with its dialogs, and the window shown.
@@ -6398,7 +7604,7 @@ mod tests {
     fn menu_fixture(state: AppState) -> MenuFixture {
         let state = Rc::new(RefCell::new(state));
         let window = crate::ui_test::new_window();
-        let removal = connect_removal(&window, &state);
+        let removal = connect_removal(&window, &state, &test_removal());
         let rename = connect_rename(&window, &state);
         connect_move_feed(&window, &state);
         crate::ui_test::show(&window);
@@ -6438,8 +7644,25 @@ mod tests {
             crate::ui_test::open_menu(&fixture.window, menu);
             labels(&fixture.window, "MenuItemBase::label")
         };
-        assert_eq!(items("File"), ["Add Feed…", "Import OPML…", "Quit"]);
-        assert!(labels(&fixture.window, "MenuItemBase::shortcut")[2].ends_with('Q'));
+        assert_eq!(
+            items("File"),
+            ["Add Feed…", "Import OPML…", "Export OPML…", "Add FreshRSS Account…", "Enter API Password…", "Quit"]
+        );
+        assert!(labels(&fixture.window, "MenuItemBase::shortcut")[5].ends_with('Q'));
+        let file: Vec<_> = article_menu_entries(&fixture.window).into_iter().map(|(title, _)| title).collect();
+        assert_eq!(
+            file,
+            [
+                "Add Feed…",
+                "Import OPML…",
+                "Export OPML…",
+                SEPARATOR,
+                "Add FreshRSS Account…",
+                "Enter API Password…",
+                SEPARATOR,
+                "Quit",
+            ]
+        );
         assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Move to Folder", "Remove Source"]);
         assert_eq!(
             items("View"),
@@ -11686,6 +12909,21 @@ mod tests {
         assert_eq!(folder_of(&f.state.borrow(), w.a), Some(w.tech));
     }
 
+    #[test]
+    fn a_sync_ends_a_sidebar_drag() {
+        let (f, w) = drag_fixture();
+        let (from, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.a), row_of_folder(&s, w.tech))
+        };
+        drag_over(&f.window, from, tech);
+        assert_eq!(dragged_feed(&f.window), w.a as i32);
+
+        apply_update_to_window(&mut f.state.borrow_mut(), UiUpdate::SourceSynced, &f.window);
+
+        assert_eq!(dragged_feed(&f.window), -1);
+    }
+
     /// The feed of the row that the sidebar drag started on, or -1.
     fn dragged_feed(window: &AppWindow) -> i32 {
         let root = i_slint_backend_testing::ElementHandle::find_by_element_id(window, "FeedList::root")
@@ -16339,6 +17577,84 @@ mod tests {
         assert_eq!(s.store.get_feeds().unwrap().len(), 4);
     }
 
+    /// The URLs of the `AddFeed` commands that wait.
+    fn fetched(rx: &mut tmpsc::UnboundedReceiver<SyncCommand>) -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|command| match command {
+                SyncCommand::AddFeed(url) => url,
+                _ => panic!("not an AddFeed"),
+            })
+            .collect()
+    }
+
+    fn watch_commands(f: &MenuFixture) -> tmpsc::UnboundedReceiver<SyncCommand> {
+        let (tx, rx) = tmpsc::unbounded_channel();
+        f.state.borrow_mut().tx_cmd = tx;
+        rx
+    }
+
+    #[test]
+    fn add_feed_of_a_near_address_selects_the_stored_feed_and_fetches_its_stored_url() {
+        let (f, w) = add_fixture();
+        let mut rx = watch_commands(&f);
+        f.window.invoke_feed_selected(w.u as i32);
+
+        add_feed_in_window(&f.state, &f.window, " http://WWW.a.example/feed/ ");
+
+        let s = f.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(w.a));
+        assert_eq!(s.store.get_feeds().unwrap().len(), 4, "no second feed");
+        assert_eq!(feed_of_url(&s, "https://a.example/feed"), Some(w.a), "the stored URL stays");
+        assert_eq!(fetched(&mut rx), ["https://a.example/feed"]);
+    }
+
+    #[test]
+    fn add_feed_takes_the_feed_with_the_same_text_and_else_the_first_near_one_in_the_sidebar() {
+        let (f, w) = add_fixture();
+        // The unfiled row is below the folder rows, though its feed is the older one.
+        let (low, high) = {
+            let mut s = f.state.borrow_mut();
+            let low = s.store.insert_feed("http://x.example/feed", None).unwrap();
+            let high = s.store.insert_feed("https://x.example/feed", Some(w.tech)).unwrap();
+            s.reload_sidebar();
+            (low, high)
+        };
+        let mut rx = watch_commands(&f);
+
+        add_feed_in_window(&f.state, &f.window, "https://www.x.example/feed");
+        assert_eq!(f.state.borrow().selected, Selection::Feed(high));
+        assert_eq!(fetched(&mut rx), ["https://x.example/feed"]);
+
+        add_feed_in_window(&f.state, &f.window, "http://x.example/feed");
+        assert_eq!(f.state.borrow().selected, Selection::Feed(low));
+        assert_eq!(fetched(&mut rx), ["http://x.example/feed"]);
+    }
+
+    #[test]
+    fn an_import_skips_a_near_address_and_keeps_the_folder_of_the_stored_feed() {
+        let (f, w) = add_fixture();
+        let mut rx = watch_commands(&f);
+
+        import_opml_in_window(
+            &f.state,
+            &f.window,
+            "<outline text=\"Other\">\n\
+             <outline xmlUrl=\"http://www.a.example/feed\"/>\n\
+             <outline xmlUrl=\"http://new.example/feed/\"/>\n\
+             <outline xmlUrl=\"https://www.new.example/feed\"/>\n\
+             </outline>\n",
+        );
+
+        let s = f.state.borrow();
+        assert_eq!(s.store.get_feeds().unwrap().len(), 5, "one new feed");
+        assert_eq!(folder_of(&s, w.a), Some(w.news));
+        assert!(feed_of_url(&s, "http://new.example/feed/").is_some(), "the first address of the file");
+        assert_eq!(
+            fetched(&mut rx),
+            ["https://a.example/feed", "http://new.example/feed/"]
+        );
+    }
+
     #[test]
     fn add_feed_closes_the_open_article_of_another_feed() {
         let (f, w) = add_fixture();
@@ -16947,5 +18263,2247 @@ mod tests {
         for unset in [None, cache_home(""), cache_home("relative")] {
             assert_eq!(dir(unset, false), PathBuf::from("/home/u/.cache/R2S2/images"));
         }
+    }
+
+    // ── FreshRSS account ─────────────────────────────────────────────────────
+
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+
+    struct SignInFixture {
+        f: MenuFixture,
+        sign_ins: Rc<SignIns>,
+        account_commands: tmpsc::UnboundedReceiver<AccountCommand>,
+        sync_commands: tmpsc::UnboundedReceiver<SyncCommand>,
+    }
+
+    /// A window with a Local feed in the folder News, with the sign-in items connected.
+    fn sign_in_fixture() -> SignInFixture {
+        let mut s = test_state();
+        let (tx_sync, sync_commands) = tmpsc::unbounded_channel();
+        s.tx_cmd = tx_sync;
+        let news = s.store.insert_folder("News").unwrap();
+        s.store.insert_feed("https://a.example/feed", Some(news)).unwrap();
+        s.reload_sidebar();
+        let f = menu_fixture(s);
+        connect_selection(&f.window, &f.state);
+        f.window.set_feed_items(ModelRc::from(f.state.borrow().feed_model.clone()));
+        let (tx, account_commands) = tmpsc::unbounded_channel();
+        let sign_ins = connect_sign_in(&f.window, &f.state, tx);
+        SignInFixture { f, sign_ins, account_commands, sync_commands }
+    }
+
+    /// A FreshRSS source with a folder "Remote" that holds one feed with one article.
+    struct Remote {
+        source: i64,
+        folder: i64,
+        feed: i64,
+    }
+
+    const REMOTE_URL: &str = "https://remote.example/feed";
+
+    fn add_account(f: &MenuFixture) -> Remote {
+        let remote = {
+            let mut s = f.state.borrow_mut();
+            let source = s.store.add_freshrss_account("https://rss.example.com", "alice", "old-token").unwrap();
+            let folder = s.store.insert_folder_in_source("Remote", source).unwrap();
+            let feed = s.store.insert_feed_in_source(REMOTE_URL, Some(folder), source).unwrap();
+            s.store.upsert_articles(&[article(feed, "r1")]).unwrap();
+            s.reload_sidebar();
+            Remote { source, folder, feed }
+        };
+        ui_state::refresh(&f.window, &f.state.borrow());
+        remote
+    }
+
+    fn active(dialog: &impl ComponentHandle) {
+        dialog.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+    }
+
+    fn press(dialog: &impl ComponentHandle, key: slint::platform::Key) {
+        let text: SharedString = key.into();
+        dialog.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        dialog.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+    }
+
+    impl SignInFixture {
+        fn add_dialog(&self) -> AddAccountDialog {
+            match self.sign_ins.dialog.borrow().as_ref() {
+                Some(SignInDialog::Add(dialog, _)) => dialog.clone_strong(),
+                _ => panic!("no Add dialog"),
+            }
+        }
+
+        fn password_dialog(&self) -> ApiPasswordDialog {
+            match self.sign_ins.dialog.borrow().as_ref() {
+                Some(SignInDialog::Password(dialog, _)) => dialog.clone_strong(),
+                _ => panic!("no password dialog"),
+            }
+        }
+
+        fn open_add(&self) -> AddAccountDialog {
+            self.f.click("File", "Add FreshRSS Account…");
+            let dialog = self.add_dialog();
+            active(&dialog);
+            dialog
+        }
+
+        fn open_password(&self) -> ApiPasswordDialog {
+            self.f.click("File", "Enter API Password…");
+            let dialog = self.password_dialog();
+            active(&dialog);
+            dialog
+        }
+
+        /// The sign-ins since the last call: generation, address, user and password.
+        fn sent(&mut self) -> Vec<(u64, String, String, String)> {
+            std::iter::from_fn(|| self.account_commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    AccountCommand::SignIn { generation, server_url, username, password } => {
+                        Some((generation, server_url, username, password))
+                    }
+                    AccountCommand::Cancel | AccountCommand::SendMarks { .. } | AccountCommand::CancelSend => None,
+                })
+                .collect()
+        }
+
+        /// Fill the Add dialog, press Enter, and return the generation of the sign-in.
+        fn submit(&mut self, dialog: &AddAccountDialog) -> u64 {
+            dialog.set_server_url("rss.example.com/".into());
+            dialog.set_user("alice".into());
+            dialog.set_password("secret-pass".into());
+            press(dialog, slint::platform::Key::Return);
+            let sent = self.sent();
+            assert_eq!(sent.len(), 1, "one sign-in");
+            sent[0].0
+        }
+
+        fn answer(&self, generation: u64, result: Result<&str, FreshRssError>) {
+            let done = SignInResult { generation, result: result.map(String::from) };
+            apply_sign_in(&self.f.state, &self.f.window, &self.sign_ins, done);
+        }
+
+        fn account(&self) -> Option<FreshRssAccount> {
+            self.f.state.borrow().account()
+        }
+
+        fn headers(&self) -> Vec<String> {
+            let s = self.f.state.borrow();
+            s.feed_model.iter().filter(|i| i.kind == SidebarKind::Source).map(|i| i.title.to_string()).collect()
+        }
+    }
+
+    fn labels_of(dialog: &impl ComponentHandle) -> Vec<String> {
+        ElementQuery::from_root(dialog)
+            .match_predicate(|_| true)
+            .find_all()
+            .iter()
+            .filter_map(|e| e.accessible_label())
+            .map(String::from)
+            .collect()
+    }
+
+    fn element(dialog: &impl ComponentHandle, role: AccessibleRole, label: &str) -> ElementHandle {
+        ElementQuery::from_root(dialog)
+            .match_predicate({
+                let label = label.to_string();
+                move |e| e.accessible_role() == Some(role) && e.accessible_label().is_some_and(|l| l == label.as_str())
+            })
+            .find_first()
+            .unwrap_or_else(|| panic!("no {role:?} {label}"))
+    }
+
+    fn button_enabled(dialog: &impl ComponentHandle, label: &str) -> bool {
+        element(dialog, AccessibleRole::Button, label).accessible_enabled() != Some(false)
+    }
+
+    fn field_description(dialog: &impl ComponentHandle, label: &str) -> String {
+        element(dialog, AccessibleRole::TextInput, label).accessible_description().unwrap_or_default().into()
+    }
+
+    const WARNING: &str = "This address is not encrypted. Others on the network can read your password and articles.";
+
+    #[test]
+    fn the_add_dialog_has_its_texts_and_the_focus_on_the_url() {
+        let fx = sign_in_fixture();
+        let dialog = fx.open_add();
+
+        let labels = labels_of(&dialog);
+        for text in [
+            "Server URL:",
+            "User:",
+            "API password:",
+            "Set in your FreshRSS profile. Not the web password.",
+            "Your Local feeds",
+            "A Local feed that is also on the server moves to FreshRSS, with its articles and its read and starred marks.",
+            "Cancel",
+            "Sign In",
+        ] {
+            assert!(labels.iter().any(|l| l == text), "no {text:?} in {labels:?}");
+        }
+        assert!(!labels.iter().any(|l| l == WARNING || l == "Signing in…"), "{labels:?}");
+        let url = element(&dialog, AccessibleRole::TextInput, "Server URL:");
+        assert_eq!(url.accessible_placeholder_text().as_deref(), Some("https://rss.example.com"));
+        assert!(dialog.get_url_has_focus());
+    }
+
+    #[test]
+    fn sign_in_is_enabled_only_when_each_field_has_text() {
+        let mut fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        for (url, user, password) in [("", "u", "p"), ("a", "", "p"), ("a", "u", "")] {
+            dialog.set_server_url(url.into());
+            dialog.set_user(user.into());
+            dialog.set_password(password.into());
+            assert!(!button_enabled(&dialog, "Sign In"), "{url:?} {user:?} {password:?}");
+            press(&dialog, slint::platform::Key::Return);
+        }
+        assert!(fx.sent().is_empty());
+
+        dialog.set_password("p".into());
+        assert!(button_enabled(&dialog, "Sign In"));
+    }
+
+    #[test]
+    fn an_http_address_warns_before_sign_in() {
+        let fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        let warns = |typed: &str| {
+            dialog.set_server_url(typed.into());
+            labels_of(&dialog).iter().any(|l| l == WARNING)
+        };
+        assert!(warns("http://nas.local"));
+        assert!(warns(" HTTP://nas.local"));
+        for typed in ["https://nas.local", "nas.local", "http:/", ""] {
+            assert!(!warns(typed), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn enter_signs_in_with_the_web_address_and_shows_the_check() {
+        let mut fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        dialog.set_server_url("rss.example.com/reader/".into());
+        dialog.set_user("alice".into());
+        dialog.set_password("secret-pass".into());
+
+        press(&dialog, slint::platform::Key::Return);
+
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            (sent[0].1.as_str(), sent[0].2.as_str(), sent[0].3.as_str()),
+            ("https://rss.example.com/reader", "alice", "secret-pass")
+        );
+        assert!(dialog.get_busy());
+        assert!(dialog.get_cancel_has_focus());
+        for label in ["Server URL:", "User:", "API password:"] {
+            let field = element(&dialog, AccessibleRole::TextInput, label);
+            assert_eq!(field.accessible_enabled(), Some(false), "{label}");
+        }
+        assert!(!button_enabled(&dialog, "Sign In"));
+        let progress = element(&dialog, AccessibleRole::Text, "Signing in…");
+        assert_eq!(progress.accessible_live_region(), Some(i_slint_backend_testing::AccessibleLiveness::Polite));
+        assert!(fx.account().is_none(), "nothing is saved before the answer");
+    }
+
+    #[test]
+    fn a_bad_address_shows_its_error_and_sends_nothing() {
+        let mut fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        dialog.set_server_url("https://user:pass@rss.example.com".into());
+        dialog.set_user("alice".into());
+        dialog.set_password("p".into());
+
+        press(&dialog, slint::platform::Key::Return);
+
+        assert!(fx.sent().is_empty());
+        assert_eq!(dialog.get_error(), "This is not a web address. Enter an address such as https://rss.example.com.");
+        assert!(dialog.get_url_has_focus());
+    }
+
+    #[test]
+    fn each_failure_shows_its_text_and_moves_the_focus_and_saves_nothing() {
+        use FreshRssError::*;
+        #[derive(Debug, PartialEq)]
+        enum Focus {
+            Url,
+            Password,
+            SignIn,
+        }
+        let cases = [
+            (SignInRefused, "Sign-in failed. Check the user and the API password.", Focus::Password),
+            (Unreachable, "R2S2 cannot reach the server. Check the address and your connection.", Focus::Url),
+            (
+                NotFreshRss,
+                "No FreshRSS API answers at this address. Check the address, and that FreshRSS allows API access.",
+                Focus::Url,
+            ),
+            (Certificate, "R2S2 cannot trust the certificate of this server, so it did not sign in.", Focus::Url),
+            (
+                ServerStatus(503),
+                "The server answered with error 503. Check that FreshRSS allows API access.",
+                Focus::SignIn,
+            ),
+            (
+                ServerStatus(500),
+                "The server answered with error 500 (Internal Server Error). Try again later.",
+                Focus::SignIn,
+            ),
+            (ServerStatus(599), "The server answered with error 599. Try again later.", Focus::SignIn),
+        ];
+        let mut fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        for (cause, text, focus) in cases {
+            let generation = fx.submit(&dialog);
+
+            fx.answer(generation, Err(cause));
+
+            assert_eq!(dialog.get_error(), text);
+            assert!(!dialog.get_busy() && dialog.window().is_visible(), "{cause:?}");
+            let focused = (dialog.get_url_has_focus(), dialog.get_password_has_focus(), dialog.get_sign_in_has_focus());
+            let wanted = (focus == Focus::Url, focus == Focus::Password, focus == Focus::SignIn);
+            assert_eq!(focused, wanted, "{cause:?}");
+            let shown = element(&dialog, AccessibleRole::Text, text);
+            assert_eq!(shown.accessible_live_region(), Some(i_slint_backend_testing::AccessibleLiveness::Polite));
+            let described = |label| field_description(&dialog, label);
+            assert_eq!(described("Server URL:"), if focus == Focus::Url { text } else { "" }, "{cause:?}");
+            assert_eq!(described("API password:"), if focus == Focus::Password { text } else { "" }, "{cause:?}");
+            assert!(fx.account().is_none(), "{cause:?}");
+            assert!(fx.headers().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_successful_sign_in_saves_the_account_and_shows_both_headers() {
+        let mut fx = sign_in_fixture();
+        assert!(fx.headers().is_empty(), "no header without an account");
+        let dialog = fx.open_add();
+        let generation = fx.submit(&dialog);
+
+        fx.answer(generation, Ok("the-token"));
+
+        assert!(!dialog.window().is_visible());
+        let account = fx.account().expect("an account");
+        assert_eq!(
+            (account.server_url.as_str(), account.username.as_str(), account.auth_token.as_str()),
+            ("https://rss.example.com", "alice", "the-token")
+        );
+        assert_eq!(fx.headers(), ["Local", "FreshRSS"]);
+        assert!(!fx.f.window.get_add_account_action().enabled);
+        assert!(fx.f.window.get_enter_password_action().enabled);
+    }
+
+    #[test]
+    fn a_sign_in_that_cannot_be_saved_shows_why() {
+        let mut fx = sign_in_fixture();
+        let dialog = fx.open_add();
+        let generation = fx.submit(&dialog);
+        // A second account breaks the one-account index.
+        fx.f.state.borrow().store.add_freshrss_account("https://other.example", "u", "t").unwrap();
+
+        fx.answer(generation, Ok("the-token"));
+
+        let error = dialog.get_error();
+        assert!(error.starts_with("R2S2 could not save the account: "), "{error}");
+        assert!(dialog.window().is_visible() && !dialog.get_busy());
+    }
+
+    #[test]
+    fn a_new_token_that_cannot_be_saved_shows_why() {
+        let mut fx = sign_in_fixture();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("test.db");
+        fx.f.state.borrow_mut().store = SqliteStore::open(&path).unwrap();
+        add_account(&fx.f);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TRIGGER fail BEFORE UPDATE ON freshrss_accounts BEGIN SELECT RAISE(ABORT, 'no'); END;")
+            .unwrap();
+        let dialog = fx.open_password();
+        dialog.set_password("p".into());
+        press(&dialog, slint::platform::Key::Return);
+        let generation = fx.sent().remove(0).0;
+
+        fx.answer(generation, Ok("new-token"));
+
+        let error = dialog.get_error();
+        assert!(error.starts_with("R2S2 could not save the account: "), "{error}");
+        assert!(dialog.window().is_visible() && !dialog.get_busy());
+        assert_eq!(fx.account().unwrap().auth_token, "old-token");
+    }
+
+    #[test]
+    fn every_way_out_of_the_add_dialog_drops_the_password() {
+        type Way = (&'static str, fn(&mut SignInFixture, &AddAccountDialog));
+        let ways: [Way; 5] = [
+            ("success", |fx, d| {
+                let generation = fx.submit(d);
+                fx.answer(generation, Ok("token"));
+            }),
+            ("Cancel", |_, d| element(d, AccessibleRole::Button, "Cancel").invoke_accessible_default_action()),
+            ("Escape", |_, d| press(d, slint::platform::Key::Escape)),
+            ("close", |_, d| d.window().dispatch_event(slint::platform::WindowEvent::CloseRequested)),
+            // A new dialog replaces this one.
+            ("replace", |fx, _| fx.f.window.invoke_add_freshrss_account()),
+        ];
+        for (name, way) in ways {
+            let mut fx = sign_in_fixture();
+            let dialog = fx.open_add();
+            dialog.set_password("secret-pass".into());
+
+            way(&mut fx, &dialog);
+
+            assert_eq!(dialog.get_password(), "", "{name}");
+            assert!(!dialog.window().is_visible(), "{name}");
+            let held = fx.sign_ins.dialog.borrow().is_some();
+            assert_eq!(held, name == "replace", "{name}");
+        }
+    }
+
+    #[test]
+    fn every_way_out_of_the_password_dialog_drops_the_password() {
+        type Way = (&'static str, fn(&mut SignInFixture, &ApiPasswordDialog, i64));
+        let ways: [Way; 6] = [
+            ("success", |fx, d, _| {
+                press(d, slint::platform::Key::Return);
+                let generation = fx.sent().remove(0).0;
+                fx.answer(generation, Ok("token"));
+            }),
+            ("Cancel", |_, d, _| element(d, AccessibleRole::Button, "Cancel").invoke_accessible_default_action()),
+            ("Escape", |_, d, _| press(d, slint::platform::Key::Escape)),
+            ("close", |_, d, _| d.window().dispatch_event(slint::platform::WindowEvent::CloseRequested)),
+            ("replace", |fx, _, _| fx.f.window.invoke_enter_api_password()),
+            ("account gone", |fx, d, source| {
+                remove_source_in_window(&fx.f.state, &fx.f.window, source as i32);
+                press(d, slint::platform::Key::Return);
+            }),
+        ];
+        for (name, way) in ways {
+            let mut fx = sign_in_fixture();
+            let remote = add_account(&fx.f);
+            let dialog = fx.open_password();
+            dialog.set_password("secret-pass".into());
+
+            way(&mut fx, &dialog, remote.source);
+
+            assert_eq!(dialog.get_password(), "", "{name}");
+            assert!(!dialog.window().is_visible(), "{name}");
+            let held = fx.sign_ins.dialog.borrow().is_some();
+            assert_eq!(held, name == "replace", "{name}");
+        }
+    }
+
+    #[test]
+    fn no_column_of_the_database_holds_the_password() {
+        let mut fx = sign_in_fixture();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("test.db");
+        fx.f.state.borrow_mut().store = SqliteStore::open(&path).unwrap();
+        let dialog = fx.open_add();
+        let generation = fx.submit(&dialog);
+
+        fx.answer(generation, Ok("the-token"));
+
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let tables: Vec<String> = db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let mut values = String::new();
+        for table in tables {
+            let mut stmt = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            let columns = stmt.column_count();
+            let mut rows = stmt.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                for column in 0..columns {
+                    values.push_str(&format!("{:?} ", row.get_ref(column).unwrap().as_str()));
+                }
+            }
+        }
+        assert!(values.contains("the-token"), "{values}");
+        assert!(!values.contains("secret-pass"), "{values}");
+    }
+
+    #[test]
+    fn cancel_escape_and_the_close_button_stop_the_check_and_save_nothing() {
+        type Way = (&'static str, fn(&AddAccountDialog));
+        let ways: [Way; 3] = [
+            ("Cancel", |d| element(d, AccessibleRole::Button, "Cancel").invoke_accessible_default_action()),
+            ("Escape", |d| press(d, slint::platform::Key::Escape)),
+            ("close", |d| d.window().dispatch_event(slint::platform::WindowEvent::CloseRequested)),
+        ];
+        for (name, way) in ways {
+            let mut fx = sign_in_fixture();
+            let dialog = fx.open_add();
+            let generation = fx.submit(&dialog);
+
+            way(&dialog);
+
+            assert!(!dialog.window().is_visible(), "{name}");
+            let cancels = std::iter::from_fn(|| fx.account_commands.try_recv().ok())
+                .filter(|c| matches!(c, AccountCommand::Cancel))
+                .count();
+            assert_eq!(cancels, 1, "{name}");
+            fx.answer(generation, Ok("late"));
+            assert!(fx.account().is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_answer_to_a_replaced_dialog_saves_nothing() {
+        let mut fx = sign_in_fixture();
+        let first = fx.open_add();
+        let old = fx.submit(&first);
+        let second = fx.open_add();
+        assert!(!first.window().is_visible());
+        let new = fx.submit(&second);
+
+        fx.answer(old, Ok("old"));
+        assert!(fx.account().is_none());
+
+        fx.answer(new, Ok("new"));
+        assert_eq!(fx.account().unwrap().auth_token, "new");
+    }
+
+    #[test]
+    fn the_password_dialog_names_the_account_and_focuses_the_password() {
+        let fx = sign_in_fixture();
+        add_account(&fx.f);
+        let dialog = fx.open_password();
+
+        let labels = labels_of(&dialog);
+        for text in ["Server URL:", "https://rss.example.com", "User:", "alice", "API password:", "Cancel", "Sign In"] {
+            assert!(labels.iter().any(|l| l == text), "no {text:?} in {labels:?}");
+        }
+        assert!(!labels.iter().any(|l| l == WARNING), "{labels:?}");
+        assert!(dialog.get_password_has_focus());
+        assert!(!button_enabled(&dialog, "Sign In"));
+    }
+
+    #[test]
+    fn the_password_dialog_warns_for_an_http_address() {
+        let fx = sign_in_fixture();
+        fx.f.state.borrow().store.add_freshrss_account("http://nas.local", "alice", "t").unwrap();
+        fx.f.state.borrow_mut().reload_sidebar();
+        ui_state::refresh(&fx.f.window, &fx.f.state.borrow());
+
+        let dialog = fx.open_password();
+
+        assert!(labels_of(&dialog).iter().any(|l| l == WARNING));
+    }
+
+    #[test]
+    fn a_new_password_saves_the_token_only_on_success_and_keeps_the_data() {
+        let mut fx = sign_in_fixture();
+        let remote = add_account(&fx.f);
+        let dialog = fx.open_password();
+        dialog.set_password("secret-pass".into());
+        press(&dialog, slint::platform::Key::Return);
+        let (generation, address, user, password) = fx.sent().remove(0);
+        assert_eq!(
+            (address.as_str(), user.as_str(), password.as_str()),
+            ("https://rss.example.com", "alice", "secret-pass")
+        );
+        assert!(dialog.get_busy() && dialog.get_cancel_has_focus());
+
+        fx.answer(generation, Err(FreshRssError::SignInRefused));
+        assert_eq!(dialog.get_error(), "Sign-in failed. Check the API password.");
+        assert!(dialog.get_password_has_focus());
+        assert_eq!(field_description(&dialog, "API password:"), "Sign-in failed. Check the API password.");
+        assert_eq!(fx.account().unwrap().auth_token, "old-token");
+
+        press(&dialog, slint::platform::Key::Return);
+        let generation = fx.sent().remove(0).0;
+        fx.answer(generation, Err(FreshRssError::Unreachable));
+        assert_eq!(dialog.get_error(), "R2S2 cannot reach the server. Check your connection.");
+        assert!(dialog.get_password_has_focus());
+
+        press(&dialog, slint::platform::Key::Return);
+        let generation = fx.sent().remove(0).0;
+        fx.answer(generation, Ok("new-token"));
+        assert!(!dialog.window().is_visible());
+        let account = fx.account().unwrap();
+        assert_eq!((account.source_id, account.auth_token.as_str()), (remote.source, "new-token"));
+        let s = fx.f.state.borrow();
+        assert_eq!(s.store.get_articles_for_feed(remote.feed).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn escape_on_the_password_dialog_saves_nothing() {
+        let mut fx = sign_in_fixture();
+        add_account(&fx.f);
+        let dialog = fx.open_password();
+        dialog.set_password("p".into());
+        press(&dialog, slint::platform::Key::Return);
+        let generation = fx.sent().remove(0).0;
+
+        press(&dialog, slint::platform::Key::Escape);
+        fx.answer(generation, Ok("late"));
+
+        assert!(!dialog.window().is_visible());
+        assert_eq!(fx.account().unwrap().auth_token, "old-token");
+    }
+
+    #[test]
+    fn the_account_items_follow_the_account() {
+        let fx = sign_in_fixture();
+        let enabled = || {
+            crate::ui_test::open_menu(&fx.f.window, "File");
+            let entries = article_menu_entries(&fx.f.window);
+            crate::ui_test::close_menu(&fx.f.window);
+            let of = |title: &str| entries.iter().find(|(t, _)| t == title).expect("the item").1;
+            (of("Add FreshRSS Account…"), of("Enter API Password…"))
+        };
+        assert_eq!(enabled(), (true, false), "without an account");
+
+        add_account(&fx.f);
+
+        assert_eq!(enabled(), (false, true), "with an account");
+    }
+
+    /// Right-clicks a sidebar row, and returns the entries of its menu.
+    fn sidebar_context_entries(f: &MenuFixture, kind: SidebarKind, source: i64, id: i64) -> Vec<(String, bool)> {
+        let row = kind_row(&f.state.borrow(), kind, source, id);
+        ElementHandle::find_by_element_id(&f.window, "FeedList::main-area")
+            .nth(row)
+            .expect("the row")
+            .mock_single_click(slint::platform::PointerEventButton::Right);
+        let entries = article_menu_entries(&f.window);
+        crate::ui_test::close_menu(&f.window);
+        entries
+    }
+
+    #[test]
+    fn the_context_menus_of_freshrss_rows() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let entries = |kind, id| sidebar_context_entries(&fx.f, kind, r.source, id);
+        let off = |title: &str| (title.to_string(), false);
+        let on = |title: &str| (title.to_string(), true);
+
+        assert_eq!(
+            entries(SidebarKind::Source, r.source),
+            [on("Enter API Password…"), (SEPARATOR.to_string(), false), on("Remove Source")]
+        );
+        assert_eq!(entries(SidebarKind::Folder, r.folder), [off("Rename Folder…")]);
+        assert_eq!(entries(SidebarKind::Feed, r.feed), [off("Remove Feed"), off("Move to Folder")]);
+    }
+
+    #[test]
+    fn the_header_menu_item_opens_the_password_dialog() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let row = kind_row(&fx.f.state.borrow(), SidebarKind::Source, r.source, r.source);
+        ElementHandle::find_by_element_id(&fx.f.window, "FeedList::main-area")
+            .nth(row)
+            .unwrap()
+            .mock_single_click(slint::platform::PointerEventButton::Right);
+
+        crate::ui_test::click(&crate::ui_test::menu_entry(&fx.f.window, "Enter API Password…"));
+
+        fx.password_dialog();
+    }
+
+    #[test]
+    fn the_edit_menu_cannot_change_freshrss_rows() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let w = &fx.f.window;
+
+        w.invoke_feed_selected(r.feed as i32);
+        ui_state::refresh(w, &fx.f.state.borrow());
+        assert!(!w.get_remove_feed_action().enabled && !w.get_move_feed_action().enabled);
+
+        w.invoke_folder_selected(r.source as i32, r.folder as i32);
+        ui_state::refresh(w, &fx.f.state.borrow());
+        assert!(!w.get_rename_folder_action().enabled);
+
+        w.invoke_source_selected(r.source as i32);
+        ui_state::refresh(w, &fx.f.state.borrow());
+        assert!(w.get_remove_source_action().enabled);
+    }
+
+    #[test]
+    fn a_freshrss_feed_row_does_not_drag() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let (local, remote) = {
+            let s = fx.f.state.borrow();
+            let local = s.store.get_local_feeds().unwrap()[0].id;
+            (row_of_feed(&s, local), row_of_feed(&s, r.feed))
+        };
+        for (name, row, drags) in [("Local", local, true), ("FreshRSS", remote, false)] {
+            let (x, y) = row_point(&fx.f.window, row);
+            crate::ui_test::start_drag(&fx.f.window, x, y);
+            assert_eq!(dragged_feed(&fx.f.window) >= 0, drags, "{name}");
+            crate::ui_test::pointer_release(&fx.f.window, 900.0, 300.0);
+        }
+    }
+
+    #[test]
+    fn add_feed_with_a_freshrss_selection_adds_to_local_unfiled() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        for (selection, url) in [
+            (Selection::Source(r.source), "https://one.example/feed"),
+            (Selection::Folder { source_id: r.source, folder_id: r.folder }, "https://two.example/feed"),
+            (Selection::Feed(r.feed), "https://three.example/feed"),
+        ] {
+            fx.f.state.borrow_mut().selected = selection.clone();
+
+            add_feed_in_window(&fx.f.state, &fx.f.window, url);
+
+            let s = fx.f.state.borrow();
+            let feed = s.store.get_feeds().unwrap().into_iter().find(|f| f.url == url).expect("the feed");
+            assert_eq!((feed.source_id, feed.folder_id), (LOCAL_SOURCE_ID, None), "{selection:?}");
+        }
+    }
+
+    #[test]
+    fn add_feed_of_a_freshrss_url_selects_it_and_fetches_nothing() {
+        let mut fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+
+        add_feed_in_window(&fx.f.state, &fx.f.window, REMOTE_URL);
+
+        let s = fx.f.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(r.feed));
+        assert_eq!(s.store.get_feeds().unwrap().len(), 2);
+        assert!(commands(&mut fx.sync_commands).is_empty());
+    }
+
+    #[test]
+    fn add_feed_of_an_address_near_a_freshrss_url_selects_it_and_fetches_nothing() {
+        let mut fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let near = REMOTE_URL.replacen("https://", "http://www.", 1) + "/";
+
+        add_feed_in_window(&fx.f.state, &fx.f.window, &near);
+
+        let s = fx.f.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(r.feed));
+        assert_eq!(s.store.get_feeds().unwrap().len(), 2);
+        assert!(commands(&mut fx.sync_commands).is_empty());
+    }
+
+    #[test]
+    fn an_import_of_an_address_near_a_freshrss_url_adds_and_fetches_nothing() {
+        let mut fx = sign_in_fixture();
+        add_account(&fx.f);
+        let near = REMOTE_URL.replacen("https://", "http://", 1);
+
+        import_opml_in_window(&fx.f.state, &fx.f.window, &format!("<outline xmlUrl=\"{near}\"/>\n"));
+
+        assert_eq!(fx.f.state.borrow().store.get_feeds().unwrap().len(), 2);
+        assert!(commands(&mut fx.sync_commands).is_empty());
+    }
+
+    #[test]
+    fn an_import_shows_a_new_folder_when_it_adds_no_feed() {
+        let fx = sign_in_fixture();
+        add_account(&fx.f);
+
+        import_opml_in_window(
+            &fx.f.state,
+            &fx.f.window,
+            &format!("<outline text=\"Copies\">\n<outline xmlUrl=\"{REMOTE_URL}\"/>\n</outline>\n"),
+        );
+
+        let s = fx.f.state.borrow();
+        let folder = s.store.get_folders().unwrap().into_iter().find(|f| f.name == "Copies").expect("the folder");
+        assert!(s.sidebar_row(SidebarKind::Folder, LOCAL_SOURCE_ID as i32, folder.id as i32).is_some());
+    }
+
+    #[test]
+    fn an_import_puts_its_folders_and_feeds_in_the_local_source() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        fx.f.state.borrow_mut().selected = Selection::Source(r.source);
+
+        import_opml_in_window(
+            &fx.f.state,
+            &fx.f.window,
+            "<outline text=\"Remote\">\n<outline xmlUrl=\"https://new.example/feed\"/>\n</outline>\n",
+        );
+
+        let s = fx.f.state.borrow();
+        let feed = s.store.get_feeds().unwrap().into_iter().find(|f| f.url == "https://new.example/feed").unwrap();
+        let folder = s.store.get_folders().unwrap().into_iter().find(|f| Some(f.id) == feed.folder_id).unwrap();
+        assert_eq!((feed.source_id, folder.source_id), (LOCAL_SOURCE_ID, LOCAL_SOURCE_ID));
+    }
+
+    #[test]
+    fn remove_source_removes_the_account() {
+        let fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+
+        remove_source_in_window(&fx.f.state, &fx.f.window, r.source as i32);
+
+        assert!(fx.account().is_none());
+        assert!(fx.headers().is_empty());
+        assert!(fx.f.window.get_add_account_action().enabled);
+        assert_eq!(fx.f.state.borrow().store.get_feeds().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_saved_sign_in_asks_for_a_freshrss_sync() {
+        let mut fx = sign_in_fixture();
+        let (tx_cmd, mut rx_cmd) = tmpsc::unbounded_channel();
+        fx.f.state.borrow_mut().tx_cmd = tx_cmd;
+        let mut syncs = || {
+            std::iter::from_fn(|| rx_cmd.try_recv().ok())
+                .filter(|command| matches!(command, SyncCommand::SyncFreshRss))
+                .count()
+        };
+
+        let dialog = fx.open_add();
+        let generation = fx.submit(&dialog);
+        fx.answer(generation, Err(FreshRssError::SignInRefused));
+        assert_eq!(syncs(), 0, "a failed sign-in");
+        let generation = fx.submit(&dialog);
+        fx.answer(generation, Ok("token"));
+        assert_eq!(syncs(), 1, "Add Account");
+
+        let dialog = fx.open_password();
+        dialog.set_password("p".into());
+        press(&dialog, slint::platform::Key::Return);
+        let generation = fx.sent().remove(0).0;
+        fx.answer(generation, Ok("new-token"));
+        assert_eq!(syncs(), 1, "Enter API Password");
+    }
+
+    /// The titles of the article rows.
+    fn row_titles(s: &AppState) -> Vec<String> {
+        s.article_model.rows.borrow().iter().map(|r| r.title.clone()).collect()
+    }
+
+    /// Do to the store what a FreshRSS sync can do, then give the window its update.
+    fn synced(f: &MenuFixture, database: &tempfile::TempDir, statements: &str) {
+        let connection = rusqlite::Connection::open(database.path().join("test.db")).unwrap();
+        connection.execute_batch(&format!("PRAGMA foreign_keys = ON; {statements}")).unwrap();
+        apply_update_to_window(&mut f.state.borrow_mut(), UiUpdate::SourceSynced, &f.window);
+    }
+
+    /// A window with the account of `add_account` in a database file, and articles "r1" and "r2" in its feed.
+    fn synced_fixture() -> (MenuFixture, Remote, tempfile::TempDir) {
+        let f = menu_fixture(test_state());
+        connect_selection(&f.window, &f.state);
+        let folder = tempfile::tempdir().unwrap();
+        f.state.borrow_mut().store = SqliteStore::open(&folder.path().join("test.db")).unwrap();
+        let remote = add_account(&f);
+        {
+            let mut s = f.state.borrow_mut();
+            s.store.upsert_articles(&[article(remote.feed, "r2")]).unwrap();
+            s.reload_sidebar();
+        }
+        (f, remote, folder)
+    }
+
+    /// What a sync writes when it moves a Local feed to the FreshRSS source.
+    fn move_sql(feed: i64, source: i64) -> String {
+        format!("UPDATE feeds SET source_id = {source}, remote_id = 'feed/9', folder_id = NULL WHERE id = {feed}")
+    }
+
+    /// A Local feed in no folder with the article "l1".
+    fn add_local_unfiled(f: &MenuFixture) -> i64 {
+        let mut s = f.state.borrow_mut();
+        let feed = s.store.insert_feed("https://moving.example/feed", None).unwrap();
+        s.store.upsert_articles(&[article(feed, "l1")]).unwrap();
+        s.reload_sidebar();
+        feed
+    }
+
+    #[test]
+    fn a_remove_feed_confirmation_of_a_feed_that_moved_removes_nothing() {
+        let (f, remote, db) = synced_fixture();
+        let local = add_local_unfiled(&f);
+        f.window.invoke_feed_selected(local as i32);
+        f.window.invoke_remove_feed(local as i32);
+        let dialog = f.removal.borrow().as_ref().expect("the dialog opens").clone_strong();
+        synced(&f, &db, &move_sql(local, remote.source));
+
+        click_dialog_button(&dialog, "Remove");
+
+        assert!(!dialog.window().is_visible());
+        let s = f.state.borrow();
+        assert!(s.store.get_feeds().unwrap().iter().any(|feed| feed.id == local));
+        assert_eq!(s.selected, Selection::Feed(local));
+        assert_eq!(row_titles(&s), ["l1"]);
+    }
+
+    #[test]
+    fn a_selection_and_an_open_article_survive_a_move() {
+        let (f, remote, db) = synced_fixture();
+        let local = add_local_unfiled(&f);
+        f.window.invoke_feed_selected(local as i32);
+        open_first(&f);
+        let open = f.window.get_selected_article_id();
+        assert!(open >= 0);
+
+        synced(&f, &db, &move_sql(local, remote.source));
+
+        let s = f.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(local));
+        assert_eq!(s.feed_source_id(local as i32), Some(remote.source as i32));
+        assert_eq!(f.window.get_selected_article_id(), open);
+    }
+
+    #[test]
+    fn an_unfiled_local_selection_clears_when_the_move_empties_it() {
+        let (f, remote, db) = synced_fixture();
+        let local = add_local_unfiled(&f);
+        let others = f.state.borrow().store.get_local_feeds().unwrap();
+        for other in others.iter().filter(|feed| feed.id != local) {
+            f.state.borrow().store.delete_feed(other.id).unwrap();
+        }
+        f.window.invoke_folder_selected(LOCAL_SOURCE_ID as i32, UNFILED_FOLDER_ID as i32);
+        assert_ne!(f.state.borrow().selected, Selection::None);
+
+        synced(&f, &db, &move_sql(local, remote.source));
+
+        assert_eq!(f.state.borrow().selected, Selection::None);
+    }
+
+    /// Open an article as a click on a sidebar row does after the selection.
+    fn open_first(f: &MenuFixture) {
+        f.window.invoke_open_first_article();
+    }
+
+    #[test]
+    fn a_sync_keeps_the_filter_the_selection_the_kept_rows_and_the_open_article() {
+        let (f, remote, db) = synced_fixture();
+        f.window.invoke_folder_selected(remote.source as i32, remote.folder as i32);
+        open_first(&f);
+        let open = f.window.get_selected_article_id();
+        assert!(open >= 0 && f.state.borrow().unread_only);
+
+        synced(&f, &db, "UPDATE articles SET is_read = 1, is_starred = 1");
+
+        let s = f.state.borrow();
+        assert_eq!(s.selected, Selection::Folder { source_id: remote.source, folder_id: remote.folder });
+        assert!(s.unread_only);
+        assert_eq!(row_titles(&s).len(), 2, "the rows that the server marked read stay");
+        assert_eq!(s.selected_article, Some(i64::from(open)));
+        assert_eq!(f.window.get_selected_article_id(), open);
+        assert!(f.window.get_article_starred() && f.window.get_article_is_read());
+        assert_eq!(s.starred_unread, 0);
+    }
+
+    #[test]
+    fn a_sync_brings_new_rows_titles_and_counts() {
+        let (f, remote, db) = synced_fixture();
+        f.window.invoke_feed_selected(remote.feed as i32);
+        open_first(&f);
+
+        synced(
+            &f,
+            &db,
+            &format!(
+                "UPDATE feeds SET title = 'Renamed' WHERE id = {0};
+                 INSERT INTO articles (feed_id, guid, title) VALUES ({0}, 'r3', 'r3');",
+                remote.feed
+            ),
+        );
+
+        let s = f.state.borrow();
+        assert!(row_titles(&s).contains(&"r3".to_string()));
+        assert_eq!(s.article_model.row_data(0).unwrap().feed_name, "Renamed");
+        assert!(s.feed_model.iter().any(|i| i.kind == SidebarKind::Feed && i.title == "Renamed"));
+        assert_eq!(shown_unread(&s, SidebarKind::Feed, remote.feed), 2);
+    }
+
+    #[test]
+    fn a_sync_that_removes_the_selection_clears_it() {
+        for select in ["feed", "folder"] {
+            let (f, remote, db) = synced_fixture();
+            match select {
+                "feed" => f.window.invoke_feed_selected(remote.feed as i32),
+                _ => f.window.invoke_folder_selected(remote.source as i32, remote.folder as i32),
+            }
+            open_first(&f);
+            assert!(f.window.get_selected_article_id() >= 0, "{select}");
+
+            synced(
+                &f,
+                &db,
+                match select {
+                    "feed" => "DELETE FROM feeds WHERE url = 'https://remote.example/feed'",
+                    _ => "DELETE FROM folders WHERE name = 'Remote'",
+                },
+            );
+
+            let s = f.state.borrow();
+            assert_eq!(s.selected, Selection::None, "{select}");
+            assert_eq!(s.selected_article, None);
+            assert!(row_titles(&s).is_empty());
+            assert_eq!(
+                (f.window.get_selected_feed_id(), f.window.get_selected_folder_id()),
+                (-1, -2),
+                "{select}"
+            );
+            assert_eq!(f.window.get_selected_article_id(), -1);
+        }
+    }
+
+    #[test]
+    fn a_sync_clears_an_unfiled_selection_that_only_another_source_still_has() {
+        let (f, remote, db) = synced_fixture();
+        {
+            let mut s = f.state.borrow_mut();
+            s.store.insert_feed("https://local.example/unfiled", None).unwrap();
+            s.store.insert_feed_in_source("https://remote.example/unfiled", None, remote.source).unwrap();
+            s.reload_sidebar();
+        }
+        f.window.invoke_folder_selected(remote.source as i32, UNFILED_FOLDER_ID as i32);
+        assert_ne!(f.state.borrow().selected, Selection::None);
+
+        synced(&f, &db, "DELETE FROM feeds WHERE url = 'https://remote.example/unfiled'");
+
+        assert_eq!(f.state.borrow().selected, Selection::None);
+    }
+
+    #[test]
+    fn a_sync_closes_an_open_article_that_leaves_the_selection() {
+        let (f, remote, db) = synced_fixture();
+        f.window.invoke_folder_selected(remote.source as i32, remote.folder as i32);
+        open_first(&f);
+        assert!(f.window.get_selected_article_id() >= 0);
+
+        synced(&f, &db, "DELETE FROM articles");
+
+        let s = f.state.borrow();
+        assert_eq!(s.selected, Selection::Folder { source_id: remote.source, folder_id: remote.folder });
+        assert_eq!(s.selected_article, None);
+        assert_eq!(f.window.get_selected_article_id(), -1);
+        assert!(!f.window.get_article_has_content());
+    }
+
+    #[test]
+    fn the_starred_list_takes_new_stars_at_their_place_and_keeps_unstarred_rows() {
+        let (f, _remote, db) = synced_fixture();
+        synced(&f, &db, "UPDATE articles SET published_at = '2026-01-02T00:00:00Z' WHERE guid = 'r1';
+                    UPDATE articles SET published_at = '2026-01-01T00:00:00Z', is_starred = 1 WHERE guid = 'r2'");
+        f.window.invoke_starred_selected();
+        assert_eq!(row_titles(&f.state.borrow()), ["r2"]);
+        // Close the open article, so that only the sync keeps the row.
+        f.state.borrow_mut().close_article();
+
+        synced(&f, &db, "UPDATE articles SET is_starred = 1 - is_starred");
+
+        let s = f.state.borrow();
+        assert_eq!(row_titles(&s), ["r1", "r2"]);
+        let starred: Vec<bool> = s.current_articles.iter().map(|a| a.is_starred).collect();
+        assert_eq!(starred, [true, false]);
+        assert_eq!(s.starred_unread, 1);
+    }
+
+    #[test]
+    fn a_sign_in_for_a_removed_account_saves_nothing() {
+        let mut fx = sign_in_fixture();
+        let r = add_account(&fx.f);
+        let dialog = fx.open_password();
+        dialog.set_password("p".into());
+        remove_source_in_window(&fx.f.state, &fx.f.window, r.source as i32);
+
+        press(&dialog, slint::platform::Key::Return);
+
+        assert!(fx.sent().is_empty());
+        assert!(!dialog.window().is_visible());
+        assert!(fx.account().is_none());
+    }
+
+    // ── Sync message panel ──
+
+    use i_slint_backend_testing::ElementHandle as Element;
+    use crate::ui_test::{click, find_by_id, press_control_alt, press_key};
+    use slint::platform::PointerEventButton;
+
+    /// A window over the feeds of `move_world` and a FreshRSS source.
+    /// The sidebar rows are Starred, Local, News, a, b, Tech, c, Unfiled, u, FreshRSS, Remote and its feed.
+    struct Blocked {
+        f: MenuFixture,
+        w: MoveWorld,
+        remote: Remote,
+        asked: Rc<Cell<u32>>,
+    }
+
+    fn blocked_fixture_with(setup: impl FnOnce(&mut AppState)) -> Blocked {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        setup(&mut s);
+        let f = context_fixture(s);
+        connect_selection(&f.window, &f.state);
+        connect_navigate_sidebar(&f.window, &f.state);
+        connect_next_unread(&f.window, &f.state);
+        connect_mark_all_read(&f.window, &f.state);
+        f.window.set_article_items(ModelRc::from(f.state.borrow().article_model.clone()));
+        let remote = add_account(&f);
+        let asked = Rc::new(Cell::new(0));
+        f.window.on_enter_api_password({
+            let asked = asked.clone();
+            move || asked.set(asked.get() + 1)
+        });
+        Blocked { f, w, remote, asked }
+    }
+
+    fn blocked_fixture() -> Blocked {
+        blocked_fixture_with(|_| ())
+    }
+
+    impl Blocked {
+        fn status(&self, error: Option<FreshRssError>) {
+            let update = UiUpdate::FreshRssStatus { source_id: self.remote.source, error };
+            apply_update_to_window(&mut self.f.state.borrow_mut(), update, &self.f.window);
+            i_slint_backend_testing::mock_elapsed_time(20);
+        }
+
+        fn window(&self) -> &AppWindow {
+            &self.f.window
+        }
+
+        fn rows(&self) -> Vec<Element> {
+            i_slint_backend_testing::ElementQuery::from_root(self.window())
+                .match_accessible_role(i_slint_backend_testing::AccessibleRole::ListItem)
+                .find_all()
+        }
+
+        fn row(&self, title: &str) -> Element {
+            self.rows().into_iter().find(|r| r.accessible_label().as_deref() == Some(title)).expect("the row is shown")
+        }
+
+        fn panel(&self) -> Option<Element> {
+            Element::find_by_element_id(self.window(), "FeedList::panel").next()
+        }
+
+        fn list_height(&self) -> f32 {
+            find_by_id(self.window(), "FeedList::list-area").size().height
+        }
+
+        fn button(&self) -> Option<Element> {
+            Element::find_by_element_id(self.window(), "MessageBlock::button").next()
+        }
+
+        fn selected(&self) -> Selection {
+            self.f.state.borrow().selected.clone()
+        }
+    }
+
+    /// The texts of the shown elements with this id.
+    fn texts(window: &AppWindow, id: &str) -> Vec<String> {
+        Element::find_by_element_id(window, id)
+            .filter_map(|e| e.accessible_label())
+            .map(|l| l.to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    }
+
+    fn block_texts(window: &AppWindow) -> (Vec<String>, Vec<String>) {
+        (texts(window, "MessageBlock::heading-text"), texts(window, "MessageBlock::detail-text"))
+    }
+
+    #[test]
+    fn each_cause_shows_its_heading_sentence_and_full_sentence() {
+        use FreshRssError::*;
+        let b = blocked_fixture();
+        let cases = [
+            (SignInRefused, "Sign-in failed", "Use File > Enter API Password. Your marks wait.",
+             "Sign-in failed. Choose File > Enter API Password. Your marks wait until then."),
+            (ServerStatus(500), "Server error", "Error 500. Your marks wait for the next sync.",
+             "The server answered with error 500. Your marks wait for the next sync."),
+            (Unreachable, "Server unreachable", "Your marks wait for the next sync.",
+             "R2S2 cannot reach the server. Your marks wait for the next sync."),
+            (Certificate, "Server unreachable", "The certificate is not trusted. Your marks wait for the next sync.",
+             "R2S2 cannot trust the server certificate. Your marks wait for the next sync."),
+            (NotFreshRss, "Server error", "No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait.",
+             "No FreshRSS API answers. Check that FreshRSS allows API access. Your marks wait for the next sync."),
+            (ServerStatus(503), "Server error", "The server answered with error 503. Check that FreshRSS allows API access. Your marks wait.",
+             "The server answered with error 503. Check that FreshRSS allows API access. Your marks wait for the next sync."),
+            (EmptyFeedList, "Server error", "The server sent no feeds. R2S2 keeps your feeds.",
+             "The server sent no feeds. R2S2 keeps your feeds."),
+        ];
+
+        for (error, heading, detail, sentence) in cases {
+            b.status(Some(error));
+
+            assert_eq!(block_texts(b.window()), (vec![heading.to_string()], vec![detail.to_string()]), "{error:?}");
+            let header = b.row("FreshRSS");
+            assert_eq!(header.accessible_description().unwrap(), format!("1 unread. {sentence}"), "{error:?}");
+            assert_eq!(b.button().is_some(), error == SignInRefused, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn the_description_of_a_header_with_no_unread_article_is_the_sentence_alone() {
+        let b = blocked_fixture();
+        b.f.state.borrow_mut().set_feed_unread(b.remote.feed, 0);
+
+        b.status(Some(FreshRssError::EmptyFeedList));
+
+        let header = b.row("FreshRSS");
+        assert_eq!(header.accessible_description().unwrap(), "The server sent no feeds. R2S2 keeps your feeds.");
+    }
+
+    #[test]
+    fn the_panel_goes_after_a_sync_that_succeeds() {
+        let b = blocked_fixture();
+        let list = b.list_height();
+        assert!(b.panel().is_none());
+        b.status(Some(FreshRssError::SignInRefused));
+        assert!(b.panel().is_some());
+
+        b.status(None);
+
+        assert_eq!(block_texts(b.window()), (vec![], vec![]));
+        assert!(b.panel().is_none() && b.button().is_none());
+        assert_eq!(b.list_height(), list);
+        assert_eq!(b.row("FreshRSS").accessible_description().unwrap(), "1 unread");
+    }
+
+    #[test]
+    fn the_panel_sits_under_the_list_at_the_bottom_of_the_sidebar() {
+        let b = blocked_fixture();
+        let list = b.list_height();
+
+        b.status(Some(FreshRssError::SignInRefused));
+
+        let panel = b.panel().unwrap();
+        let (top, height) = (panel.absolute_position().y, panel.size().height);
+        assert_eq!(top, list_bottom(b.window()));
+        assert_eq!(top + height, b.window().window().size().height as f32);
+        assert_eq!(b.list_height(), list - height);
+        assert_eq!(panel.size().width, find_by_id(b.window(), "FeedList::list-area").size().width);
+    }
+
+    #[test]
+    fn only_the_freshrss_header_gets_the_sentence_and_its_rows_keep_their_height() {
+        let b = blocked_fixture();
+
+        b.status(Some(FreshRssError::Unreachable));
+
+        assert_eq!(b.row("Local").accessible_description().unwrap(), "5 unread");
+        assert_eq!(b.row("Remote").accessible_description().unwrap(), "1 unread");
+        assert_eq!(b.row("FreshRSS").size().height, 32.0);
+    }
+
+    #[test]
+    fn the_panel_stays_while_the_source_is_collapsed_and_after_a_reload_of_the_sidebar() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::Unreachable));
+
+        let top = b.row("FreshRSS").absolute_position().y;
+        let chevron = Element::find_by_element_id(b.window(), "FeedList::chevron")
+            .find(|e| (e.absolute_position().y - top).abs() < 32.0)
+            .unwrap();
+        click(&chevron);
+        apply_update_to_window(&mut b.f.state.borrow_mut(), UiUpdate::SourceSynced, b.window());
+
+        assert!(b.rows().iter().all(|r| r.accessible_label().as_deref() != Some("Remote")), "the source is collapsed");
+        assert_eq!(block_texts(b.window()).0, ["Server unreachable"]);
+    }
+
+    #[test]
+    fn the_panel_goes_with_the_source() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+
+        remove_source_in_window(&b.f.state, b.window(), b.remote.source as i32);
+        i_slint_backend_testing::mock_elapsed_time(20);
+
+        assert!(b.panel().is_none());
+    }
+
+    #[test]
+    fn a_click_on_the_panel_selects_nothing_and_keeps_the_focused_pane() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        b.window().set_focused_panel(1);
+        let at = b.panel().unwrap().absolute_position();
+
+        let position = slint::LogicalPosition::new(at.x + 100.0, at.y + 18.0);
+        for event in [
+            slint::platform::WindowEvent::PointerPressed { position, button: PointerEventButton::Left },
+            slint::platform::WindowEvent::PointerReleased { position, button: PointerEventButton::Left },
+        ] {
+            b.window().window().dispatch_event(event);
+        }
+
+        assert_eq!((b.selected(), b.window().get_focused_panel()), (Selection::None, 1));
+    }
+
+    #[test]
+    fn a_drag_over_the_panel_shows_no_mark_and_moves_nothing() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        let from = row_of_feed(&b.f.state.borrow(), b.w.a);
+        let at = b.panel().unwrap().absolute_position();
+        let (x, y) = row_point(b.window(), from);
+
+        crate::ui_test::start_drag(b.window(), x, y);
+        crate::ui_test::pointer_move(b.window(), at.x + 100.0, at.y + 18.0);
+        assert!(Element::find_by_element_id(b.window(), "FeedList::drop-ring").next().is_none());
+        crate::ui_test::pointer_release(b.window(), at.x + 100.0, at.y + 18.0);
+
+        assert_eq!(folder_of(&b.f.state.borrow(), b.w.a), Some(b.w.news));
+    }
+
+    /// Feeds enough in a Local folder and in the FreshRSS source that the list scrolls well past its height.
+    fn long_fixture() -> Blocked {
+        let b = blocked_fixture_with(|s| {
+            let long = s.store.insert_folder("Long").unwrap();
+            for i in 0..30 {
+                s.store.insert_feed(&format!("https://long{i:02}.example/feed"), Some(long)).unwrap();
+            }
+            s.reload_sidebar();
+        });
+        {
+            let s = b.f.state.borrow();
+            for i in 0..8 {
+                let url = format!("https://r{i}.example/feed");
+                s.store.insert_feed_in_source(&url, Some(b.remote.folder), b.remote.source).unwrap();
+            }
+        }
+        b.f.state.borrow_mut().reload_sidebar();
+        i_slint_backend_testing::mock_elapsed_time(20);
+        b
+    }
+
+    fn scroll_to_the_end(window: &AppWindow) {
+        for _ in 0..60 {
+            scroll_list(window, -47.0);
+        }
+    }
+
+    /// The bottom edge of the sidebar list.
+    fn list_bottom(window: &AppWindow) -> f32 {
+        let area = find_by_id(window, "FeedList::list-area");
+        area.absolute_position().y + area.size().height
+    }
+
+    #[test]
+    fn the_last_row_and_the_selected_row_can_be_scrolled_into_view_above_the_panel() {
+        let b = long_fixture();
+        b.status(Some(FreshRssError::NotFreshRss));
+        let last = b.f.state.borrow().feed_model.row_count() - 1;
+
+        scroll_to_the_end(b.window());
+
+        let shown = b.rows();
+        let end = shown.last().unwrap();
+        assert_eq!(end.accessible_item_index(), Some(last));
+        assert!(end.absolute_position().y + 32.0 <= list_bottom(b.window()));
+
+        for row in [0, 40, last, 3] {
+            b.window().invoke_show_sidebar_row(row as i32);
+            i_slint_backend_testing::mock_elapsed_time(50);
+            let found = b.rows().into_iter().find(|r| r.accessible_item_index() == Some(row)).expect("the row shows");
+            assert!(found.absolute_position().y + 32.0 <= list_bottom(b.window()), "row {row}");
+        }
+    }
+
+    #[test]
+    fn a_low_window_shrinks_the_list_and_the_panel_keeps_its_size() {
+        let b = long_fixture();
+        b.window().set_sidebar_width(180.0);
+        b.status(Some(FreshRssError::ServerStatus(503)));
+        let (height, list) = (b.panel().unwrap().size().height, b.list_height());
+
+        b.window().window().set_size(slint::PhysicalSize::new(660, 400));
+        i_slint_backend_testing::mock_elapsed_time(20);
+
+        let panel = b.panel().unwrap();
+        assert_eq!(panel.size().height, height);
+        assert_eq!(panel.absolute_position().y + height, 400.0);
+        assert!(b.list_height() < list && b.list_height() >= 64.0, "{}", b.list_height());
+    }
+
+    #[test]
+    fn tab_never_reaches_the_panel_button() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        find_by_id(b.window(), "PaneHeader::root").mock_single_click(PointerEventButton::Left);
+        assert!(b.window().get_pane_scope_focused());
+
+        for step in 0..20 {
+            press_key(b.window(), slint::platform::Key::Tab);
+            press_key(b.window(), slint::platform::Key::Space);
+
+            assert_eq!(b.asked.get(), 0, "Tab step {step}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_panel_button_does_what_the_menu_item_does_and_keeps_the_focused_pane() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        b.window().set_focused_panel(1);
+
+        click(&b.button().unwrap());
+
+        assert_eq!((b.asked.get(), b.window().get_focused_panel()), (1, 1));
+    }
+
+    #[test]
+    fn a_hidden_sidebar_takes_no_click_on_the_panel_button() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        let button = b.button().unwrap();
+        let (at, size) = (button.absolute_position(), button.size());
+        // The right half stays over the sidebar for the first part of the slide.
+        let click_there = || {
+            for x in [at.x + size.width * 0.25, at.x + size.width * 0.75] {
+                let position = slint::LogicalPosition::new(x, at.y + size.height / 2.0);
+                for event in [
+                    slint::platform::WindowEvent::PointerMoved { position },
+                    slint::platform::WindowEvent::PointerPressed { position, button: PointerEventButton::Left },
+                    slint::platform::WindowEvent::PointerReleased { position, button: PointerEventButton::Left },
+                ] {
+                    b.window().window().dispatch_event(event);
+                }
+            }
+        };
+
+        press_control_alt(b.window(), "s");
+        assert!(!b.window().get_sidebar_visible());
+        for _ in 0..6 {
+            click_there();
+            i_slint_backend_testing::mock_elapsed_time(40);
+        }
+        click_there();
+
+        assert_eq!(b.asked.get(), 0);
+    }
+
+    #[test]
+    fn the_screen_reader_default_action_presses_the_panel_button() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::SignInRefused));
+        let button = b.button().unwrap();
+
+        assert_eq!(button.accessible_role(), Some(i_slint_backend_testing::AccessibleRole::Button));
+        assert_eq!(button.accessible_label().unwrap(), "Enter API Password…");
+        button.invoke_accessible_default_action();
+
+        assert_eq!(b.asked.get(), 1);
+    }
+
+    #[test]
+    fn the_panel_button_opens_the_dialog_and_the_keys_work_after_the_panel_goes() {
+        let fx = sign_in_fixture();
+        connect_navigate_sidebar(&fx.f.window, &fx.f.state);
+        let remote = add_account(&fx.f);
+        let window = &fx.f.window;
+        let status = |error| {
+            let update = UiUpdate::FreshRssStatus { source_id: remote.source, error };
+            apply_update_to_window(&mut fx.f.state.borrow_mut(), update, window);
+            i_slint_backend_testing::mock_elapsed_time(20);
+        };
+        let activate = |active| {
+            window.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(active));
+            i_slint_backend_testing::mock_elapsed_time(20);
+        };
+        activate(true);
+        status(Some(FreshRssError::SignInRefused));
+        find_by_id(window, "PaneHeader::root").mock_single_click(PointerEventButton::Left);
+        assert!(window.get_pane_scope_focused());
+
+        click(&Element::find_by_element_id(window, "MessageBlock::button").next().unwrap());
+        let dialog = fx.password_dialog();
+        activate(false);
+        dialog.invoke_cancelled();
+        activate(true);
+        assert!(window.get_pane_scope_focused());
+        status(None);
+        press_key(window, "j");
+
+        assert_ne!(fx.f.state.borrow().selected, Selection::None);
+    }
+
+    #[test]
+    fn in_a_sidebar_of_180_pixels_the_panel_wraps_its_text_and_cuts_nothing() {
+        let b = blocked_fixture();
+        b.status(Some(FreshRssError::NotFreshRss));
+        let detail = || {
+            Element::find_by_element_id(b.window(), "MessageBlock::detail-text")
+                .find(|e| e.accessible_label().is_some_and(|l| !l.is_empty()))
+                .unwrap()
+        };
+        b.window().set_sidebar_width(400.0);
+        i_slint_backend_testing::mock_elapsed_time(20);
+        let wide = detail().size().height;
+
+        b.window().set_sidebar_width(180.0);
+        i_slint_backend_testing::mock_elapsed_time(20);
+
+        let text = detail();
+        assert!(text.size().height > wide, "more lines at 180 pixels: {} and {wide}", text.size().height);
+        let panel = b.panel().unwrap();
+        let bottom = text.absolute_position().y + text.size().height;
+        assert!(bottom <= panel.absolute_position().y + panel.size().height - 2.0);
+        assert!(text.absolute_position().x + text.size().width <= panel.absolute_position().x + 180.0);
+    }
+
+    // ── Remove Source with pending marks ─────────────────────────────────────
+
+    const CONFIRM_TEXT: &str =
+        "Its feeds, its folders and their articles are removed with it. This removes it from R2S2 only.";
+    const SENDING_TEXT: &str = "R2S2 stops after 10 seconds at most. Cancel keeps the source.";
+
+    /// The articles "r1" and "r2" of the account of `synced_fixture`, with the server ids 101 and 102.
+    struct RemovalFixture {
+        f: MenuFixture,
+        remote: Remote,
+        database: tempfile::TempDir,
+        removal: Rc<AccountRemoval>,
+        commands: tmpsc::UnboundedReceiver<AccountCommand>,
+        /// The reply channel of the commands, until a test reads it.
+        replies: Option<tmpsc::UnboundedReceiver<MarksSent>>,
+        /// The `CancelSend` commands that `sent` has read.
+        cancels: usize,
+        sync_commands: tmpsc::UnboundedReceiver<SyncCommand>,
+    }
+
+    fn removal_fixture() -> RemovalFixture {
+        let (mut f, remote, database) = synced_fixture();
+        let (tx, commands) = tmpsc::unbounded_channel();
+        let (tx_sent, replies) = tmpsc::unbounded_channel();
+        let removal = AccountRemoval::new(tx, tx_sent);
+        f.removal = connect_removal(&f.window, &f.state, &removal);
+        let (tx_sync, sync_commands) = tmpsc::unbounded_channel();
+        f.state.borrow_mut().tx_cmd = tx_sync;
+        let replies = Some(replies);
+        let r = RemovalFixture { f, remote, database, removal, commands, replies, cancels: 0, sync_commands };
+        r.sql("UPDATE articles SET remote_id = CASE guid WHEN 'r1' THEN 101 ELSE 102 END");
+        r
+    }
+
+    impl RemovalFixture {
+        fn sql(&self, statements: &str) {
+            let path = self.database.path().join("test.db");
+            rusqlite::Connection::open(path).unwrap().execute_batch(statements).unwrap();
+        }
+
+        fn mark_read(&self, guid: &str) {
+            self.sql(&format!("UPDATE articles SET is_read = 1, read_pending = 1 WHERE guid = '{guid}'"));
+        }
+
+        fn star(&self, guid: &str) {
+            self.sql(&format!("UPDATE articles SET is_starred = 1, star_pending = 1 WHERE guid = '{guid}'"));
+        }
+
+        fn open(&self) -> RemoveAccountDialog {
+            self.f.window.invoke_remove_source(self.remote.source as i32);
+            let dialog = self.removal.open.borrow().as_ref().expect("the dialog opens").dialog.clone_strong();
+            active(&dialog);
+            dialog
+        }
+
+        /// The requests since the last call: generation, change and server ids.
+        fn sent(&mut self) -> Vec<(u64, Mark, Vec<i64>)> {
+            let mut sent = Vec::new();
+            while let Ok(command) = self.commands.try_recv() {
+                match command {
+                    AccountCommand::SendMarks { generation, mark, remote_ids, .. } => {
+                        sent.push((generation, mark, remote_ids));
+                    }
+                    AccountCommand::CancelSend => self.cancels += 1,
+                    AccountCommand::SignIn { .. } | AccountCommand::Cancel => panic!("a sign-in command"),
+                }
+            }
+            sent
+        }
+
+        /// The one request since the last call.
+        fn request(&mut self) -> (u64, Mark, Vec<i64>) {
+            let mut sent = self.sent();
+            assert_eq!(sent.len(), 1, "one request");
+            sent.remove(0)
+        }
+
+        fn answer(&self, generation: u64, result: Result<(), FreshRssError>) {
+            self.removal.apply_sent(&self.f.state, &self.f.window, MarksSent { generation, result });
+        }
+
+        /// The FreshRSS syncs that were asked for since the last call.
+        fn syncs(&mut self) -> usize {
+            std::iter::from_fn(|| self.sync_commands.try_recv().ok())
+                .filter(|command| matches!(command, SyncCommand::SyncFreshRss))
+                .count()
+        }
+
+        fn has_source(&self) -> bool {
+            self.f.state.borrow().account().is_some()
+        }
+
+        fn pending(&self) -> usize {
+            self.f.state.borrow().store.pending_marks().unwrap().len()
+        }
+
+        fn removing(&self) -> bool {
+            let path = self.database.path().join("test.db");
+            let connection = rusqlite::Connection::open(path).unwrap();
+            connection.query_row("SELECT removing FROM freshrss_accounts", [], |r| r.get(0)).unwrap()
+        }
+    }
+
+    fn press_button(dialog: &RemoveAccountDialog, label: &str) {
+        element(dialog, AccessibleRole::Button, label).invoke_accessible_default_action();
+    }
+
+    fn has_text(dialog: &RemoveAccountDialog, text: &str) -> bool {
+        labels_of(dialog).iter().any(|l| l == text)
+    }
+
+    fn buttons_of(dialog: &RemoveAccountDialog) -> Vec<String> {
+        ElementQuery::from_root(dialog)
+            .match_predicate(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .find_all()
+            .iter()
+            .filter_map(|e| e.accessible_label())
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn the_confirmation_counts_the_pending_marks() {
+        let lines = [
+            None,
+            Some("1 mark is not sent yet. R2S2 tries to send it first. If it cannot, the mark is lost."),
+            Some("3 marks are not sent yet. R2S2 tries to send them first. Marks that it cannot send are lost."),
+        ];
+        for (line, marks) in lines.into_iter().zip([0, 1, 3]) {
+            let r = removal_fixture();
+            if marks > 0 {
+                r.mark_read("r1");
+            }
+            if marks > 1 {
+                r.star("r1");
+                r.mark_read("r2");
+            }
+
+            let dialog = r.open();
+
+            assert!(has_text(&dialog, "Remove the source “FreshRSS”?"));
+            assert!(has_text(&dialog, "Its feeds, its folders and their articles are removed with it. 1 starred article goes with it. This removes it from R2S2 only.") == (marks > 1));
+            assert!(has_text(&dialog, CONFIRM_TEXT) == (marks <= 1));
+            assert_eq!(labels_of(&dialog).iter().find(|l| l.contains("not sent yet")).map(String::as_str), line);
+            assert_eq!(buttons_of(&dialog), ["Cancel", "Remove"]);
+            assert!(dialog.get_dismiss_has_focus());
+        }
+    }
+
+    type Dismiss = fn(&RemovalFixture, &RemoveAccountDialog);
+
+    /// Each way to leave the dialog while it confirms or sends.
+    fn ways_out() -> [(&'static str, Dismiss); 6] {
+        [
+            ("Cancel", |_, d| press_button(d, "Cancel")),
+            ("Enter", |_, d| press(d, slint::platform::Key::Return)),
+            ("Escape", |_, d| press(d, slint::platform::Key::Escape)),
+            ("close", |_, d| d.window().dispatch_event(slint::platform::WindowEvent::CloseRequested)),
+            ("Quit", |r, _| {
+                connect_quit(&r.f.window, &r.f.state, &r.removal);
+                r.f.window.invoke_quit();
+            }),
+            ("main window close", |r, _| {
+                connect_close(&r.f.window, &r.f.state, &r.removal);
+                r.f.window.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
+            }),
+        ]
+    }
+
+    #[test]
+    fn each_way_out_of_the_confirmation_keeps_the_source_and_ends_the_removal() {
+        for (name, leave) in ways_out() {
+            let mut r = removal_fixture();
+            r.mark_read("r1");
+            let dialog = r.open();
+            assert!(r.removing(), "{name}: set when the confirmation opens");
+
+            leave(&r, &dialog);
+
+            assert!(!dialog.window().is_visible(), "{name}");
+            assert!(r.removal.open.borrow().is_none(), "{name}");
+            assert!(r.has_source() && !r.removing(), "{name}");
+            assert_eq!((r.pending(), r.sent().len(), r.cancels), (1, 0, 0), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_removal_of_a_feed_replaces_the_confirmation_and_ends_it() {
+        let r = removal_fixture();
+        let dialog = r.open();
+        let feed = r.f.state.borrow().store.insert_feed("https://a.example/feed", None).unwrap();
+        r.f.state.borrow_mut().reload_sidebar();
+
+        r.f.window.invoke_remove_feed(feed as i32);
+
+        assert!(!dialog.window().is_visible());
+        assert!(r.removal.open.borrow().is_none());
+        assert!(r.f.removal.borrow().is_some());
+        assert!(!r.removing());
+
+        let second = r.open();
+        assert!(second.window().is_visible());
+        assert!(r.f.removal.borrow().is_none(), "the feed dialog goes");
+    }
+
+    #[test]
+    fn a_start_of_the_app_ends_a_removal_that_stayed_open() {
+        let r = removal_fixture();
+        r.open();
+        assert!(r.removing());
+
+        open_store(&r.database.path().join("test.db")).unwrap();
+
+        assert!(!r.removing());
+    }
+
+    #[test]
+    fn remove_with_no_pending_mark_deletes_at_once() {
+        let mut r = removal_fixture();
+        let dialog = r.open();
+
+        press_button(&dialog, "Remove");
+
+        assert!(!r.has_source());
+        assert!(!dialog.window().is_visible());
+        assert!(r.removal.open.borrow().is_none());
+        assert_eq!((r.sent().len(), r.cancels), (0, 0));
+        assert!(r.f.window.get_add_account_action().enabled);
+    }
+
+    #[test]
+    fn remove_checks_the_marks_again_and_sends_them_before_the_delete() {
+        let mut r = removal_fixture();
+        let dialog = r.open();
+        r.mark_read("r1");
+        r.mark_read("r2");
+        r.star("r2");
+
+        press_button(&dialog, "Remove");
+
+        let (generation, mark, ids) = r.request();
+        assert_eq!((mark, ids), (Mark::Read(true), vec![101, 102]));
+        assert!(r.has_source() && r.removing());
+        assert!(dialog.window().is_visible());
+        assert!(has_text(&dialog, SENDING_TEXT) && has_text(&dialog, "Sending 3 marks…"));
+        let progress = element(&dialog, AccessibleRole::Text, "Sending 3 marks…");
+        assert_eq!(progress.accessible_live_region(), Some(i_slint_backend_testing::AccessibleLiveness::Polite));
+        assert!(!has_text(&dialog, CONFIRM_TEXT));
+        assert_eq!(buttons_of(&dialog), ["Cancel"]);
+        assert!(dialog.get_dismiss_has_focus());
+
+        r.answer(generation, Ok(()));
+        let (generation, mark, ids) = r.request();
+        assert_eq!((mark, ids), (Mark::Starred(true), vec![102]));
+        assert!(has_text(&dialog, "Sending 3 marks…"));
+        assert!(r.has_source());
+        assert_eq!(r.pending(), 1);
+
+        r.answer(generation, Ok(()));
+        assert!(!r.has_source());
+        assert!(!dialog.window().is_visible());
+        assert!(r.removal.open.borrow().is_none());
+        assert!(!r.f.state.borrow().removal_sending);
+        assert_eq!(r.sent().len(), 0);
+    }
+
+    #[test]
+    fn an_answer_on_the_reply_channel_of_a_request_reaches_the_dialog() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let Ok(AccountCommand::SendMarks { generation, reply, .. }) = r.commands.try_recv() else {
+            panic!("no request");
+        };
+        let answers = r.replies.take().unwrap();
+        let mut pump = std::pin::pin!(connect_marks_sent(&r.f.window, &r.f.state, &r.removal, answers));
+
+        // The test fails below when no one listens.
+        reply.send(MarksSent { generation, result: Ok(()) }).ok();
+        let polled = pump.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+
+        assert!(polled.is_pending());
+        assert!(!r.has_source());
+        assert!(!dialog.window().is_visible());
+    }
+
+    #[test]
+    fn a_mark_made_during_the_send_goes_out_before_the_delete() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        assert!(has_text(&dialog, "Sending 1 mark…"));
+        r.mark_read("r2");
+
+        r.answer(generation, Ok(()));
+
+        assert!(r.has_source());
+        let (generation, mark, ids) = r.request();
+        assert_eq!((mark, ids), (Mark::Read(true), vec![102]));
+        assert!(has_text(&dialog, "Sending 1 more mark…"));
+        r.answer(generation, Ok(()));
+        assert!(!r.has_source());
+    }
+
+    #[test]
+    fn the_progress_counts_the_later_marks_once_the_first_ones_are_sent() {
+        let keys = |ids: &[i64]| ids.iter().map(|&id| (id, false)).collect::<HashSet<MarkKey>>();
+        let send = MarkSend { first: keys(&[1, 2]), seen: keys(&[1, 2]), sent: keys(&[1]), batch: None };
+        assert_eq!(send.progress(&keys(&[2, 3])), "Sending 2 marks…");
+        assert_eq!(send.progress(&keys(&[3, 4])), "Sending 2 more marks…");
+        assert_eq!(send.progress(&keys(&[1])), "Sending 1 more mark…", "a sent mark that changed again");
+    }
+
+    #[test]
+    fn each_way_out_of_the_send_keeps_the_source_and_the_unsent_marks() {
+        for (name, leave) in ways_out() {
+            let mut r = removal_fixture();
+            r.mark_read("r1");
+            r.star("r2");
+            let dialog = r.open();
+            press_button(&dialog, "Remove");
+            let (generation, ..) = r.request();
+            r.answer(generation, Ok(()));
+            let (generation, ..) = r.request();
+
+            leave(&r, &dialog);
+
+            assert!(!dialog.window().is_visible(), "{name}");
+            assert!(r.has_source() && !r.removing(), "{name}");
+            assert_eq!(r.pending(), 1, "{name}: the sent mark stays sent");
+            assert!(!r.f.state.borrow().removal_sending, "{name}");
+            assert_eq!((r.sent().len(), r.cancels), (0, 1), "{name}");
+            r.answer(generation, Ok(()));
+            i_slint_backend_testing::mock_elapsed_time(20_000);
+            assert!(r.has_source(), "{name}: a late answer and the time limit do nothing");
+            assert_eq!(r.pending(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_running_send_disables_the_removals_and_keeps_its_dialog() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let local = r.f.state.borrow().store.insert_feed("https://a.example/feed", None).unwrap();
+        r.f.state.borrow_mut().reload_sidebar();
+        connect_selection(&r.f.window, &r.f.state);
+        r.f.window.invoke_feed_selected(local as i32);
+        assert!(r.f.window.get_remove_feed_action().enabled);
+        let dialog = r.open();
+
+        press_button(&dialog, "Remove");
+        r.request();
+
+        assert!(!r.f.window.get_remove_feed_action().enabled);
+        r.f.window.invoke_source_selected(r.remote.source as i32);
+        assert!(!r.f.window.get_remove_source_action().enabled);
+        r.f.window.invoke_remove_feed(local as i32);
+        r.f.window.invoke_remove_source(r.remote.source as i32);
+        assert!(r.f.removal.borrow().is_none(), "no second dialog");
+        assert!(dialog.window().is_visible() && has_text(&dialog, "Sending 1 mark…"));
+        assert_eq!((r.sent().len(), r.cancels), (0, 0));
+
+        press_button(&dialog, "Cancel");
+        assert!(r.f.window.get_remove_source_action().enabled);
+    }
+
+    #[test]
+    fn the_context_menus_disable_the_removals_while_a_send_runs() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let second = second_source(&s);
+        s.reload_sidebar();
+        let fixture = context_fixture(s);
+        fixture.state.borrow_mut().removal_sending = true;
+        ui_state::refresh(&fixture.window, &fixture.state.borrow());
+
+        open_feed_menu(&fixture, w.a);
+        assert_eq!(
+            open_menu_entries(&fixture.window),
+            [("Remove Feed".to_string(), false), ("Move to Folder".to_string(), true)]
+        );
+        crate::ui_test::close_menu(&fixture.window);
+        let row = fixture.state.borrow().sidebar_row(SidebarKind::Source, second as i32, second as i32).unwrap();
+        feed_row_area(&fixture.window, row).mock_single_click(slint::platform::PointerEventButton::Right);
+        assert_eq!(open_menu_entries(&fixture.window), [("Remove Source".to_string(), false)]);
+    }
+
+    const REMOVED: &str = "The source is removed from R2S2. The server keeps the old state of these articles.";
+    const REMOVED_ONE: &str = "The source is removed from R2S2. The server keeps the old state of this article.";
+
+    /// A dialog that shows the failure of a send of two marks, with one of them taken.
+    fn failed_send(error: FreshRssError) -> (RemovalFixture, RemoveAccountDialog) {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        r.star("r2");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.answer(generation, Ok(()));
+        let (generation, ..) = r.request();
+        r.answer(generation, Err(error));
+        (r, dialog)
+    }
+
+    #[test]
+    fn a_failed_send_removes_the_source_and_says_why() {
+        use FreshRssError::*;
+        for (error, cause) in [
+            (SignInRefused, "The server refused the sign-in."),
+            (Unreachable, "R2S2 could not reach the server."),
+            (ServerStatus(503), "The server answered with error 503."),
+            (NotFreshRss, "The server did not answer as FreshRSS."),
+            (Certificate, "R2S2 cannot trust the certificate of the server."),
+        ] {
+            let (mut r, dialog) = failed_send(error);
+
+            assert!(!r.has_source(), "{cause}");
+            assert!(dialog.window().is_visible(), "{cause}");
+            for text in ["1 of 2 marks was not sent", cause, REMOVED_ONE] {
+                assert!(has_text(&dialog, text), "no {text:?} in {:?}", labels_of(&dialog));
+            }
+            assert!(!has_text(&dialog, SENDING_TEXT), "{cause}");
+            assert_eq!(buttons_of(&dialog), ["Done"], "{cause}");
+            assert!(dialog.get_dismiss_has_focus(), "{cause}");
+            assert!(!r.f.state.borrow().removal_sending, "{cause}");
+            assert_eq!((r.sent().len(), r.cancels), (0, 1), "{cause}");
+        }
+    }
+
+    #[test]
+    fn a_send_with_no_mark_taken_counts_all_its_marks() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        r.mark_read("r2");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.star("r1");
+
+        r.answer(generation, Err(FreshRssError::Unreachable));
+
+        assert!(has_text(&dialog, "3 marks were not sent"), "{:?}", labels_of(&dialog));
+        assert!(has_text(&dialog, REMOVED));
+    }
+
+    type Leave = fn(&RemoveAccountDialog);
+
+    #[test]
+    fn done_enter_escape_and_close_end_a_failed_send() {
+        let ways: [(&str, Leave); 4] = [
+            ("Done", |d| press_button(d, "Done")),
+            ("Enter", |d| press(d, slint::platform::Key::Return)),
+            ("Escape", |d| press(d, slint::platform::Key::Escape)),
+            ("close", |d| d.window().dispatch_event(slint::platform::WindowEvent::CloseRequested)),
+        ];
+        for (name, leave) in ways {
+            let (r, dialog) = failed_send(FreshRssError::Unreachable);
+
+            leave(&dialog);
+
+            assert!(!dialog.window().is_visible(), "{name}");
+            assert!(r.removal.open.borrow().is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_failed_report_gives_its_whole_text_to_the_button_that_has_the_focus() {
+        let (_r, dialog) = failed_send(FreshRssError::Unreachable);
+
+        let done = element(&dialog, AccessibleRole::Button, "Done");
+
+        assert_eq!(
+            done.accessible_description().unwrap_or_default(),
+            format!("1 of 2 marks was not sent. R2S2 could not reach the server. {REMOVED_ONE}")
+        );
+    }
+
+    #[test]
+    fn another_removal_leaves_the_report_of_a_failed_send_open() {
+        let (r, report) = failed_send(FreshRssError::Unreachable);
+        let local = r.f.state.borrow().store.insert_feed("https://a.example/feed", None).unwrap();
+        r.f.state.borrow_mut().reload_sidebar();
+
+        r.f.window.invoke_remove_feed(local as i32);
+
+        assert!(report.window().is_visible());
+        let feed_dialog = r.f.removal.borrow().as_ref().expect("the feed dialog opens").clone_strong();
+
+        add_account(&r.f);
+        let source = r.f.state.borrow().account().unwrap().source_id;
+        r.f.window.invoke_remove_source(source as i32);
+        let next = r.removal.open.borrow().as_ref().expect("the dialog opens").dialog.clone_strong();
+        assert!(report.window().is_visible() && !feed_dialog.window().is_visible());
+
+        press_button(&report, "Done");
+
+        assert!(!report.window().is_visible());
+        assert!(next.window().is_visible());
+    }
+
+    #[test]
+    fn quit_and_a_main_window_close_end_the_report_of_a_failed_send() {
+        for (name, leave) in ways_out().into_iter().filter(|(name, _)| ["Quit", "main window close"].contains(name)) {
+            let (r, report) = failed_send(FreshRssError::Unreachable);
+
+            leave(&r, &report);
+
+            assert!(!report.window().is_visible(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_main_window_close_ends_each_report_of_a_failed_send() {
+        let (mut r, first) = failed_send(FreshRssError::Unreachable);
+        add_account(&r.f);
+        r.sql("UPDATE articles SET remote_id = 201, is_read = 1, read_pending = 1 WHERE guid = 'r1'");
+        let source = r.f.state.borrow().account().unwrap().source_id;
+        r.f.window.invoke_remove_source(source as i32);
+        let second = r.removal.open.borrow().as_ref().expect("the dialog opens").dialog.clone_strong();
+        press_button(&second, "Remove");
+        let (generation, ..) = r.request();
+        r.answer(generation, Err(FreshRssError::Unreachable));
+        assert!(first.window().is_visible() && second.window().is_visible());
+
+        connect_close(&r.f.window, &r.f.state, &r.removal);
+        r.f.window.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
+
+        assert!(!first.window().is_visible() && !second.window().is_visible());
+    }
+
+    const NO_DELETE: &str = "CREATE TRIGGER fail BEFORE DELETE ON sources BEGIN SELECT RAISE(ABORT, 'no'); END";
+
+    #[test]
+    fn a_remove_with_no_mark_that_cannot_delete_keeps_the_source() {
+        let mut r = removal_fixture();
+        let dialog = r.open();
+        r.sql(NO_DELETE);
+
+        press_button(&dialog, "Remove");
+
+        assert!(r.has_source() && !r.removing());
+        assert!(!dialog.window().is_visible());
+        assert_eq!((r.sent().len(), r.cancels, r.syncs()), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_good_send_that_cannot_delete_keeps_the_source_and_asks_for_a_sync() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.sql(NO_DELETE);
+
+        r.answer(generation, Ok(()));
+
+        assert!(r.has_source() && !r.removing());
+        assert!(!dialog.window().is_visible());
+        assert!(!r.f.state.borrow().removal_sending);
+        assert_eq!((r.pending(), r.sent().len(), r.cancels, r.syncs()), (0, 0, 1, 1));
+    }
+
+    #[test]
+    fn a_send_that_cannot_clear_a_taken_mark_keeps_the_source() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.sql("CREATE TRIGGER fail BEFORE UPDATE OF read_pending ON articles BEGIN SELECT RAISE(ABORT, 'no'); END");
+
+        r.answer(generation, Ok(()));
+
+        assert!(r.has_source() && !r.removing());
+        assert!(!dialog.window().is_visible());
+        assert!(!r.f.state.borrow().removal_sending);
+        assert_eq!((r.pending(), r.sent().len(), r.cancels), (1, 0, 1));
+    }
+
+    #[test]
+    fn a_failed_send_that_cannot_delete_keeps_the_source() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.sql(NO_DELETE);
+
+        r.answer(generation, Err(FreshRssError::Unreachable));
+
+        assert!(r.has_source() && !r.removing());
+        assert!(!dialog.window().is_visible());
+        assert!(r.removal.reports.borrow().is_empty());
+        assert!(!r.f.state.borrow().removal_sending);
+        assert_eq!((r.pending(), r.sent().len(), r.cancels), (1, 0, 1));
+    }
+
+    #[test]
+    fn a_failed_send_with_no_mark_left_closes_as_a_good_one() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        // As a sync does that sent the mark first.
+        r.sql("UPDATE articles SET read_pending = 0");
+
+        r.answer(generation, Err(FreshRssError::Unreachable));
+
+        assert!(!r.has_source());
+        assert!(!dialog.window().is_visible());
+        assert!(r.removal.open.borrow().is_none() && r.removal.reports.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_whole_send_stops_after_10_seconds() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        r.star("r2");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        i_slint_backend_testing::mock_elapsed_time(6_000);
+        r.answer(generation, Ok(()));
+        let (generation, ..) = r.request();
+
+        i_slint_backend_testing::mock_elapsed_time(3_900);
+        assert!(r.has_source(), "9.9 seconds after the start");
+        i_slint_backend_testing::mock_elapsed_time(100);
+
+        assert!(!r.has_source());
+        assert!(has_text(&dialog, "1 of 2 marks was not sent"), "{:?}", labels_of(&dialog));
+        assert!(has_text(&dialog, "The send did not finish in 10 seconds."));
+        assert_eq!(buttons_of(&dialog), ["Done"]);
+        assert_eq!((r.sent().len(), r.cancels), (0, 1));
+        r.answer(generation, Ok(()));
+        assert!(has_text(&dialog, "The send did not finish in 10 seconds."));
+    }
+
+    #[test]
+    fn remove_from_the_keyboard_leaves_the_focus_on_cancel() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press(&dialog, slint::platform::Key::Tab);
+        assert!(!dialog.get_dismiss_has_focus(), "Tab moves to Remove");
+
+        press(&dialog, slint::platform::Key::Return);
+
+        r.request();
+        assert!(dialog.get_dismiss_has_focus());
+        press(&dialog, slint::platform::Key::Escape);
+        assert!(!dialog.window().is_visible());
+    }
+
+    #[test]
+    fn an_answer_to_an_earlier_send_does_not_count_for_the_next_one() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let first = r.open();
+        press_button(&first, "Remove");
+        let (earlier, ..) = r.request();
+        press_button(&first, "Cancel");
+        let second = r.open();
+        press_button(&second, "Remove");
+        r.request();
+
+        r.answer(earlier, Ok(()));
+
+        assert!(r.has_source());
+        assert_eq!(r.pending(), 1);
+        assert_eq!(r.sent().len(), 0);
+    }
+
+    #[test]
+    fn a_send_that_cannot_read_the_marks_that_are_left_keeps_the_source() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        r.sql("ALTER TABLE articles RENAME COLUMN read_pending TO unreadable");
+
+        r.answer(generation, Err(FreshRssError::Unreachable));
+
+        r.sql("ALTER TABLE articles RENAME COLUMN unreadable TO read_pending");
+        assert!(r.has_source() && !r.removing());
+        assert_eq!(r.pending(), 1);
+        assert!(!dialog.window().is_visible());
+        assert!(!r.f.state.borrow().removal_sending);
+        assert_eq!((r.sent().len(), r.cancels), (0, 1));
+    }
+
+    #[test]
+    fn a_stopped_send_that_had_marks_taken_asks_for_a_freshrss_sync() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        r.star("r2");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        r.request();
+        press_button(&dialog, "Cancel");
+        assert_eq!(r.syncs(), 0, "no mark was taken");
+
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.sent().pop().expect("a request");
+        r.answer(generation, Ok(()));
+        assert_eq!(r.syncs(), 0, "not while it sends");
+        press_button(&dialog, "Cancel");
+        assert_eq!(r.syncs(), 1);
+    }
+
+    #[test]
+    fn a_send_that_removes_the_source_asks_for_no_sync() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        let dialog = r.open();
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+
+        r.answer(generation, Ok(()));
+
+        assert!(!r.has_source());
+        assert_eq!(r.syncs(), 0);
+    }
+
+    #[test]
+    fn a_batch_of_the_send_does_not_cancel_a_drag_in_the_sidebar() {
+        let mut r = removal_fixture();
+        r.mark_read("r1");
+        r.star("r2");
+        let local = r.f.state.borrow().store.insert_feed("https://a.example/feed", None).unwrap();
+        r.f.state.borrow_mut().reload_sidebar();
+        r.f.window.set_feed_items(ModelRc::from(r.f.state.borrow().feed_model.clone()));
+        ui_state::refresh(&r.f.window, &r.f.state.borrow());
+        let dialog = r.open();
+        let row = row_of_feed(&r.f.state.borrow(), local);
+        let (x, y) = row_point(&r.f.window, row);
+        crate::ui_test::start_drag(&r.f.window, x, y);
+        assert_eq!(dragged_feed(&r.f.window), local as i32);
+
+        press_button(&dialog, "Remove");
+        let (generation, ..) = r.request();
+        assert_eq!(dragged_feed(&r.f.window), local as i32, "after Remove");
+        r.answer(generation, Ok(()));
+        r.request();
+
+        assert_eq!(dragged_feed(&r.f.window), local as i32, "after a batch");
+    }
+
+    #[test]
+    fn the_heading_of_a_failed_send_counts_the_marks_that_are_left() {
+        assert_eq!(failed_heading(3, 3), "3 marks were not sent");
+        assert_eq!(failed_heading(2, 3), "2 of 3 marks were not sent");
+        assert_eq!(failed_heading(1, 3), "1 of 3 marks was not sent");
+        assert_eq!(failed_heading(1, 1), "1 mark was not sent");
     }
 }

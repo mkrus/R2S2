@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head>
+    <title>R2S2 probe feeds</title>
+  </head>
+  <body>
+    <outline text="Probe folder">
+      <outline type="rss" text="Query with an ampersand" xmlUrl="https://hnrss.org/newest?points=100&amp;count=20"/>
+      <outline type="rss" text="Permanent redirect" xmlUrl="https://www.github.com/slint-ui/slint/releases.atom"/>
+      <outline type="rss" text="Plain http" xmlUrl="http://xkcd.com/rss.xml"/>
+      <outline type="rss" text="Trailing slash" xmlUrl="https://wordpress.org/news/feed/"/>
+    </outline>
+    <outline type="rss" text="No folder" xmlUrl="https://blog.rust-lang.org/feed.xml"/>
+  </body>
+</opml>

@@ -112,6 +112,9 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_refresh_all_action(window_action(a.refresh_all));
     window.set_refresh_feed_action(window_action(a.refresh_feed));
     window.set_unread_filter_action(window_action(a.toggle_unread_filter));
+    window.set_export_opml_action(window_action(a.export_opml));
+    window.set_add_account_action(window_action(a.add_account));
+    window.set_enter_password_action(window_action(a.enter_password));
     let t = &ui.tooltips;
     window.set_toolbar_tips(ToolbarTips {
         refresh_all: tip_text(&t.refresh_all),
@@ -160,6 +163,8 @@ pub fn refresh(window: &AppWindow, state: &AppState) {
     window.set_article_is_read(read);
     window.set_last_unread_row(state.last_unread_row());
     window.set_article_feed_name(state.open_feed_name().into());
+    window.set_sync_message(state.sync_message());
+    window.set_removal_sending(state.removal_sending);
 }
 
 #[cfg(test)]
@@ -193,6 +198,10 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
+            removal_sending: false,
         };
         apply(&window, &ui(inputs.clone()));
         assert!(window.get_sync_running());
@@ -219,6 +228,10 @@ mod tests {
                 article_link_ok: false,
                 open_unread_below: false,
                 open_feed_unread: false,
+                local_has_feed: false,
+                has_account: false,
+                selection_in_freshrss: false,
+                removal_sending: false,
             }),
         );
 
@@ -248,6 +261,10 @@ mod tests {
             article_link_ok: false,
             open_unread_below,
             open_feed_unread: false,
+            local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -272,6 +289,10 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         apply(&window, &ui(inputs(Some(3))));
@@ -296,6 +317,10 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread,
+            local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -320,6 +345,10 @@ mod tests {
             article_link_ok,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         apply(&window, &ui(inputs(true)));
@@ -344,6 +373,10 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
+            removal_sending: false,
         };
         assert!(!window.get_unread_only());
 
@@ -391,6 +424,10 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         assert_eq!(
@@ -418,6 +455,10 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
+            removal_sending: false,
         };
 
         apply(&window, &ui(inputs));

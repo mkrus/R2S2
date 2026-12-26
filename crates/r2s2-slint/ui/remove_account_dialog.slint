@@ -1,0 +1,109 @@
+import { Button, Palette, Spinner } from "std-widgets.slint";
+import { EscapeScope } from "common.slint";
+import { FormText, Notice } from "account_forms.slint";
+
+export enum RemoveStep {
+    confirm,
+    sending,
+    failed,
+}
+
+// Remove Source on the FreshRSS source: the confirmation, the send of the pending marks, and a failed send.
+export component RemoveAccountDialog inherits Dialog {
+    title: "Remove Source";
+    // The height comes from the content.
+    min-width: 400px;
+    preferred-width: 400px;
+    // Dialog takes no padding from the style metrics.
+    padding: 16px;
+
+    callback remove();
+    // Cancel, Done or Escape.
+    callback dismissed();
+
+    in property <string> subject;
+    in property <string> detail;
+    // The line that counts the pending marks, empty with none.
+    in property <string> pending;
+    in property <string> progress;
+    in property <string> heading;
+    in property <string> cause;
+    in property <string> rest;
+    out property <RemoveStep> step;
+    out property <bool> dismiss-has-focus: dismiss-button.has-focus;
+
+    forward-focus: scope;
+
+    // The focus moves before the Remove button goes, so that Enter and Escape keep working.
+    public function show-step(step: RemoveStep) {
+        dismiss-button.focus();
+        root.step = step;
+    }
+
+    scope := EscapeScope {
+        forward-focus: dismiss-button;
+        escaped => {
+            root.dismissed();
+        }
+
+        VerticalLayout {
+            spacing: 10px;
+
+            FormText {
+                text: root.step == RemoveStep.failed ? root.heading : root.subject;
+                font-size: 14px;
+                font-weight: 700;
+            }
+            if root.step == RemoveStep.confirm : FormText {
+                text: root.detail;
+            }
+            if root.step == RemoveStep.confirm && root.pending != "" : Notice {
+                text: root.pending;
+            }
+            if root.step == RemoveStep.sending : FormText {
+                text: "R2S2 stops after 10 seconds at most. Cancel keeps the source.";
+            }
+            if root.step == RemoveStep.failed : Notice {
+                text: root.cause;
+            }
+            if root.step == RemoveStep.failed : FormText {
+                text: root.rest;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                padding-top: 4px;
+                if root.step == RemoveStep.sending : Spinner {
+                    indeterminate: true;
+                    width: 20px;
+                    height: 20px;
+                }
+                FormText {
+                    text: root.step == RemoveStep.sending ? root.progress : "";
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    accessible-role: AccessibleRole.text;
+                    accessible-live-region: polite;
+                }
+                // One button for Cancel and Done, so that it keeps the focus.
+                dismiss-button := Button {
+                    text: root.step == RemoveStep.failed ? "Done" : "Cancel";
+                    min-width: 80px;
+                    primary: root.step == RemoveStep.failed;
+                    // A screen reader reads the whole report with the button that has the focus.
+                    accessible-description: root.step == RemoveStep.failed
+                        ? "\{root.heading}. \{root.cause} \{root.rest}" : "";
+                    clicked => {
+                        root.dismissed();
+                    }
+                }
+                if root.step == RemoveStep.confirm : Button {
+                    text: "Remove";
+                    min-width: 80px;
+                    clicked => {
+                        root.remove();
+                    }
+                }
+            }
+        }
+    }
+}

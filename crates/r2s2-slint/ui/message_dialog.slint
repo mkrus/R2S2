@@ -1,0 +1,54 @@
+import { Button, Palette } from "std-widgets.slint";
+import { EscapeScope } from "common.slint";
+
+export component MessageDialog inherits Dialog {
+    title: "Export OPML";
+    preferred-width: 380px;
+    preferred-height: 150px;
+    min-width: 320px;
+
+    in property <string> heading;
+    in property <string> detail;
+    out property <bool> done-has-focus: done-button.has-focus;
+
+    forward-focus: done-scope;
+    // Dialog takes no padding from the style metrics.
+    padding: 20px;
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 8px;
+
+        Text {
+            text: root.heading;
+            font-size: 14px;
+            font-weight: 700;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+
+        Text {
+            text: root.detail;
+            font-size: 13px;
+            wrap: word-wrap;
+            color: Palette.foreground.with-alpha(85%);
+        }
+    }
+
+    done-scope := EscapeScope {
+        dialog-button-role: action;
+        forward-focus: done-button;
+        escaped => {
+            root.hide();
+        }
+
+        HorizontalLayout {
+            done-button := Button {
+                text: "Done";
+                clicked => {
+                    root.hide();
+                }
+            }
+        }
+    }
+}

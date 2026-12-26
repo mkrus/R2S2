@@ -21,12 +21,12 @@ Each gap below is known and open.
 - The splitter drag target is 5 pixels wide (`SplitterSize` in `crates/r2s2-slint/ui/splitter.slint`).
   WCAG 2.5.8 asks for 24 pixels.
   The keys and Reset Pane Widths are the other ways to set a width.
-
-## Add Feed
-
-- With a folder of a second source selected, or a feed in one, Add Feed saves the feed in the local source with the folder id of the other source.
-  The sidebar shows no row for it, and Add Feed selects nothing.
-  The app makes no second source.
+- The field borders of the FreshRSS sign-in dialogs are faint, and under the 3:1 of WCAG 1.4.11.
+  A drawing of the dialogs measured 1.11:1 in light and 1.48:1 in dark (`docs/design/freshrss/README.md`).
+  Each field has a visible label.
+- Large text is not supported, because the app uses fixed pixel sizes.
+- The "Enter API Password…" button under the sidebar list takes no keyboard focus.
+  The File menu item is the keyboard way.
 
 ## Appearance
 
@@ -190,7 +190,7 @@ Each gap below is known and open.
 
 ## Menus
 
-- On macOS, the menu bar shows only the app menu while the Add Feed, Rename Folder or Remove dialog has focus.
+- On macOS, the menu bar shows only the app menu while the Add Feed, Rename Folder, Remove, Remove Source, FreshRSS sign-in or failed-export dialog has focus.
   The app menu has the title "R2S2" in the bundle, and "r2s2" in the plain binary.
   Slint gives each window its own menu bar, and each dialog is a window with no `MenuBar`.
   A native macOS app keeps its menus while a dialog is open, and disables the items that do not apply.
@@ -216,6 +216,52 @@ Each gap below is known and open.
   The owner checked Copy Article URL into another app on macOS.
   No check ran on Linux.
 
+## FreshRSS source
+
+- The move of a Local feed to FreshRSS cannot be undone.
+  A wrong match of two feeds or two articles mixes them, and a copy of the database is the only way back.
+  The Add FreshRSS Account dialog does not say this.
+- A feed with another path or host moves only when its title is the same and it shares a unique article link.
+  Else it stays in Local, and when the server has articles it shows twice.
+- A server link that differs from the Local link does not match.
+  Both copies of the article stay, and the read state and star of the Local copy do not go to the server.
+  The same holds for a link that two articles of the feed share, and for an article with no link.
+- A server feed that shows in the FreshRSS source takes no Local feed later.
+  This holds for a feed that an account already stored before R2S2 moved Local feeds.
+  It also holds for an unclear match, and for an equal title with no shared link.
+  Remove Source and a new add of the account is the way to run the match again,
+  and it deletes the data of the source from R2S2.
+- Remove Source, an unsubscribe on the server and "hidden" on the server delete a moved feed with its old articles,
+  the starred ones too.
+  The old articles with no server copy exist nowhere else.
+- Each sync reads all articles of each server feed that a Local feed keeps hidden, to decide whether it can move.
+  It also reads all articles of a stored server feed that can block a move by the same title.
+  The first sync that moves feeds also reads all their server articles, of any age, so it can be large.
+- A new server feed with no article on the server does not show when a Local feed has its title, its URL or a near URL.
+  A near URL matches by rule 2 of the [URL rules](spec/main-window.md#refresh).
+  This also hides another feed that only has the same title, until the server has an article for it.
+  The app gives no sign of a feed that it hides.
+- A feed that changes its URL on the server to the URL of a Local feed keeps its old URL, and shows twice.
+- A feed that changes both its URL and its name between two syncs can lose its stored articles to another feed.
+  [docs/spec/freshrss.md](spec/freshrss.md#feeds-and-sources) names the two cases.
+- When the server numbers its feeds anew, two feeds with the same name may not keep their own articles.
+- While the server lists no feed, each sync fails, and the app keeps its feeds.
+  Subscribe to a feed on the server, or use Remove Source.
+- The app finds the folder for feeds with no folder by the name "Uncategorized".
+  A server that renames or translates that category gives a folder of that name.
+  Nobody checked this on a server.
+- A stored article is not fetched again, so a later change of its title or content does not arrive.
+- The server replaces some characters in titles with wide look-alikes.
+  The app restores `&`, `<` and `>` only.
+- A FreshRSS article can end with enclosures, such as a picture or an audio link, that a Local fetch does not show.
+- A failed send before Remove Source loses the pending marks.
+  Marks that you make during the send count against its 10 seconds.
+- When the database fails during a Remove Source, the dialog closes and the source stays, with only a log line.
+- With no feed in either source, the "No feeds yet" text can overlap the two source headers in a low window.
+  Nobody checked this on a screen.
+- The client was built from the answers and the source of one FreshRSS version, 1.31.1, with small test feeds.
+- No check of the FreshRSS account ran on Linux.
+
 ## macOS app
 
 - The signature is ad-hoc.
@@ -227,3 +273,10 @@ Each gap below is known and open.
 - No test sees a drawing that changed without a new `R2S2.icns`, because `iconutil` is a macOS tool.
 - The edge of the dark tile has a low contrast against a dark background.
   It is 1.90 to 1 at the top and 1.16 to 1 at the bottom (`docs/design/app-icon/README.md`).
+
+## FreshRSS server
+
+- The backups of the server stay on the same host.
+  A lost disk loses the server data.
+- The check for a newer FreshRSS version is manual.
+  The runbook asks for it once each month.

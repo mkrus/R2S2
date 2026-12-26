@@ -33,10 +33,23 @@ export struct FeedListItem {
     // The stored URL of a feed row, which the drag carries as text.
     // It is empty for the other rows.
     url: string,
+    // True for a row of the FreshRSS source: its header, folders and feeds.
+    remote: bool,
     // For a folder row and its feed rows: the index of the folder row, and the rows of the folder block.
     // The other rows have -1 and 0.
     block-start: int,
     block-len: int,
+}
+
+// Why the last FreshRSS sync failed.
+// Every text is empty after a sync that succeeded.
+export struct SyncMessage {
+    heading: string,
+    detail: string,
+    // The full sentence, for screen readers.
+    sentence: string,
+    // True when the panel has the button that signs in again.
+    sign-in: bool,
 }
 
 // Article row in the article list.

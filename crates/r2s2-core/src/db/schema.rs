@@ -21,6 +21,9 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
     if version < 4 {
         migrate_v4(conn)?;
     }
+    if version < 5 {
+        migrate_v5(conn)?;
+    }
 
     Ok(())
 }
@@ -189,6 +192,49 @@ fn migrate_v4(conn: &Connection) -> anyhow::Result<()> {
     tx.commit().context("commit v4")
 }
 
+/// Add the FreshRSS source, its account, and the server ids and pending marks.
+/// `sources` is built again, for the new kind and for `AUTOINCREMENT`,
+/// which keeps the id of a removed source from a later account.
+/// Each existing row keeps every value.
+fn migrate_v5(conn: &Connection) -> anyhow::Result<()> {
+    let tx = conn.unchecked_transaction().context("begin v5")?;
+    tx.execute_batch(
+        "
+        CREATE TABLE sources_v5 (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind     TEXT    NOT NULL CHECK (kind IN ('local', 'freshrss')),
+            name     TEXT    NOT NULL,
+            expanded INTEGER NOT NULL DEFAULT 1
+        );
+        INSERT INTO sources_v5 (id, kind, name, expanded)
+            SELECT id, kind, name, expanded FROM sources;
+        DROP TABLE sources;
+        ALTER TABLE sources_v5 RENAME TO sources;
+        CREATE UNIQUE INDEX idx_sources_one_freshrss ON sources(kind) WHERE kind = 'freshrss';
+
+        CREATE TABLE freshrss_accounts (
+            source_id  INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+            server_url TEXT    NOT NULL,
+            username   TEXT    NOT NULL,
+            auth_token TEXT    NOT NULL,
+            removing   INTEGER NOT NULL DEFAULT 0
+        );
+
+        ALTER TABLE feeds ADD COLUMN remote_id TEXT;
+
+        ALTER TABLE articles ADD COLUMN remote_id INTEGER;
+        ALTER TABLE articles ADD COLUMN read_pending INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE articles ADD COLUMN star_pending INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE articles ADD COLUMN move_unmatched INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX idx_articles_feed_remote ON articles(feed_id, remote_id);
+
+        PRAGMA user_version = 5;
+        ",
+    )
+    .context("migrate to v5: add the FreshRSS tables and columns")?;
+    tx.commit().context("commit v5")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,7 +397,7 @@ mod tests {
             Connection::open_in_memory().unwrap(),
         ] {
             run_migrations(&db).unwrap();
-            assert_eq!(version(&db), 4);
+            assert_eq!(version(&db), 5);
             assert_eq!(columns(&db, "sources"), ["id", "kind", "name", "expanded"]);
             assert!(!columns(&db, "feeds").iter().any(|c| c == "feedly_id"));
             assert!(
@@ -422,7 +468,7 @@ mod tests {
         let db = v3_with_feeds();
         let before = feed_values(&db);
         run_migrations(&db).unwrap();
-        assert_eq!(version(&db), 4);
+        assert_eq!(version(&db), 5);
         let cols = columns(&db, "feeds");
         assert!(cols.iter().any(|c| c == "icon"));
         assert!(cols.iter().any(|c| c == "icon_attempted_at"));
@@ -450,16 +496,109 @@ mod tests {
     }
 
     #[test]
-    fn a_second_run_changes_nothing_and_a_new_database_reaches_version_4() {
+    fn a_second_run_changes_nothing_and_a_new_database_reaches_version_5() {
         let db = v3_with_feeds();
         run_migrations(&db).unwrap();
         let before = feed_values(&db);
         run_migrations(&db).unwrap();
-        assert_eq!(version(&db), 4);
+        assert_eq!(version(&db), 5);
         assert_eq!(feed_values(&db), before);
         assert_eq!(columns(&db, "feeds").iter().filter(|c| *c == "icon").count(), 1);
 
         let fresh = open();
-        assert_eq!(version(&fresh), 4);
+        assert_eq!(version(&fresh), 5);
+    }
+
+    /// A version 4 database with a collapsed Local source, a folder, a feed with an icon and a marked article.
+    fn v4_with_data() -> Connection {
+        let db = v3_with_feeds();
+        migrate_v4(&db).unwrap();
+        db.execute_batch(
+            "
+            UPDATE sources SET expanded = 0, name = 'Mine';
+            UPDATE feeds SET icon = x'0102', icon_attempted_at = '2026-12-02T00:00:00+00:00' WHERE id = 100;
+            UPDATE articles SET is_read = 1, is_starred = 1, link = 'https://a.example/1', summary = 'S';
+            ",
+        )
+        .unwrap();
+        db
+    }
+
+    /// Every value of the version 4 columns, as text.
+    fn v4_values(db: &Connection) -> Vec<String> {
+        [
+            "SELECT quote(id) || quote(kind) || quote(name) || quote(expanded) FROM sources ORDER BY id",
+            "SELECT quote(id) || quote(name) || quote(position) || quote(source_id) FROM folders ORDER BY id",
+            "SELECT quote(id) || quote(folder_id) || quote(url) || quote(title) || quote(site_url) || quote(etag)
+                 || quote(last_modified) || quote(last_fetched_at) || quote(position) || quote(source_id)
+                 || quote(icon) || quote(icon_attempted_at) FROM feeds ORDER BY id",
+            "SELECT quote(id) || quote(feed_id) || quote(guid) || quote(title) || quote(link) || quote(summary)
+                 || quote(published_at) || quote(is_read) || quote(is_starred) FROM articles ORDER BY id",
+        ]
+        .iter()
+        .flat_map(|sql| {
+            let mut stmt = db.prepare(sql).unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn v5_keeps_every_value_and_the_new_columns_are_empty() {
+        let db = v4_with_data();
+        let before = v4_values(&db);
+        run_migrations(&db).unwrap();
+        assert_eq!(version(&db), 5);
+        assert_eq!(v4_values(&db), before);
+        let empty: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM articles JOIN feeds ON feeds.id = articles.feed_id
+                 WHERE articles.remote_id IS NULL AND feeds.remote_id IS NULL
+                   AND read_pending = 0 AND star_pending = 0 AND move_unmatched = 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(empty, 1);
+        run_migrations(&db).unwrap();
+        assert_eq!(v4_values(&db), before);
+    }
+
+    #[test]
+    fn a_failed_v5_leaves_version_4_and_the_old_tables() {
+        let db = v4_with_data();
+        // The column exists, so this ALTER fails after `sources` was built again.
+        db.execute_batch("ALTER TABLE articles ADD COLUMN move_unmatched INTEGER;")
+            .unwrap();
+        let before = v4_values(&db);
+        assert!(run_migrations(&db).is_err());
+        assert_eq!(version(&db), 4);
+        assert_eq!(v4_values(&db), before);
+        assert!(!columns(&db, "feeds").iter().any(|c| c == "remote_id"));
+        assert!(columns(&db, "freshrss_accounts").is_empty());
+        assert!(db.execute("INSERT INTO sources (kind, name) VALUES ('freshrss', 'F')", []).is_err());
+    }
+
+    #[test]
+    fn v5_allows_one_freshrss_source_and_never_reuses_an_id() {
+        let db = open();
+        let insert = |db: &Connection| db.execute("INSERT INTO sources (kind, name) VALUES ('freshrss', 'F')", []);
+        insert(&db).unwrap();
+        let first = db.last_insert_rowid();
+        assert!(insert(&db).is_err(), "a second FreshRSS source");
+        db.execute("DELETE FROM sources WHERE id = ?1", [first]).unwrap();
+        insert(&db).unwrap();
+        assert!(db.last_insert_rowid() > first, "the id of a removed source came back");
+    }
+
+    #[test]
+    fn no_column_of_the_account_holds_a_password() {
+        assert_eq!(
+            columns(&open(), "freshrss_accounts"),
+            ["source_id", "server_url", "username", "auth_token", "removing"]
+        );
     }
 }

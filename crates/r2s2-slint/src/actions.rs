@@ -20,6 +20,14 @@ pub struct ActionInputs {
     pub open_unread_below: bool,
     /// True when the open article has a feed with an unread article.
     pub open_feed_unread: bool,
+    /// True when the Local source has a feed.
+    pub local_has_feed: bool,
+    /// True while a FreshRSS account exists.
+    pub has_account: bool,
+    /// True when the selected feed, folder or source header is of the FreshRSS source.
+    pub selection_in_freshrss: bool,
+    /// True while the send before a Remove Source runs.
+    pub removal_sending: bool,
 }
 
 /// Whether an action can run, and why not.
@@ -64,6 +72,9 @@ pub struct Actions {
     pub refresh_all: ActionState,
     pub refresh_feed: ActionState,
     pub toggle_unread_filter: ActionState,
+    pub export_opml: ActionState,
+    pub add_account: ActionState,
+    pub enter_password: ActionState,
 }
 
 const SYNC_RUNNING: &str = "A sync is running.";
@@ -96,13 +107,17 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
         select_in_sidebar: ActionState::when(inputs.selected_article.is_some()),
         mark_feed_read: ActionState::when(inputs.open_feed_unread),
         copy_url: ActionState::when(inputs.article_link_ok),
-        remove_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
-        move_feed: ActionState::when(matches!(selection, Selection::Feed(_))),
+        // The server manages the feeds and folders of the FreshRSS source.
+        remove_feed: ActionState::when(
+            matches!(selection, Selection::Feed(_)) && !inputs.selection_in_freshrss && !inputs.removal_sending,
+        ),
+        move_feed: ActionState::when(matches!(selection, Selection::Feed(_)) && !inputs.selection_in_freshrss),
         rename_folder: ActionState::when(
-            matches!(selection, Selection::Folder { folder_id, .. } if *folder_id != UNFILED_FOLDER_ID),
+            matches!(selection, Selection::Folder { folder_id, .. } if *folder_id != UNFILED_FOLDER_ID)
+                && !inputs.selection_in_freshrss,
         ),
         remove_source: ActionState::when(
-            matches!(selection, Selection::Source(id) if *id != LOCAL_SOURCE_ID),
+            matches!(selection, Selection::Source(id) if *id != LOCAL_SOURCE_ID) && !inputs.removal_sending,
         ),
         refresh_all: ActionState::unless(inputs.sync_running, SYNC_RUNNING),
         refresh_feed,
@@ -110,6 +125,9 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
             *selection == Selection::None,
             "Select a feed, folder or source first.",
         ),
+        export_opml: ActionState::when(inputs.local_has_feed),
+        add_account: ActionState::when(!inputs.has_account),
+        enter_password: ActionState::when(inputs.has_account),
     }
 }
 
@@ -128,6 +146,10 @@ mod tests {
             article_link_ok: false,
             open_unread_below: false,
             open_feed_unread: false,
+            local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
+            removal_sending: false,
         }
     }
 
@@ -177,6 +199,10 @@ mod tests {
             article_link_ok: _,
             open_unread_below: _,
             open_feed_unread: _,
+            local_has_feed: _,
+            has_account: _,
+            selection_in_freshrss: _,
+            removal_sending: _,
         } = inputs();
         let on = actions(&with_selection(Selection::Feed(1)));
         assert!(on.remove_feed.enabled);
@@ -344,6 +370,30 @@ mod tests {
     }
 
     #[test]
+    fn export_opml_needs_a_local_feed_and_gives_no_reason() {
+        assert_eq!(actions(&inputs()).export_opml, ActionState { enabled: false, reason: "" });
+        let on = actions(&ActionInputs { local_has_feed: true, ..inputs() }).export_opml;
+        assert_eq!(on, ActionState { enabled: true, reason: "" });
+    }
+
+    #[test]
+    fn add_account_is_off_with_an_account_and_enter_password_is_off_without_one() {
+        let without = actions(&inputs());
+        assert!(without.add_account.enabled && !without.enter_password.enabled);
+        let with = actions(&ActionInputs { has_account: true, ..inputs() });
+        assert!(!with.add_account.enabled && with.enter_password.enabled);
+    }
+
+    #[test]
+    fn the_freshrss_feeds_and_folders_cannot_be_removed_moved_or_renamed() {
+        let in_freshrss = |selection| ActionInputs { selection_in_freshrss: true, ..with_selection(selection) };
+        let feed = actions(&in_freshrss(Selection::Feed(9)));
+        assert!(!feed.remove_feed.enabled && !feed.move_feed.enabled);
+        assert!(!actions(&in_freshrss(folder(5))).rename_folder.enabled);
+        assert!(actions(&in_freshrss(Selection::Source(2))).remove_source.enabled);
+    }
+
+    #[test]
     fn remove_feed_needs_a_selected_feed() {
         assert!(actions(&with_selection(Selection::Feed(9))).remove_feed.enabled);
         for selection in [Selection::None, folder(5), Selection::Source(2)] {
@@ -364,6 +414,15 @@ mod tests {
     fn unfiled_folders_of_every_source_cannot_be_renamed() {
         let other = Selection::Folder { source_id: 2, folder_id: UNFILED_FOLDER_ID };
         assert!(!actions(&with_selection(other)).rename_folder.enabled);
+    }
+
+    #[test]
+    fn a_running_send_disables_remove_feed_and_remove_source() {
+        let sending = |selection| actions(&ActionInputs { removal_sending: true, ..with_selection(selection) });
+
+        assert!(!sending(Selection::Feed(3)).remove_feed.enabled);
+        assert!(!sending(Selection::Source(2)).remove_source.enabled);
+        assert!(sending(Selection::Feed(3)).move_feed.enabled);
     }
 
     #[test]

@@ -6,9 +6,10 @@ use std::path::Path;
 
 use anyhow::Context;
 use chrono::{DateTime, Utc};
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use crate::model::{Article, Feed, Folder, Source, SourceKind};
+use crate::freshrss::api::Mark;
+use crate::model::{Article, Feed, Folder, FreshRssAccount, Source, SourceKind};
 use crate::store::FeedMetaUpdate;
 
 /// Wraps a SQLite connection and exposes all persistence operations.
@@ -29,6 +30,20 @@ impl SqliteStore {
         Ok(Self { conn })
     }
 
+    /// Run `work` in one transaction that takes the write lock at once.
+    /// An error of `work` rolls every write back.
+    pub(crate) fn immediate<T>(&self, work: impl FnOnce(&Connection) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).context("begin immediate")?;
+        let out = work(&tx)?;
+        tx.commit().context("commit immediate")?;
+        Ok(out)
+    }
+
+    /// The connection, for a single read or write.
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
     // ── Sources ───────────────────────────────────────────────────────────────
 
     pub fn get_sources(&self) -> anyhow::Result<Vec<Source>> {
@@ -39,12 +54,66 @@ impl SqliteStore {
         queries::insert_source(&self.conn, kind, name)
     }
 
+    /// Delete a source with its login, feeds, folders and articles, all or nothing.
     pub fn delete_source(&self, source_id: i64) -> anyhow::Result<()> {
-        queries::delete_source(&self.conn, source_id)
+        let tx = self.conn.unchecked_transaction().context("begin delete_source")?;
+        queries::delete_source(&tx, source_id)?;
+        tx.commit().context("commit delete_source")
+    }
+
+    /// Delete a source as `delete_source` does, but only while no mark is pending.
+    /// Returns the pending marks, and deletes nothing when there are some.
+    /// The check and the delete are one transaction, so that no mark gets in between.
+    pub fn delete_source_unless_pending(&self, source_id: i64) -> anyhow::Result<Vec<(Mark, i64, i64)>> {
+        self.immediate(|conn| {
+            let marks = queries::pending_marks(conn)?;
+            if marks.is_empty() {
+                queries::delete_source(conn, source_id)?;
+            }
+            Ok(marks)
+        })
+    }
+
+    /// Each pending mark, as the mark, the article id and the server id.
+    pub fn pending_marks(&self) -> anyhow::Result<Vec<(Mark, i64, i64)>> {
+        queries::pending_marks(&self.conn)
+    }
+
+    /// Clear the pending flag of the marks that the server took.
+    pub fn clear_pending_marks(&self, mark: Mark, article_ids: &[i64]) -> anyhow::Result<()> {
+        self.immediate(|conn| article_ids.iter().try_for_each(|&id| queries::clear_pending(conn, mark, id)))
+    }
+
+    /// Say whether a removal of the FreshRSS source is open.
+    pub fn set_removing(&self, source_id: i64, removing: bool) -> anyhow::Result<()> {
+        queries::set_removing(&self.conn, source_id, removing)
+    }
+
+    /// End each open removal.
+    pub fn clear_removing(&self) -> anyhow::Result<()> {
+        queries::clear_removing(&self.conn)
     }
 
     pub fn set_source_expanded(&self, source_id: i64, expanded: bool) -> anyhow::Result<()> {
         queries::set_source_expanded(&self.conn, source_id, expanded)
+    }
+
+    // ── FreshRSS account ─────────────────────────────────────────────────────
+
+    /// Add the FreshRSS source and its login in one transaction.
+    pub fn add_freshrss_account(&self, server_url: &str, username: &str, auth_token: &str) -> anyhow::Result<i64> {
+        let tx = self.conn.unchecked_transaction().context("begin add_freshrss_account")?;
+        let source_id = queries::insert_freshrss_account(&tx, server_url, username, auth_token)?;
+        tx.commit().context("commit add_freshrss_account")?;
+        Ok(source_id)
+    }
+
+    pub fn get_freshrss_account(&self) -> anyhow::Result<Option<FreshRssAccount>> {
+        queries::get_freshrss_account(&self.conn)
+    }
+
+    pub fn set_freshrss_token(&self, source_id: i64, auth_token: &str) -> anyhow::Result<bool> {
+        queries::set_freshrss_token(&self.conn, source_id, auth_token)
     }
 
     // ── Folders ───────────────────────────────────────────────────────────────
@@ -71,8 +140,18 @@ impl SqliteStore {
 
     // ── Feeds ─────────────────────────────────────────────────────────────────
 
+    /// Delete a feed while a Local source holds it.
+    /// Returns false when the feed is gone, or in another source.
+    pub fn delete_local_feed(&self, feed_id: i64) -> anyhow::Result<bool> {
+        queries::delete_local_feed(&self.conn, feed_id)
+    }
+
     pub fn get_feeds(&self) -> anyhow::Result<Vec<Feed>> {
         queries::get_feeds(&self.conn)
+    }
+
+    pub fn get_local_feeds(&self) -> anyhow::Result<Vec<Feed>> {
+        queries::get_local_feeds(&self.conn)
     }
 
     pub fn get_feed_icons(&self) -> anyhow::Result<Vec<(i64, Vec<u8>)>> {

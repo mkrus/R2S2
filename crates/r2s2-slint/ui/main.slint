@@ -1,4 +1,4 @@
-import { ActionState, FeedListItem, ArticleItem, MoveTarget, PaneWidths, ToolbarTips } from "types.slint";
+import { ActionState, FeedListItem, ArticleItem, MoveTarget, PaneWidths, SyncMessage, ToolbarTips } from "types.slint";
 import { FeedList } from "feed_list.slint";
 import { ArticleList } from "article_list.slint";
 import { ArticleView } from "article_view.slint";
@@ -7,6 +7,11 @@ import { Toolbar } from "toolbar.slint";
 export { AddFeedDialog } from "add_feed_dialog.slint";
 export { RenameFolderDialog } from "rename_folder_dialog.slint";
 export { ConfirmRemoveDialog } from "confirm_remove_dialog.slint";
+export { RemoveAccountDialog, RemoveStep } from "remove_account_dialog.slint";
+export { MessageDialog } from "message_dialog.slint";
+export { AddAccountDialog } from "add_account_dialog.slint";
+export { ApiPasswordDialog } from "api_password_dialog.slint";
+export { ErrorField } from "account_forms.slint";
 export { DragApi, Sel } from "common.slint";
 // Window tests switch the color scheme through it.
 export { Palette } from "std-widgets.slint";
@@ -116,6 +121,7 @@ export component AppWindow inherits Window {
     // The total unread count, as the header of the sidebar shows it.
     in property <string> sidebar-header-detail;
     in property <string> sidebar-placeholder;
+    in property <SyncMessage> sync-message;
 
     callback feed-selected(int);
     callback folder-selected(int, int);
@@ -212,6 +218,9 @@ export component AppWindow inherits Window {
     callback open-article-in-browser(int);
     callback copy-article-url(int);
     callback import-opml();
+    callback export-opml();
+    callback add-freshrss-account();
+    callback enter-api-password();
     callback quit();
     callback refresh-all();
     callback refresh-feed();
@@ -247,9 +256,14 @@ export component AppWindow inherits Window {
     in property <int> move-current-folder: -2;
     in property <ActionState> rename-folder-action;
     in property <ActionState> remove-source-action;
+    // True while the send before a Remove Source runs, which blocks each other removal.
+    in property <bool> removal-sending;
     in property <ActionState> refresh-all-action;
     in property <ActionState> refresh-feed-action;
     in property <ActionState> unread-filter-action;
+    in property <ActionState> export-opml-action;
+    in property <ActionState> add-account-action;
+    in property <ActionState> enter-password-action;
     in property <ToolbarTips> toolbar-tips;
 
     // ── Navigation ───────────────────────────────────────────────────────────
@@ -310,6 +324,34 @@ export component AppWindow inherits Window {
                     root.import-opml();
                 }
             }
+
+            MenuItem {
+                title: "Export OPML…";
+                enabled: root.export-opml-action.enabled;
+                activated => {
+                    root.export-opml();
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                title: "Add FreshRSS Account…";
+                enabled: root.add-account-action.enabled;
+                activated => {
+                    root.add-freshrss-account();
+                }
+            }
+
+            MenuItem {
+                title: "Enter API Password…";
+                enabled: root.enter-password-action.enabled;
+                activated => {
+                    root.enter-api-password();
+                }
+            }
+
+            MenuSeparator {}
 
             MenuItem {
                 title: "Quit";
@@ -726,6 +768,8 @@ export component AppWindow inherits Window {
                         has-focus: root.focused-panel == 0;
                         header-detail: root.sidebar-header-detail;
                         placeholder: root.sidebar-placeholder;
+                        sync-message: root.sync-message;
+                        removal-sending: root.removal-sending;
                         feed-selected(id) => {
                             root.select-feed-row(id);
                         }
@@ -763,6 +807,9 @@ export component AppWindow inherits Window {
                         }
                         move-feed(id, folder) => {
                             root.move-feed(id, folder);
+                        }
+                        enter-api-password => {
+                            root.enter-api-password();
                         }
                         feed-moved(id, folder) => {
                             root.move-feed(id, folder);
