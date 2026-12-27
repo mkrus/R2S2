@@ -135,6 +135,7 @@ export component FeedList {
     callback rename-folder(int, string);
     callback remove-feed(int);
     callback move-feed(int, int);
+    callback copy-feed-url(int);
     callback enter-api-password();
     // A feed row dropped on a folder: the feed id and the folder id.
     callback feed-moved(int, int);
@@ -370,6 +371,13 @@ export component FeedList {
                                         activated => {
                                             root.move-feed(item.id, target.id);
                                         }
+                                    }
+                                }
+                                if item.kind == SidebarKind.feed : MenuSeparator {}
+                                if item.kind == SidebarKind.feed : MenuItem {
+                                    title: "Copy Feed URL";
+                                    activated => {
+                                        root.copy-feed-url(item.id);
                                     }
                                 }
                             }

@@ -105,6 +105,7 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_select_in_sidebar_action(window_action(a.select_in_sidebar));
     window.set_mark_feed_read_action(window_action(a.mark_feed_read));
     window.set_copy_url_action(window_action(a.copy_url));
+    window.set_copy_feed_url_action(window_action(a.copy_feed_url));
     window.set_remove_feed_action(window_action(a.remove_feed));
     window.set_move_feed_action(window_action(a.move_feed));
     window.set_rename_folder_action(window_action(a.rename_folder));
@@ -357,6 +358,34 @@ mod tests {
 
         apply(&window, &ui(inputs(false)));
         let action = window.get_copy_url_action();
+        assert_eq!((action.enabled, action.reason.to_string()), (false, String::new()));
+    }
+
+    #[test]
+    fn apply_copies_the_copy_feed_url_action_to_its_property() {
+        let window = ui_test::new_window();
+        let inputs = |selection| ActionInputs {
+            selection,
+            sync_running: false,
+            any_unread: true,
+            starred_unread: 0,
+            selected_article: None,
+            article_has_link: false,
+            article_link_ok: false,
+            open_unread_below: false,
+            open_feed_unread: false,
+            local_has_feed: false,
+            has_account: false,
+            selection_in_freshrss: false,
+            removal_sending: false,
+        };
+
+        apply(&window, &ui(inputs(Selection::Feed(1))));
+        let action = window.get_copy_feed_url_action();
+        assert_eq!((action.enabled, action.reason.to_string()), (true, String::new()));
+
+        apply(&window, &ui(inputs(Selection::Starred)));
+        let action = window.get_copy_feed_url_action();
         assert_eq!((action.enabled, action.reason.to_string()), (false, String::new()));
     }
 

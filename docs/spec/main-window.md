@@ -137,7 +137,9 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   "Add FreshRSS Account…", "Enter API Password…", a separator, and "Quit" (Control+Q).
   Export OPML… has no shortcut key.
   Quit saves everything that closing the window saves, then closes the app.
-- Edit holds Rename Folder…, Remove Feed, Move to Folder and Remove Source.
+- Edit holds Rename Folder…, Remove Feed, Move to Folder, Copy Feed URL and Remove Source.
+  Copy Feed URL sits right after Move to Folder.
+  It has no shortcut key and no ellipsis.
 - Move to Folder is a submenu in the Edit menu, and also in the context menu of a feed row.
   The Edit item sits right after Remove Feed.
   It acts on the selected feed, and is disabled unless the selected row is a feed.
@@ -170,6 +172,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - Each action appears in one menu.
   Open in Browser, Star and Mark as Unread also appear in the context menu of an article row.
   Mark Below as Read, Select “<feed>” in Sidebar, Mark All Read in “<feed>” and Copy Article URL appear in the Article menu and in the context menu of an article row, as Move to Folder does.
+  Copy Feed URL appears in the Edit menu and in the context menu of a feed row.
+  It has no toolbar button, and is not in the Article menu or in the context menu of an article row.
 - The sidebar item is one item with no check mark.
   Its title is "Hide Sidebar" while the sidebar shows, and "Show Sidebar" while it hides.
 - The Star item has no check mark.
@@ -207,8 +211,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The toolbar has six icon-only buttons, in this order.
   They are Sidebar, Add Feed, Refresh All, Refresh Feed, Next Unread and Open in Browser.
   Mark All Read is a header button of the article list, as the Layout section says.
-  Import OPML, Export OPML, Quit, Rename Folder, Remove Feed, Move to Folder and Remove Source are in the menus only.
-  The context menu of a sidebar row keeps the removal, rename and Move to Folder items.
+  Import OPML, Export OPML, Quit, Rename Folder, Remove Feed, Move to Folder, Copy Feed URL and Remove Source are in the menus only.
+  The context menu of a sidebar row keeps the removal, rename, Move to Folder and Copy Feed URL items.
   The context menu of an article row has its own items.
 - Open in Browser is in the toolbar, in the Article menu, in the title of the article view and in the context menu of an article row only.
 - The Sidebar button is a normal button that toggles the sidebar.
@@ -253,8 +257,20 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Actions
 
 - The menus, the toolbar, the list header and the context menu of an article row offer only these actions.
-  Add Feed, Import OPML, Export OPML, Add FreshRSS Account, Enter API Password, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Copy Article URL, Remove Feed, Move to Folder, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle, the images toggle and Reset Pane Widths.
+  Add Feed, Import OPML, Export OPML, Add FreshRSS Account, Enter API Password, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Copy Article URL, Remove Feed, Move to Folder, Copy Feed URL, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle, the images toggle and Reset Pane Widths.
   Search is not part of this area.
+- Copy Feed URL puts the feed URL on the clipboard.
+  The feed URL is the URL that the app stores for the feed.
+  For a Local feed, the app fetches that URL.
+  For a FreshRSS feed, a [FreshRSS sync](freshrss.md#sync) stores it, and the server fetches the feed.
+  The stored URL of a FreshRSS feed can [differ from the URL on the server](freshrss.md#feeds-and-sources).
+  Copy Feed URL copies the full stored URL unchanged, query string included, with no link check.
+  Copy Feed URL shows no confirmation and no message.
+  Copy Feed URL changes no selection, no open article and no focused pane.
+- Copy Feed URL in the Edit menu acts on the selected feed, and is disabled unless the selected row is a feed.
+  In the context menu it acts on the feed of the row that the menu opened on.
+- Copy Feed URL is enabled for every feed, of the Local source and of the FreshRSS source.
+  It stays enabled while a sync runs, and while the [Remove Source dialog](#remove-source-dialog) sends.
 - Each action that already has a keyboard key or a context menu entry keeps it.
   The menu, the toolbar and the header buttons call the same code as the key and the context menu.
 - Open in Browser uses the same check as a click on a link in the body, which the Article view section states.
@@ -386,7 +402,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A step that ends on a source row selects nothing.
   A click on the selected row is not a step, and loads the list again.
   A key step opens no article, and marks nothing read.
-- The context menu of a row holds Remove Source, Rename Folder…, or Remove Feed then Move to Folder, by row kind.
+- The context menu of a row holds Remove Source, Rename Folder…, or the items of a feed row, by row kind.
+  A feed row holds Remove Feed, Move to Folder, a separator, and "Copy Feed URL".
   The context menu of the FreshRSS source header holds "Enter API Password…", a separator, and "Remove Source".
   Move to Folder is a submenu, and the Menu bar section states its entries.
   The local source (id 1) has no context menu.
@@ -1533,34 +1550,3 @@ Where the design differs from a rule here, the rule holds.
 
 The rules of the FreshRSS account and its sync are in [freshrss.md](freshrss.md).
 That file defines "FreshRSS sync".
-
-### Menu bar
-
-- **Not built** The Edit menu has the item "Copy Feed URL", right after Move to Folder and before Remove Source.
-  It has no shortcut key and no ellipsis.
-  This changes the line "Edit holds Rename Folder…, Remove Feed, Move to Folder and Remove Source."
-- **Not built** Copy Feed URL has no toolbar button, and is not in the Article menu or in the context menu of an article row.
-  This adds to the lines "Each action appears in one menu." and the two lines under it.
-  It also adds to the line "Import OPML, Export OPML, Quit, Rename Folder, Remove Feed, Move to Folder and Remove Source are in the menus only."
-  It also adds to the line "The context menu of a sidebar row keeps the removal, rename and Move to Folder items."
-
-### Actions
-
-- **Not built** Copy Feed URL puts the feed URL on the clipboard.
-  The feed URL is the URL that the app stores for the feed.
-  For a Local feed, the app fetches that URL.
-  For a FreshRSS feed, a [FreshRSS sync](freshrss.md#sync) stores it, and the server fetches the feed.
-  The stored URL of a FreshRSS feed can [differ from the URL on the server](freshrss.md#feeds-and-sources).
-  Copy Feed URL copies the full stored URL unchanged, query string included, with no link check.
-  Copy Feed URL shows no confirmation and no message.
-  Copy Feed URL changes no selection, no open article and no focused pane.
-  This adds Copy Feed URL to the line that starts "The menus, the toolbar, the list header and the context menu of an article row offer only these actions."
-- **Not built** Copy Feed URL in the Edit menu acts on the selected feed, and is disabled unless the selected row is a feed.
-  In the context menu it acts on the feed of the row that the menu opened on.
-- **Not built** Copy Feed URL is enabled for every feed, of the Local source and of the FreshRSS source.
-  It stays enabled while a sync runs, and while the [Remove Source dialog](#remove-source-dialog) sends.
-
-### Sidebar
-
-- **Not built** The context menu of a feed row holds Remove Feed, Move to Folder, a separator, and "Copy Feed URL".
-  This changes the line "The context menu of a row holds Remove Source, Rename Folder…, or Remove Feed then Move to Folder, by row kind."

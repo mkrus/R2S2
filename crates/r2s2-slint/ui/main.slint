@@ -135,6 +135,7 @@ export component AppWindow inherits Window {
     callback rename-folder(int, string);
     callback remove-feed(int);
     callback move-feed(int, int);
+    callback copy-feed-url(int);
 
     // Scrolls the sidebar so that the row is fully visible.
     public function show-sidebar-row(row: int) {
@@ -241,6 +242,7 @@ export component AppWindow inherits Window {
     in property <ActionState> select-in-sidebar-action;
     in property <ActionState> mark-feed-read-action;
     in property <ActionState> copy-url-action;
+    in property <ActionState> copy-feed-url-action;
     // The name of the feed of the open article, or empty with none open.
     in property <string> article-feed-name;
     // The index of the last unread row of the article list, or -1 with none.
@@ -389,6 +391,14 @@ export component AppWindow inherits Window {
                     activated => {
                         root.move-selected-feed(target.id);
                     }
+                }
+            }
+
+            MenuItem {
+                title: "Copy Feed URL";
+                enabled: root.copy-feed-url-action.enabled;
+                activated => {
+                    root.copy-feed-url(root.selected-feed-id);
                 }
             }
 
@@ -807,6 +817,9 @@ export component AppWindow inherits Window {
                         }
                         move-feed(id, folder) => {
                             root.move-feed(id, folder);
+                        }
+                        copy-feed-url(id) => {
+                            root.copy-feed-url(id);
                         }
                         enter-api-password => {
                             root.enter-api-password();

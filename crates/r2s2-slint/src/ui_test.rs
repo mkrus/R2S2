@@ -410,7 +410,7 @@ mod tests {
             .iter()
             .filter_map(|e| e.accessible_label().map(|l| l.to_string()))
             .collect();
-        assert_eq!(entries, ["Remove Feed", "Move to Folder", "News", "Tech", "Unfiled"]);
+        assert_eq!(entries, ["Remove Feed", "Move to Folder", "Copy Feed URL", "News", "Tech", "Unfiled"]);
 
         click(&menu_entry(&window, "News"));
 

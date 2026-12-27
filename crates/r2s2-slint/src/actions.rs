@@ -65,6 +65,7 @@ pub struct Actions {
     pub select_in_sidebar: ActionState,
     pub mark_feed_read: ActionState,
     pub copy_url: ActionState,
+    pub copy_feed_url: ActionState,
     pub remove_feed: ActionState,
     pub move_feed: ActionState,
     pub rename_folder: ActionState,
@@ -107,6 +108,7 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
         select_in_sidebar: ActionState::when(inputs.selected_article.is_some()),
         mark_feed_read: ActionState::when(inputs.open_feed_unread),
         copy_url: ActionState::when(inputs.article_link_ok),
+        copy_feed_url: ActionState::when(matches!(selection, Selection::Feed(_))),
         // The server manages the feeds and folders of the FreshRSS source.
         remove_feed: ActionState::when(
             matches!(selection, Selection::Feed(_)) && !inputs.selection_in_freshrss && !inputs.removal_sending,
@@ -366,6 +368,28 @@ mod tests {
             Selection::Starred,
         ] {
             assert_eq!(move_feed(selection.clone()), ActionState { enabled: false, reason: "" }, "{selection:?}");
+        }
+    }
+
+    #[test]
+    fn copy_feed_url_is_enabled_only_for_a_selected_feed_and_gives_no_reason() {
+        let copy = |inputs: ActionInputs| actions(&inputs).copy_feed_url;
+        let on = ActionState { enabled: true, reason: "" };
+        let feed = with_selection(Selection::Feed(9));
+        assert_eq!(copy(feed.clone()), on);
+        assert_eq!(copy(ActionInputs { selection_in_freshrss: true, ..feed.clone() }), on);
+        assert_eq!(copy(ActionInputs { sync_running: true, ..feed.clone() }), on);
+        assert_eq!(copy(ActionInputs { removal_sending: true, ..feed }), on);
+        for selection in [
+            Selection::None,
+            folder(5),
+            folder(UNFILED_FOLDER_ID),
+            Selection::Source(LOCAL_SOURCE_ID),
+            Selection::Source(2),
+            Selection::Starred,
+        ] {
+            let off = copy(with_selection(selection.clone()));
+            assert_eq!(off, ActionState { enabled: false, reason: "" }, "{selection:?}");
         }
     }
 

@@ -16,6 +16,7 @@ It fetches feeds itself, and can also sync with a [FreshRSS](#freshrss) server.
 - [Moves a Local feed to FreshRSS](#local-feeds-that-are-also-on-the-server) when the server has the same feed.
   This move cannot be undone.
 - Moves a Local feed to another folder, by dragging its row onto a folder, or with Move to Folder in the Edit menu and in the context menu of a feed.
+- Copies the URL of a feed with Copy Feed URL, in the Edit menu and in the context menu of a feed.
 - Shows three panes: the sidebar with folders and feeds, the article list, and the article view.
 - Stars the open article with the Star button in the article view, the Article menu, or S.
 - Opens a context menu on a right-click of an article row.
