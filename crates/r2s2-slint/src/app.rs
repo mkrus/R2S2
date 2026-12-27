@@ -795,6 +795,38 @@ impl AppState {
         })
     }
 
+    /// Delete a folder, whose feeds move to "Unfiled" of their source.
+    /// The selection clears, with the saved keys, when it is that folder.
+    /// The list reloads only when the selection is "Unfiled" of the same source.
+    /// Returns None when the store fails.
+    fn remove_folder(&mut self, folder_id: i64) -> Option<FolderRemoval> {
+        let Some((source_id, folder)) = self.source_states.iter().find_map(|ss| {
+            let fs = ss.folder_states.iter().find(|fs| fs.folder.id == folder_id)?;
+            Some((ss.source.id, fs))
+        }) else {
+            return Some(FolderRemoval::Kept);
+        };
+        let folder_selected = self.selected == Selection::Folder { source_id, folder_id };
+        let feed_selected = matches!(self.selected, Selection::Feed(id) if folder.feeds.iter().any(|f| f.id == id));
+        if let Err(e) = self.store.delete_folder(folder_id) {
+            log::warn!("remove_folder: {e}");
+            return None;
+        }
+        self.reload_sidebar();
+        if folder_selected {
+            self.clear_selection();
+            self.save_selection();
+            return Some(FolderRemoval::SelectionCleared);
+        }
+        if feed_selected {
+            return Some(FolderRemoval::SelectedFeedMoved);
+        }
+        if self.selected == (Selection::Folder { source_id, folder_id: UNFILED_FOLDER_ID }) {
+            self.reload_articles();
+        }
+        Some(FolderRemoval::Kept)
+    }
+
     /// The folders that the selected feed can move to, and the folder that holds it.
     /// The folder is -1 for "Unfiled".
     /// With no feed selected, there are no folders, and the folder is -2.
@@ -1378,6 +1410,16 @@ enum FeedRemoval {
     Kept,
 }
 
+/// What the window must do after a folder is removed.
+#[derive(Debug, PartialEq)]
+enum FolderRemoval {
+    /// The removed folder was the selection.
+    SelectionCleared,
+    /// The selected feed was in the folder, and its row is at a new place.
+    SelectedFeedMoved,
+    Kept,
+}
+
 /// What the window must do after a feed moves.
 #[derive(Debug, PartialEq)]
 enum FeedMove {
@@ -1591,6 +1633,30 @@ fn move_feed_in_window(state: &RefCell<AppState>, window: &AppWindow, feed_id: i
     window.invoke_cancel_drag();
     ui_state::refresh(window, &s);
     if moved == Some(FeedMove::SelectedFeedMoved)
+        && let Some(row) = s.selected_row()
+    {
+        window.invoke_show_sidebar_row(row as i32);
+    }
+}
+
+/// Remove a folder, then show the result in the window, and close the rename dialogs of the folder.
+fn remove_folder_in_window(
+    state: &RefCell<AppState>,
+    window: &AppWindow,
+    renames: &RenameDialogHolder,
+    folder_id: i32,
+) {
+    let mut s = state.borrow_mut();
+    let removed = s.remove_folder(i64::from(folder_id));
+    if removed.is_some() {
+        close_rename_dialogs(renames, i64::from(folder_id));
+    }
+    if removed == Some(FolderRemoval::SelectionCleared) {
+        show_selection(window, &s.selected);
+    }
+    window.invoke_cancel_drag();
+    ui_state::refresh(window, &s);
+    if removed == Some(FolderRemoval::SelectedFeedMoved)
         && let Some(row) = s.selected_row()
     {
         window.invoke_show_sidebar_row(row as i32);
@@ -2118,27 +2184,54 @@ fn connect_sign_in(
 enum RemovalKind {
     Feed,
     Source,
+    Folder,
+}
+
+/// What goes with a removal, as the dialog says it.
+#[derive(Clone, Copy, Debug)]
+enum RemovalLoss {
+    Feed { starred: i64 },
+    Source { starred: i64 },
+    Folder { has_feeds: bool },
 }
 
 /// The title, the subject and the detail of the dialog that asks before a removal.
-/// `starred` is the number of starred articles that go with it.
-fn removal_text(kind: RemovalKind, name: &str, starred: i64) -> (String, String, String) {
-    let (title, noun, goes) = match kind {
-        RemovalKind::Feed => ("Remove Feed", "feed", "Its articles are"),
-        RemovalKind::Source => ("Remove Source", "source", "Its feeds, its folders and their articles are"),
-    };
-    let subject = format!("Remove the {noun} “{name}”?");
-    let starred_line = match starred {
+fn removal_text(loss: RemovalLoss, name: &str) -> (String, String, String) {
+    let starred_line = |starred| match starred {
         ..=0 => String::new(),
         1 => "1 starred article goes with it. ".to_string(),
         n => format!("{n} starred articles go with it. "),
     };
-    let detail = format!("{goes} removed with it. {starred_line}This removes it from R2S2 only.");
+    let (title, noun, goes) = match loss {
+        RemovalLoss::Feed { starred } => {
+            ("Remove Feed", "feed", format!("Its articles are removed with it. {}", starred_line(starred)))
+        }
+        RemovalLoss::Source { starred } => (
+            "Remove Source",
+            "source",
+            format!("Its feeds, its folders and their articles are removed with it. {}", starred_line(starred)),
+        ),
+        RemovalLoss::Folder { has_feeds } => {
+            let feeds = if has_feeds { "Its feeds move to Unfiled. " } else { "It has no feeds. " };
+            ("Remove Folder", "folder", feeds.to_string())
+        }
+    };
+    let subject = format!("Remove the {noun} “{name}”?");
+    let detail = format!("{goes}This removes it from R2S2 only.");
     (title.to_string(), subject, detail)
 }
 
+/// The count of starred articles that a removal dialog shows, or 0 when the store fails.
+fn starred_or_zero(count: anyhow::Result<i64>) -> i64 {
+    count.unwrap_or_else(|e| {
+        log::warn!("starred count for the remove dialog: {e}");
+        0
+    })
+}
+
 impl AppState {
-    /// The name that the dialog shows for a feed or a source.
+    /// The name that the dialog shows, or `None` when there is nothing to remove.
+    /// The "Unfiled" folders and the FreshRSS folders cannot be removed.
     fn removal_target(&self, kind: RemovalKind, id: i64) -> Option<String> {
         match kind {
             RemovalKind::Source => self
@@ -2153,7 +2246,21 @@ impl AppState {
                     .find(|f| f.id == id)
                     .map(|f| f.title.clone().unwrap_or_else(|| f.url.clone()))
             }),
+            RemovalKind::Folder => self
+                .source_states
+                .iter()
+                .filter(|ss| ss.source.kind != SourceKind::FreshRss)
+                .flat_map(|ss| &ss.folder_states)
+                .find(|fs| fs.folder.id == id && id != UNFILED_FOLDER_ID)
+                .map(|fs| fs.folder.name.clone()),
         }
+    }
+
+    fn folder_has_feeds(&self, folder_id: i64) -> bool {
+        self.source_states
+            .iter()
+            .flat_map(|ss| &ss.folder_states)
+            .any(|fs| fs.folder.id == folder_id && !fs.feeds.is_empty())
     }
 }
 
@@ -2303,10 +2410,7 @@ impl AccountRemoval {
             if let Err(e) = s.store.set_removing(source_id, true) {
                 log::warn!("set_removing: {e:#}");
             }
-            let starred = s.store.starred_count_for_source(source_id).unwrap_or_else(|e| {
-                log::warn!("starred count for the remove dialog: {e}");
-                0
-            });
+            let starred = starred_or_zero(s.store.starred_count_for_source(source_id));
             let pending = s.store.pending_marks().map_or_else(
                 |e| {
                     log::warn!("pending_marks: {e:#}");
@@ -2314,7 +2418,7 @@ impl AccountRemoval {
                 },
                 |marks| marks.len(),
             );
-            let (_, subject, detail) = removal_text(RemovalKind::Source, &name, starred);
+            let (_, subject, detail) = removal_text(RemovalLoss::Source { starred }, &name);
             dialog.set_subject(subject.into());
             dialog.set_detail(detail.into());
             dialog.set_pending(pending_line(pending).into());
@@ -2530,6 +2634,7 @@ fn confirm_removal(
     window: &AppWindow,
     holder: &RemovalDialogHolder,
     account: &Rc<AccountRemoval>,
+    renames: &RenameDialogHolder,
     kind: RemovalKind,
     id: i32,
 ) {
@@ -2547,30 +2652,32 @@ fn confirm_removal(
     let Some(name) = state.borrow().removal_target(kind, i64::from(id)) else {
         return;
     };
-    let starred = {
+    let loss = {
         let s = state.borrow();
+        let id = i64::from(id);
         match kind {
-            RemovalKind::Feed => s.store.starred_count_for_feed(i64::from(id)),
-            RemovalKind::Source => s.store.starred_count_for_source(i64::from(id)),
+            RemovalKind::Feed => RemovalLoss::Feed { starred: starred_or_zero(s.store.starred_count_for_feed(id)) },
+            RemovalKind::Source => {
+                RemovalLoss::Source { starred: starred_or_zero(s.store.starred_count_for_source(id)) }
+            }
+            RemovalKind::Folder => RemovalLoss::Folder { has_feeds: s.folder_has_feeds(id) },
         }
-        .unwrap_or_else(|e| {
-            log::warn!("starred count for the remove dialog: {e}");
-            0
-        })
     };
     let Ok(dialog) = ConfirmRemoveDialog::new() else { return };
-    let (title, subject, detail) = removal_text(kind, &name, starred);
+    let (title, subject, detail) = removal_text(loss, &name);
     dialog.set_heading(title.into());
     dialog.set_subject(subject.into());
     dialog.set_detail(detail.into());
     dialog.on_accepted({
         let state = state.clone();
+        let renames = renames.clone();
         let window_weak = window.as_weak();
         move || {
             let Some(win) = window_weak.upgrade() else { return };
             match kind {
                 RemovalKind::Feed => remove_feed_in_window(&state, &win, id),
                 RemovalKind::Source => remove_source_in_window(&state, &win, id),
+                RemovalKind::Folder => remove_folder_in_window(&state, &win, &renames, id),
             }
         }
     });
@@ -2588,16 +2695,18 @@ fn connect_removal(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     account: &Rc<AccountRemoval>,
+    renames: &RenameDialogHolder,
 ) -> RemovalDialogHolder {
     let holder: RemovalDialogHolder = Rc::new(RefCell::new(None));
     window.on_remove_feed({
         let state = state.clone();
         let holder = holder.clone();
         let account = account.clone();
+        let renames = renames.clone();
         let window_weak = window.as_weak();
         move |feed_id| {
             if let Some(win) = window_weak.upgrade() {
-                confirm_removal(&state, &win, &holder, &account, RemovalKind::Feed, feed_id);
+                confirm_removal(&state, &win, &holder, &account, &renames, RemovalKind::Feed, feed_id);
             }
         }
     });
@@ -2605,10 +2714,11 @@ fn connect_removal(
         let state = state.clone();
         let holder = holder.clone();
         let account = account.clone();
+        let renames = renames.clone();
         let window_weak = window.as_weak();
         move |source_id| {
             if let Some(win) = window_weak.upgrade() {
-                confirm_removal(&state, &win, &holder, &account, RemovalKind::Source, source_id);
+                confirm_removal(&state, &win, &holder, &account, &renames, RemovalKind::Source, source_id);
             }
         }
     });
@@ -2616,11 +2726,37 @@ fn connect_removal(
         let state = state.clone();
         let holder = holder.clone();
         let account = account.clone();
+        let renames = renames.clone();
         let window_weak = window.as_weak();
         move || {
             let selected = state.borrow().selected.clone();
             if let (Selection::Feed(id), Some(win)) = (selected, window_weak.upgrade()) {
-                confirm_removal(&state, &win, &holder, &account, RemovalKind::Feed, id as i32);
+                confirm_removal(&state, &win, &holder, &account, &renames, RemovalKind::Feed, id as i32);
+            }
+        }
+    });
+    window.on_remove_folder({
+        let state = state.clone();
+        let holder = holder.clone();
+        let account = account.clone();
+        let renames = renames.clone();
+        let window_weak = window.as_weak();
+        move |folder_id| {
+            if let Some(win) = window_weak.upgrade() {
+                confirm_removal(&state, &win, &holder, &account, &renames, RemovalKind::Folder, folder_id);
+            }
+        }
+    });
+    window.on_remove_selected_folder({
+        let state = state.clone();
+        let holder = holder.clone();
+        let account = account.clone();
+        let renames = renames.clone();
+        let window_weak = window.as_weak();
+        move || {
+            let selected = state.borrow().selected.clone();
+            if let (Selection::Folder { folder_id, .. }, Some(win)) = (selected, window_weak.upgrade()) {
+                confirm_removal(&state, &win, &holder, &account, &renames, RemovalKind::Folder, folder_id as i32);
             }
         }
     });
@@ -2628,12 +2764,13 @@ fn connect_removal(
         let state = state.clone();
         let holder = holder.clone();
         let account = account.clone();
+        let renames = renames.clone();
         let window_weak = window.as_weak();
         move || {
             let selected = state.borrow().selected.clone();
             match (selected, window_weak.upgrade()) {
                 (Selection::Source(id), Some(win)) if id != LOCAL_SOURCE_ID => {
-                    confirm_removal(&state, &win, &holder, &account, RemovalKind::Source, id as i32);
+                    confirm_removal(&state, &win, &holder, &account, &renames, RemovalKind::Source, id as i32);
                 }
                 _ => {}
             }
@@ -2642,7 +2779,21 @@ fn connect_removal(
     holder
 }
 
-type RenameDialogHolder = Rc<RefCell<Option<RenameFolderDialog>>>;
+/// Each rename dialog that can still be open, with the id of its folder.
+/// A shown dialog stays open after the next one opens.
+type RenameDialogHolder = Rc<RefCell<Vec<(i64, RenameFolderDialog)>>>;
+
+fn close_rename_dialogs(holder: &RenameDialogHolder, folder_id: i64) {
+    holder.borrow_mut().retain(|(id, dialog)| {
+        if *id != folder_id {
+            return true;
+        }
+        if let Err(e) = dialog.hide() {
+            log::warn!("hide the rename dialog: {e}");
+        }
+        false
+    });
+}
 
 impl AppState {
     /// The id and the name of the selected folder, unless it is the "Unfiled" folder.
@@ -2693,14 +2844,17 @@ fn open_rename_dialog(
     dialog.set_current_name(current_name);
     dialog.show().ok();
     center_dialog_on_parent(window, &dialog, 360.0, 110.0);
-    *holder.borrow_mut() = Some(dialog);
+    let mut dialogs = holder.borrow_mut();
+    dialogs.retain(|(_, dialog)| dialog.window().is_visible());
+    dialogs.push((i64::from(folder_id), dialog));
 }
 
 /// Connect the rename callbacks of the window to the rename dialog.
 /// The context menu renames the folder of its own row, and the Edit menu the selected folder.
-/// The returned handle lets tests reach the open dialog.
+/// Remove Folder uses the returned handle to close the dialogs of a folder.
+/// Tests use it to reach the dialogs.
 fn connect_rename(window: &AppWindow, state: &Rc<RefCell<AppState>>) -> RenameDialogHolder {
-    let holder: RenameDialogHolder = Rc::new(RefCell::new(None));
+    let holder = RenameDialogHolder::default();
     window.on_rename_folder({
         let state = state.clone();
         let holder = holder.clone();
@@ -4288,12 +4442,9 @@ pub fn run() -> anyhow::Result<()> {
     let (tx_account, rx_account) = tmpsc::unbounded_channel();
     let (tx_marks_sent, rx_marks_sent) = tmpsc::unbounded_channel();
     let account_removal = AccountRemoval::new(tx_account.clone(), tx_marks_sent);
-    connect_removal(&window, &state, &account_removal);
+    let renames = connect_rename(&window, &state);
+    connect_removal(&window, &state, &account_removal, &renames);
     connect_move_feed(&window, &state);
-
-    // ── Rename folder ─────────────────────────────────────────────────────────
-
-    connect_rename(&window, &state);
 
     // ── Add feed ──────────────────────────────────────────────────────────────
 
@@ -5856,7 +6007,7 @@ mod tests {
 
     #[test]
     fn removal_text_names_a_feed_and_says_the_removal_is_local() {
-        let (title, subject, detail) = removal_text(RemovalKind::Feed, "Example", 0);
+        let (title, subject, detail) = removal_text(RemovalLoss::Feed { starred: 0 }, "Example");
         assert_eq!(title, "Remove Feed");
         assert_eq!(subject, "Remove the feed “Example”?");
         assert_eq!(detail, "Its articles are removed with it. This removes it from R2S2 only.");
@@ -5864,7 +6015,7 @@ mod tests {
 
     #[test]
     fn removal_text_names_a_local_source_and_what_goes_with_it() {
-        let (title, subject, detail) = removal_text(RemovalKind::Source, "Mine", 0);
+        let (title, subject, detail) = removal_text(RemovalLoss::Source { starred: 0 }, "Mine");
         assert_eq!(title, "Remove Source");
         assert_eq!(subject, "Remove the source “Mine”?");
         assert_eq!(
@@ -5880,7 +6031,7 @@ mod tests {
         let state = Rc::new(RefCell::new(test_state()));
         let (_, second_feed) = two_unfiled_sources(&mut state.borrow_mut());
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state, &test_removal());
+        let holder = connect_removal(&window, &state, &test_removal(), &RenameDialogHolder::default());
         window.invoke_remove_feed(second_feed as i32);
         holder
             .borrow()
@@ -6018,7 +6169,7 @@ mod tests {
         two_unfiled_sources(&mut state.borrow_mut());
         let second = source_ids(&state.borrow())[1];
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state, &test_removal());
+        let holder = connect_removal(&window, &state, &test_removal(), &RenameDialogHolder::default());
 
         window.invoke_remove_source(second as i32);
         {
@@ -6057,7 +6208,7 @@ mod tests {
         let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1", "a2"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state, &test_removal());
+        let holder = connect_removal(&window, &state, &test_removal(), &RenameDialogHolder::default());
 
         assert_eq!(
             open_dialog_detail(&window, &holder, local_feed),
@@ -6071,7 +6222,7 @@ mod tests {
         let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state, &test_removal());
+        let holder = connect_removal(&window, &state, &test_removal(), &RenameDialogHolder::default());
 
         assert_eq!(
             open_dialog_detail(&window, &holder, local_feed),
@@ -6085,7 +6236,7 @@ mod tests {
         let (local_feed, second_feed) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state, &test_removal());
+        let holder = connect_removal(&window, &state, &test_removal(), &RenameDialogHolder::default());
 
         assert_eq!(
             open_dialog_detail(&window, &holder, second_feed),
@@ -6095,11 +6246,11 @@ mod tests {
 
     #[test]
     fn the_count_line_comes_after_the_lines_that_say_what_goes_and_before_this_removes_it_from_r2s2_only() {
-        for (kind, goes) in [
-            (RemovalKind::Feed, "Its articles are removed with it."),
-            (RemovalKind::Source, "Its feeds, its folders and their articles are removed with it."),
+        for (loss, goes) in [
+            (RemovalLoss::Feed { starred: 3 }, "Its articles are removed with it."),
+            (RemovalLoss::Source { starred: 3 }, "Its feeds, its folders and their articles are removed with it."),
         ] {
-            let (_, _, detail) = removal_text(kind, "X", 3);
+            let (_, _, detail) = removal_text(loss, "X");
             assert_eq!(
                 detail,
                 format!("{goes} 3 starred articles go with it. This removes it from R2S2 only.")
@@ -6120,7 +6271,7 @@ mod tests {
         star_guids(&state, local_feed, &["a1"]);
         state.borrow_mut().reload_sidebar();
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state, &test_removal());
+        let holder = connect_removal(&window, &state, &test_removal(), &RenameDialogHolder::default());
 
         window.invoke_remove_source(second as i32);
 
@@ -6136,7 +6287,7 @@ mod tests {
         let (local_feed, _) = two_unfiled_sources(&mut state.borrow_mut());
         star_guids(&state, local_feed, &["a1"]);
         let window = crate::ui_test::new_window();
-        let holder = connect_removal(&window, &state, &test_removal());
+        let holder = connect_removal(&window, &state, &test_removal(), &RenameDialogHolder::default());
         let before = open_dialog_detail(&window, &holder, local_feed);
 
         star_guids(&state, local_feed, &["a2"]);
@@ -7619,8 +7770,8 @@ mod tests {
     fn menu_fixture(state: AppState) -> MenuFixture {
         let state = Rc::new(RefCell::new(state));
         let window = crate::ui_test::new_window();
-        let removal = connect_removal(&window, &state, &test_removal());
         let rename = connect_rename(&window, &state);
+        let removal = connect_removal(&window, &state, &test_removal(), &rename);
         connect_move_feed(&window, &state);
         connect_copy_feed_url(&window, &state);
         crate::ui_test::show(&window);
@@ -7638,7 +7789,7 @@ mod tests {
         }
 
         fn rename_name(&self) -> Option<String> {
-            self.rename.borrow().as_ref().map(|d| d.get_current_name().to_string())
+            self.rename.borrow().last().map(|(_, d)| d.get_current_name().to_string())
         }
     }
 
@@ -7679,8 +7830,12 @@ mod tests {
                 "Quit",
             ]
         );
-        assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Move to Folder", "Copy Feed URL", "Remove Source"]);
-        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[3], "", "Copy Feed URL has no key");
+        assert_eq!(
+            items("Edit"),
+            ["Rename Folder…", "Remove Folder", "Remove Feed", "Move to Folder", "Copy Feed URL", "Remove Source"]
+        );
+        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[1], "", "Remove Folder has no key");
+        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[4], "", "Copy Feed URL has no key");
         assert_eq!(
             items("View"),
             ["Hide Sidebar", "Hide Read Articles", "Hide Images", "Refresh All", "Refresh Feed", "Reset Pane Widths"]
@@ -7727,7 +7882,7 @@ mod tests {
             .find_all()
             .iter()
             .filter_map(|e| Some((e.accessible_label()?.to_string(), item_enabled(e))))
-            .skip(5)
+            .skip(6)
             .collect();
         crate::ui_test::close_menu(window);
         entries
@@ -8057,7 +8212,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_of_a_folder_row_and_of_a_source_row_are_as_they_were() {
+    fn a_folder_row_menu_holds_rename_and_remove_and_a_source_row_menu_holds_remove_source() {
         let mut s = test_state();
         let w = move_world(&mut s);
         let second = second_source(&s);
@@ -8070,7 +8225,10 @@ mod tests {
             open_menu_entries(&fixture.window)
         };
 
-        assert_eq!(menu_of(SidebarKind::Folder, 1, w.news), [("Rename Folder…".to_string(), true)]);
+        assert_eq!(
+            menu_of(SidebarKind::Folder, 1, w.news),
+            [("Rename Folder…".to_string(), true), ("Remove Folder".to_string(), true)]
+        );
         assert_eq!(menu_of(SidebarKind::Source, second as i32, second), [("Remove Source".to_string(), true)]);
     }
 
@@ -8185,7 +8343,7 @@ mod tests {
         assert_eq!(window.get_focused_panel(), 1);
         assert_eq!((window.get_selected_article_id(), window.get_article_has_content()), (a1 as i32, true));
         assert_eq!(window.get_sync_message().sentence, "", "no message");
-        assert!(fixture.removal.borrow().is_none() && fixture.rename.borrow().is_none(), "no dialog");
+        assert!(fixture.removal.borrow().is_none() && fixture.rename.borrow().is_empty(), "no dialog");
     }
 
     #[test]
@@ -8425,9 +8583,10 @@ mod tests {
         assert_eq!(folder_of(&fixture.state.borrow(), w.a), Some(w.news));
     }
 
-    /// Clicks the four Edit items for a selection.
-    /// Returns how often each of the window callbacks ran: rename, remove feed, remove source, copy feed URL.
-    fn edit_item_runs(selection: impl FnOnce(&mut AppState, i64)) -> [u32; 4] {
+    /// Clicks the five Edit items for a selection.
+    /// Returns how often each of the window callbacks ran:
+    /// rename, remove feed, remove source, copy feed URL, remove folder.
+    fn edit_item_runs(selection: impl FnOnce(&mut AppState, i64)) -> [u32; 5] {
         let mut s = test_state();
         let (local_feed, _) = two_unfiled_sources(&mut s);
         let folder_id = s.store.insert_folder("News").unwrap();
@@ -8435,7 +8594,11 @@ mod tests {
         s.reload_sidebar();
         selection(&mut s, local_feed);
         let window = crate::ui_test::new_window();
-        let runs: Rc<RefCell<[u32; 4]>> = Rc::default();
+        let runs: Rc<RefCell<[u32; 5]>> = Rc::default();
+        window.on_remove_selected_folder({
+            let runs = runs.clone();
+            move || runs.borrow_mut()[4] += 1
+        });
         window.on_copy_feed_url({
             let runs = runs.clone();
             move |_| runs.borrow_mut()[3] += 1
@@ -8455,7 +8618,7 @@ mod tests {
         ui_state::refresh(&window, &s);
         crate::ui_test::show(&window);
 
-        for item in ["Rename Folder…", "Remove Feed", "Remove Source", "Copy Feed URL"] {
+        for item in ["Rename Folder…", "Remove Feed", "Remove Source", "Copy Feed URL", "Remove Folder"] {
             crate::ui_test::click_menu_item(&window, "Edit", item);
         }
 
@@ -8467,12 +8630,12 @@ mod tests {
         let folder = |s: &AppState| {
             s.source_states[0].folder_states.iter().find(|f| f.folder.name == "News").unwrap().folder.id
         };
-        assert_eq!(edit_item_runs(|_, _| {}), [0, 0, 0, 0]);
-        assert_eq!(edit_item_runs(|s, feed| s.select_feed(feed)), [0, 1, 0, 1]);
-        assert_eq!(edit_item_runs(|s, _| s.select_folder(1, folder(s))), [1, 0, 0, 0]);
-        assert_eq!(edit_item_runs(|s, _| s.select_folder(1, UNFILED_FOLDER_ID)), [0, 0, 0, 0]);
-        assert_eq!(edit_item_runs(|s, _| s.select_source(source_ids(s)[1])), [0, 0, 1, 0]);
-        assert_eq!(edit_item_runs(|s, _| s.select_source(1)), [0, 0, 0, 0]);
+        assert_eq!(edit_item_runs(|_, _| {}), [0, 0, 0, 0, 0]);
+        assert_eq!(edit_item_runs(|s, feed| s.select_feed(feed)), [0, 1, 0, 1, 0]);
+        assert_eq!(edit_item_runs(|s, _| s.select_folder(1, folder(s))), [1, 0, 0, 0, 1]);
+        assert_eq!(edit_item_runs(|s, _| s.select_folder(1, UNFILED_FOLDER_ID)), [0, 0, 0, 0, 0]);
+        assert_eq!(edit_item_runs(|s, _| s.select_source(source_ids(s)[1])), [0, 0, 1, 0, 0]);
+        assert_eq!(edit_item_runs(|s, _| s.select_source(1)), [0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -8968,7 +9131,7 @@ mod tests {
         assert_eq!(fixture.window.get_list_header_title(), "News");
 
         fixture.window.invoke_rename_selected_folder();
-        fixture.rename.borrow().as_ref().unwrap().invoke_accepted("Tech".into());
+        fixture.rename.borrow().last().unwrap().1.invoke_accepted("Tech".into());
 
         assert_eq!(fixture.window.get_list_header_title(), "Tech");
     }
@@ -13030,6 +13193,21 @@ mod tests {
         assert_eq!(dragged_feed(&f.window), -1);
     }
 
+    #[test]
+    fn removing_a_folder_ends_a_sidebar_drag() {
+        let (f, w) = drag_fixture();
+        let (from, tech) = {
+            let s = f.state.borrow();
+            (row_of_feed(&s, w.a), row_of_folder(&s, w.tech))
+        };
+        drag_over(&f.window, from, tech);
+        assert_eq!(dragged_feed(&f.window), w.a as i32);
+
+        remove_folder_through_dialog(&f, w.tech);
+
+        assert_eq!(dragged_feed(&f.window), -1);
+    }
+
     /// The feed of the row that the sidebar drag started on, or -1.
     fn dragged_feed(window: &AppWindow) -> i32 {
         let root = i_slint_backend_testing::ElementHandle::find_by_element_id(window, "FeedList::root")
@@ -14112,7 +14290,7 @@ mod tests {
             ("source removal", |f, m| remove_source_in_window(&f.state, &f.window, m.third as i32)),
             ("rename", |f, m| {
                 f.window.invoke_rename_folder(m.tech as i32, "Tech".into());
-                f.rename.borrow().as_ref().unwrap().invoke_accepted("Techs".into());
+                f.rename.borrow().last().unwrap().1.invoke_accepted("Techs".into());
             }),
             ("add feed", |f, _| add_feed_in_window(&f.state, &f.window, "https://new.example/feed")),
             ("opml import", |f, _| {
@@ -15308,7 +15486,7 @@ mod tests {
     }
 
     #[test]
-    fn the_context_menus_of_the_sidebar_rows_are_as_they_were() {
+    fn each_sidebar_row_context_menu_holds_the_items_of_its_kind() {
         let f = starred_fixture();
         let entries_of = |kind: SidebarKind, id: i64| {
             crate::ui_test::close_menu(&f.window);
@@ -15325,7 +15503,7 @@ mod tests {
         };
 
         assert_eq!(entries_of(SidebarKind::Feed, f.w.a), ["Remove Feed", "Move to Folder", "Copy Feed URL"]);
-        assert_eq!(entries_of(SidebarKind::Folder, f.w.folder), ["Rename Folder…"]);
+        assert_eq!(entries_of(SidebarKind::Folder, f.w.folder), ["Rename Folder…", "Remove Folder"]);
         assert!(entries_of(SidebarKind::Starred, 0).is_empty(), "the Starred row has no menu");
     }
 
@@ -18994,7 +19172,9 @@ mod tests {
             entries(SidebarKind::Source, r.source),
             [on("Enter API Password…"), (SEPARATOR.to_string(), false), on("Remove Source")]
         );
-        assert_eq!(entries(SidebarKind::Folder, r.folder), [off("Rename Folder…")]);
+        assert_eq!(entries(SidebarKind::Folder, r.folder), [off("Rename Folder…"), off("Remove Folder")]);
+        fx.f.window.invoke_remove_folder(r.folder as i32);
+        assert!(fx.f.removal.borrow().is_none(), "a FreshRSS folder gets no dialog");
         assert_eq!(
             entries(SidebarKind::Feed, r.feed),
             [off("Remove Feed"), off("Move to Folder"), (SEPARATOR.to_string(), false), on("Copy Feed URL")]
@@ -19903,7 +20083,7 @@ mod tests {
         let (tx, commands) = tmpsc::unbounded_channel();
         let (tx_sent, replies) = tmpsc::unbounded_channel();
         let removal = AccountRemoval::new(tx, tx_sent);
-        f.removal = connect_removal(&f.window, &f.state, &removal);
+        f.removal = connect_removal(&f.window, &f.state, &removal, &f.rename);
         let (tx_sync, sync_commands) = tmpsc::unbounded_channel();
         f.state.borrow_mut().tx_cmd = tx_sync;
         let replies = Some(replies);
@@ -20659,5 +20839,383 @@ mod tests {
         assert_eq!(failed_heading(2, 3), "2 of 3 marks were not sent");
         assert_eq!(failed_heading(1, 3), "1 of 3 marks was not sent");
         assert_eq!(failed_heading(1, 1), "1 mark was not sent");
+    }
+
+    // ── Remove Folder ──
+
+    /// Right-clicks the sidebar row of a folder.
+    fn open_folder_menu(fixture: &MenuFixture, source: i64, folder: i64) {
+        crate::ui_test::close_menu(&fixture.window);
+        let row = kind_row(&fixture.state.borrow(), SidebarKind::Folder, source, folder);
+        feed_row_area(&fixture.window, row).mock_single_click(slint::platform::PointerEventButton::Right);
+    }
+
+    fn folder_dialog(fixture: &MenuFixture) -> ConfirmRemoveDialog {
+        fixture.removal.borrow().as_ref().expect("the dialog opens").clone_strong()
+    }
+
+    /// Asks to remove a folder, and clicks Remove in the dialog.
+    fn remove_folder_through_dialog(fixture: &MenuFixture, folder: i64) {
+        fixture.window.invoke_remove_folder(folder as i32);
+        click_dialog_button(&folder_dialog(fixture), "Remove");
+    }
+
+    fn folder_exists(state: &Rc<RefCell<AppState>>, folder: i64) -> bool {
+        state.borrow().store.get_folders().unwrap().iter().any(|f| f.id == folder)
+    }
+
+    fn listed_guids(state: &Rc<RefCell<AppState>>) -> Vec<String> {
+        let mut guids: Vec<String> = state.borrow().current_articles.iter().map(|a| a.guid.clone()).collect();
+        guids.sort();
+        guids
+    }
+
+    /// The `move_world` sidebar, with the article selection and the rows connected.
+    fn remove_folder_fixture() -> (MenuFixture, MoveWorld) {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let fixture = context_fixture(s);
+        connect_selection(&fixture.window, &fixture.state);
+        (fixture, w)
+    }
+
+    #[test]
+    fn the_edit_item_removes_the_selected_folder_through_the_dialog() {
+        let (fixture, w) = remove_folder_fixture();
+        fixture.window.invoke_folder_selected(1, w.news as i32);
+
+        fixture.click("Edit", "Remove Folder");
+        assert!(folder_exists(&fixture.state, w.news), "the dialog asks first");
+        assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the folder “News”?"));
+        click_dialog_button(&folder_dialog(&fixture), "Remove");
+
+        assert!(!folder_exists(&fixture.state, w.news));
+        assert!(folder_exists(&fixture.state, w.tech));
+    }
+
+    #[test]
+    fn the_remove_folder_callbacks_open_no_dialog_for_a_feed_or_unfiled() {
+        let (fixture, w) = remove_folder_fixture();
+
+        fixture.window.invoke_feed_selected(w.a as i32);
+        fixture.window.invoke_remove_selected_folder();
+        fixture.window.invoke_folder_selected(1, -1);
+        fixture.window.invoke_remove_selected_folder();
+        fixture.window.invoke_remove_folder(-1);
+
+        assert!(fixture.removal.borrow().is_none());
+    }
+
+    #[test]
+    fn the_folder_context_menu_removes_its_own_row_and_keeps_the_selection() {
+        let (fixture, w) = remove_folder_fixture();
+        fixture.window.invoke_folder_selected(1, w.tech as i32);
+
+        open_folder_menu(&fixture, 1, w.news);
+        crate::ui_test::click(&menu_item(&fixture.window, "Remove Folder"));
+        assert_eq!(fixture.removal_subject().as_deref(), Some("Remove the folder “News”?"));
+        click_dialog_button(&folder_dialog(&fixture), "Remove");
+
+        assert!(!folder_exists(&fixture.state, w.news));
+        assert!(folder_exists(&fixture.state, w.tech));
+        assert_eq!(fixture.state.borrow().selected, Selection::Folder { source_id: 1, folder_id: w.tech });
+    }
+
+    #[test]
+    fn the_context_menu_disables_remove_folder_for_unfiled_and_while_a_send_runs() {
+        let (fixture, w) = remove_folder_fixture();
+        let entries = |folder: i64| {
+            open_folder_menu(&fixture, 1, folder);
+            open_menu_entries(&fixture.window)
+        };
+        let off = |title: &str| (title.to_string(), false);
+        let on = |title: &str| (title.to_string(), true);
+        assert_eq!(entries(-1), [off("Rename Folder…"), off("Remove Folder")]);
+
+        fixture.state.borrow_mut().removal_sending = true;
+        ui_state::refresh(&fixture.window, &fixture.state.borrow());
+
+        assert_eq!(entries(w.news), [on("Rename Folder…"), off("Remove Folder")]);
+    }
+
+    #[test]
+    fn the_remove_folder_dialog_says_whether_the_folder_has_feeds_as_it_was_at_open() {
+        let (fixture, w) = remove_folder_fixture();
+        let empty = fixture.state.borrow().store.insert_folder("Empty").unwrap();
+        fixture.state.borrow_mut().reload_sidebar();
+
+        fixture.window.invoke_remove_folder(w.news as i32);
+        let dialog = folder_dialog(&fixture);
+        assert_eq!(dialog.get_heading(), "Remove Folder");
+        assert_eq!(dialog.get_subject(), "Remove the folder “News”?");
+        assert_eq!(dialog.get_detail(), "Its feeds move to Unfiled. This removes it from R2S2 only.");
+
+        fixture.window.invoke_remove_folder(empty as i32);
+        let dialog = folder_dialog(&fixture);
+        assert_eq!(dialog.get_subject(), "Remove the folder “Empty”?");
+        let detail = "It has no feeds. This removes it from R2S2 only.";
+        assert_eq!(dialog.get_detail(), detail);
+
+        move_feed_in_window(&fixture.state, &fixture.window, w.u as i32, empty as i32);
+        assert_eq!(dialog.get_detail(), detail);
+    }
+
+    #[test]
+    fn cancel_escape_and_enter_keep_the_folder_and_remove_removes_it() {
+        let (fixture, w) = remove_folder_fixture();
+        let open = || {
+            fixture.window.invoke_remove_folder(w.news as i32);
+            let dialog = folder_dialog(&fixture);
+            dialog.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+            assert!(dialog.get_cancel_has_focus());
+            dialog
+        };
+        let kept = |dialog: ConfirmRemoveDialog, way: &str| {
+            assert!(!dialog.window().is_visible(), "{way}");
+            assert!(folder_exists(&fixture.state, w.news), "{way}");
+        };
+
+        let dialog = open();
+        click_dialog_button(&dialog, "Cancel");
+        kept(dialog, "Cancel");
+        for key in [slint::platform::Key::Escape, slint::platform::Key::Return] {
+            let dialog = open();
+            dialog.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.into() });
+            dialog.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key.into() });
+            kept(dialog, &format!("{key:?}"));
+        }
+
+        let dialog = open();
+        click_dialog_button(&dialog, "Remove");
+        assert!(!dialog.window().is_visible());
+        assert!(!folder_exists(&fixture.state, w.news));
+    }
+
+    #[test]
+    fn remove_folder_closes_each_rename_dialog_of_that_folder_and_no_other() {
+        let (fixture, w) = remove_folder_fixture();
+        let rename = |folder: i64| {
+            fixture.window.invoke_rename_folder(folder as i32, "Name".into());
+            fixture.rename.borrow().last().unwrap().1.clone_strong()
+        };
+        let news = rename(w.news);
+        let tech = rename(w.tech);
+        let news_again = rename(w.news);
+
+        fixture.window.invoke_remove_folder(w.news as i32);
+        click_dialog_button(&folder_dialog(&fixture), "Cancel");
+        assert!(news.window().is_visible() && news_again.window().is_visible(), "a cancelled removal");
+
+        remove_folder_through_dialog(&fixture, w.news);
+
+        assert!(!news.window().is_visible() && !news_again.window().is_visible());
+        assert!(tech.window().is_visible());
+    }
+
+    #[test]
+    fn the_feeds_of_a_removed_folder_show_in_unfiled_and_the_counts_hold() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        s.store.delete_local_feed(w.u).unwrap();
+        s.reload_sidebar();
+        assert!(s.sidebar_row(SidebarKind::Folder, 1, -1).is_none(), "no Unfiled row before");
+        let total = |s: &AppState| s.feed_unread.values().sum::<i32>();
+        let before = total(&s);
+
+        s.remove_folder(w.news);
+
+        assert_eq!(
+            sidebar_rows(&s),
+            [
+                (SidebarKind::Starred, 0, 0),
+                (SidebarKind::Folder, w.tech, 2),
+                (SidebarKind::Feed, w.c, 2),
+                (SidebarKind::Folder, -1, 2),
+                (SidebarKind::Feed, w.a, 1),
+                (SidebarKind::Feed, w.b, 1),
+            ]
+        );
+        assert_eq!(total(&s), before);
+    }
+
+    #[test]
+    fn the_feeds_of_a_removed_folder_show_in_unfiled_of_their_own_source() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let second = second_source(&s);
+        let other = s.store.insert_folder_in_source("Other", second).unwrap();
+        let o = s.store.insert_feed_in_source("https://o.example/feed", Some(other), second).unwrap();
+        s.store.upsert_articles(&[article(o, "o1")]).unwrap();
+        s.reload_sidebar();
+        let unfiled = |s: &AppState, source: i64| s.sidebar_row(SidebarKind::Folder, source as i32, -1);
+        assert!(unfiled(&s, second).is_none(), "no Unfiled row before");
+
+        s.remove_folder(other);
+
+        let row = unfiled(&s, second).expect("an Unfiled row");
+        let feed = s.sidebar_row(SidebarKind::Feed, second as i32, o as i32).expect("the feed row");
+        assert_eq!(feed, row + 1);
+        assert_eq!(s.feed_model.row_data(row).unwrap().unread_count, 1);
+        assert_eq!(shown_unread(&s, SidebarKind::Source, second), 1);
+        assert_eq!(shown_unread(&s, SidebarKind::Source, 1), 5);
+        assert_eq!(folder_of(&s, w.a), Some(w.news));
+    }
+
+    #[test]
+    fn removing_the_selected_folder_selects_nothing_and_clears_its_saved_keys() {
+        let (fixture, w) = remove_folder_fixture();
+        fixture.window.invoke_folder_selected(1, w.news as i32);
+        let open = article_of(&fixture.state.borrow(), w.a, "a1");
+        select_article_in_window(&fixture.state, &fixture.window, open as i32, OpenMark::Keep);
+        assert_eq!(fixture.window.get_selected_article_id(), open as i32);
+
+        remove_folder_through_dialog(&fixture, w.news);
+
+        let s = fixture.state.borrow();
+        assert_eq!(s.selected, Selection::None);
+        assert_eq!(s.selected_article, None);
+        assert!(s.current_articles.is_empty());
+        let window = &fixture.window;
+        assert_eq!(
+            (window.get_selected_folder_id(), window.get_selected_folder_source_id(), window.get_selected_article_id()),
+            (-2, -1, -1)
+        );
+        assert!(!window.get_article_has_content());
+        assert!(!window.get_remove_folder_action().enabled);
+        assert_eq!(saved_keys(&s), ["-1", "-2", "-1", "-1", "-1", "false"]);
+        let saved = SavedSelection::load(&s.store).unwrap();
+        assert_eq!(restore_selection(&saved, &s.source_states), Selection::None);
+    }
+
+    /// Removes the folder of the selected feed, whose new row is below the rows that the list shows.
+    fn remove_the_folder_of_the_selected_feed(collapsed: bool) {
+        let (fixture, top, feeds) = tall_move_fixture();
+        let bottom = folder_of(&fixture.state.borrow(), feeds[0]).unwrap();
+        for i in 0..30 {
+            let s = fixture.state.borrow();
+            s.store.insert_feed(&format!("https://t{i}.example/feed"), Some(top)).unwrap();
+        }
+        let first = feeds[0];
+        {
+            let mut s = fixture.state.borrow_mut();
+            s.store.set_folder_expanded(bottom, !collapsed).unwrap();
+            s.reload_sidebar();
+            s.select_feed(first);
+            assert_eq!(s.selected_row().is_none(), collapsed);
+        }
+        assert!(sidebar_row_y(&fixture.window, 2).is_some(), "the list is at its top");
+
+        remove_folder_through_dialog(&fixture, bottom);
+
+        let s = fixture.state.borrow();
+        assert_eq!(s.selected, Selection::Feed(first));
+        let row = s.selected_row().expect("the row is listed");
+        let y = sidebar_row_y(&fixture.window, row);
+        let list_bottom = fixture.window.window().size().height as f32;
+        assert!(y.is_some_and(|y| y >= sidebar_header_bottom(&fixture.window) && y < list_bottom), "{y:?}");
+    }
+
+    #[test]
+    fn a_selected_feed_of_a_removed_folder_stays_selected_and_its_row_scrolls_into_view() {
+        remove_the_folder_of_the_selected_feed(false);
+    }
+
+    #[test]
+    fn a_selected_feed_of_a_removed_collapsed_folder_scrolls_into_view() {
+        remove_the_folder_of_the_selected_feed(true);
+    }
+
+    #[test]
+    fn a_selected_unfiled_folder_gains_the_articles_and_keeps_its_filter_and_open_article() {
+        let (fixture, w) = remove_folder_fixture();
+        let read = article_of(&fixture.state.borrow(), w.a, "a1");
+        fixture.state.borrow().store.mark_read(read).unwrap();
+        fixture.window.invoke_folder_selected(1, -1);
+        let open = article_of(&fixture.state.borrow(), w.u, "u1");
+        select_article_in_window(&fixture.state, &fixture.window, open as i32, OpenMark::Keep);
+        fixture.state.borrow_mut().unread_only = true;
+        assert_eq!(listed_guids(&fixture.state), ["u1"]);
+
+        remove_folder_through_dialog(&fixture, w.news);
+
+        assert_eq!(listed_guids(&fixture.state), ["b1", "u1"]);
+        let s = fixture.state.borrow();
+        assert_eq!(s.selected, Selection::Folder { source_id: 1, folder_id: -1 });
+        assert!(s.unread_only);
+        assert_eq!(s.selected_article, Some(open));
+        assert_eq!(fixture.window.get_selected_article_id(), open as i32);
+    }
+
+    #[test]
+    fn a_source_the_starred_row_and_another_folder_stay_selected_and_do_not_reload() {
+        for case in ["source", "starred", "folder", "unfiled of another source"] {
+            let mut s = test_state();
+            let w = move_world(&mut s);
+            let second = second_source(&s);
+            let o = s.store.insert_feed_in_source("https://o.example/feed", None, second).unwrap();
+            s.store.upsert_articles(&[article(o, "o1")]).unwrap();
+            s.reload_sidebar();
+            s.store.set_starred(article_of(&s, w.c, "c1"), true).unwrap();
+            let (selection, feed) = match case {
+                "source" => (Selection::Source(1), w.c),
+                "starred" => (Selection::Starred, w.c),
+                "folder" => (Selection::Folder { source_id: 1, folder_id: w.tech }, w.c),
+                _ => (Selection::Folder { source_id: second, folder_id: -1 }, o),
+            };
+            match selection {
+                Selection::Source(id) => s.select_source(id),
+                Selection::Starred => s.select_starred(),
+                Selection::Folder { source_id, folder_id } => s.select_folder(source_id, folder_id),
+                _ => unreachable!(),
+            }
+            // A reload would list this article.
+            s.store.upsert_articles(&[article(feed, "late")]).unwrap();
+            let late = article_of(&s, feed, "late");
+            s.store.set_starred(late, true).unwrap();
+            let before: Vec<i64> = s.current_articles.iter().map(|a| a.id).collect();
+            assert!(!before.is_empty(), "{case}");
+
+            s.remove_folder(w.news);
+
+            assert_eq!(s.selected, selection, "{case}");
+            assert_eq!(s.current_articles.iter().map(|a| a.id).collect::<Vec<_>>(), before, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_failed_write_of_remove_folder_changes_nothing_on_screen() {
+        let db = TempDb(std::env::temp_dir().join(format!("r2s2-app-test-remove-folder-{}.db", std::process::id())));
+        let mut s = test_state();
+        s.store = SqliteStore::open(&db.0).unwrap();
+        let w = move_world(&mut s);
+        let fixture = context_fixture(s);
+        connect_selection(&fixture.window, &fixture.state);
+        fixture.window.invoke_folder_selected(1, w.news as i32);
+        let open = article_of(&fixture.state.borrow(), w.a, "a1");
+        select_article_in_window(&fixture.state, &fixture.window, open as i32, OpenMark::Keep);
+        rusqlite::Connection::open(&db.0)
+            .unwrap()
+            .execute_batch("CREATE TRIGGER fail BEFORE DELETE ON folders BEGIN SELECT RAISE(ABORT, 'no'); END")
+            .unwrap();
+        let screen = || {
+            let s = fixture.state.borrow();
+            let window = &fixture.window;
+            (
+                sidebar_rows(&s),
+                s.selected.clone(),
+                saved_keys(&s),
+                s.current_articles.iter().map(|a| a.id).collect::<Vec<_>>(),
+                (window.get_selected_folder_id(), window.get_selected_article_id(), window.get_article_has_content()),
+            )
+        };
+        let before = screen();
+        fixture.window.invoke_rename_folder(w.news as i32, "News".into());
+        let rename = fixture.rename.borrow().last().unwrap().1.clone_strong();
+
+        remove_folder_through_dialog(&fixture, w.news);
+
+        assert_eq!(screen(), before);
+        assert!(rename.window().is_visible(), "the rename dialog stays");
+        assert!(folder_exists(&fixture.state, w.news));
     }
 }

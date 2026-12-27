@@ -133,6 +133,7 @@ export component FeedList {
     callback source-toggled(int);
     callback remove-source(int);
     callback rename-folder(int, string);
+    callback remove-folder(int);
     callback remove-feed(int);
     callback move-feed(int, int);
     callback copy-feed-url(int);
@@ -141,7 +142,7 @@ export component FeedList {
     callback feed-moved(int, int);
 
     in property <SyncMessage> sync-message;
-    // Disables Remove Source and Remove Feed in the context menus.
+    // Disables each removal in the context menus.
     in property <bool> removal-sending;
 
     // The feed row that a drag started on, or -1 while no drag runs.
@@ -353,6 +354,13 @@ export component FeedList {
                                     enabled: item.id != -1 && !item.remote;
                                     activated => {
                                         root.rename-folder(item.id, item.title);
+                                    }
+                                }
+                                if item.kind == SidebarKind.folder : MenuItem {
+                                    title: "Remove Folder";
+                                    enabled: item.id != -1 && !item.remote && !root.removal-sending;
+                                    activated => {
+                                        root.remove-folder(item.id);
                                     }
                                 }
                                 if item.kind == SidebarKind.feed : MenuItem {

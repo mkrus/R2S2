@@ -69,6 +69,7 @@ pub struct Actions {
     pub remove_feed: ActionState,
     pub move_feed: ActionState,
     pub rename_folder: ActionState,
+    pub remove_folder: ActionState,
     pub remove_source: ActionState,
     pub refresh_all: ActionState,
     pub refresh_feed: ActionState,
@@ -117,6 +118,11 @@ pub fn actions(inputs: &ActionInputs) -> Actions {
         rename_folder: ActionState::when(
             matches!(selection, Selection::Folder { folder_id, .. } if *folder_id != UNFILED_FOLDER_ID)
                 && !inputs.selection_in_freshrss,
+        ),
+        remove_folder: ActionState::when(
+            matches!(selection, Selection::Folder { folder_id, .. } if *folder_id != UNFILED_FOLDER_ID)
+                && !inputs.selection_in_freshrss
+                && !inputs.removal_sending,
         ),
         remove_source: ActionState::when(
             matches!(selection, Selection::Source(id) if *id != LOCAL_SOURCE_ID) && !inputs.removal_sending,
@@ -426,6 +432,25 @@ mod tests {
     }
 
     #[test]
+    fn remove_folder_needs_a_real_folder_that_is_not_in_freshrss() {
+        let remove = |inputs: ActionInputs| actions(&inputs).remove_folder;
+        let off = ActionState { enabled: false, reason: "" };
+        assert_eq!(remove(with_selection(folder(5))), ActionState { enabled: true, reason: "" });
+        assert_eq!(remove(ActionInputs { selection_in_freshrss: true, ..with_selection(folder(5)) }), off);
+        for selection in [
+            Selection::None,
+            Selection::Feed(5),
+            folder(UNFILED_FOLDER_ID),
+            Selection::Folder { source_id: 2, folder_id: UNFILED_FOLDER_ID },
+            Selection::Source(LOCAL_SOURCE_ID),
+            Selection::Source(2),
+            Selection::Starred,
+        ] {
+            assert_eq!(remove(with_selection(selection.clone())), off, "{selection:?}");
+        }
+    }
+
+    #[test]
     fn rename_folder_needs_a_real_folder() {
         assert!(actions(&with_selection(folder(5))).rename_folder.enabled);
         assert!(!actions(&with_selection(folder(UNFILED_FOLDER_ID))).rename_folder.enabled);
@@ -446,7 +471,9 @@ mod tests {
 
         assert!(!sending(Selection::Feed(3)).remove_feed.enabled);
         assert!(!sending(Selection::Source(2)).remove_source.enabled);
+        assert!(!sending(folder(5)).remove_folder.enabled);
         assert!(sending(Selection::Feed(3)).move_feed.enabled);
+        assert!(sending(folder(5)).rename_folder.enabled);
     }
 
     #[test]
@@ -461,7 +488,7 @@ mod tests {
     #[test]
     fn the_edit_actions_give_no_reason() {
         let off = actions(&inputs());
-        for state in [off.remove_feed, off.rename_folder, off.remove_source] {
+        for state in [off.remove_feed, off.rename_folder, off.remove_folder, off.remove_source] {
             assert_eq!(state, ActionState { enabled: false, reason: "" });
         }
     }

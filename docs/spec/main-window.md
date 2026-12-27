@@ -137,7 +137,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   "Add FreshRSS Account…", "Enter API Password…", a separator, and "Quit" (Control+Q).
   Export OPML… has no shortcut key.
   Quit saves everything that closing the window saves, then closes the app.
-- Edit holds Rename Folder…, Remove Feed, Move to Folder, Copy Feed URL and Remove Source.
+- Edit holds Rename Folder…, Remove Folder, Remove Feed, Move to Folder, Copy Feed URL and Remove Source.
+  Remove Folder has no shortcut key.
   Copy Feed URL sits right after Move to Folder.
   It has no shortcut key and no ellipsis.
 - Move to Folder is a submenu in the Edit menu, and also in the context menu of a feed row.
@@ -203,7 +204,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - A menu item is disabled while its action cannot run.
 - A menu item that needs more input ends in an ellipsis: Add Feed…, Import OPML…, Export OPML…, Add FreshRSS Account…,
   Enter API Password… and Rename Folder….
-  Remove Feed and Remove Source have none, because a confirmation asks for no input.
+  Remove Folder, Remove Feed and Remove Source have none, because a confirmation asks for no input.
 
 ### Toolbar
 
@@ -211,7 +212,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 - The toolbar has six icon-only buttons, in this order.
   They are Sidebar, Add Feed, Refresh All, Refresh Feed, Next Unread and Open in Browser.
   Mark All Read is a header button of the article list, as the Layout section says.
-  Import OPML, Export OPML, Quit, Rename Folder, Remove Feed, Move to Folder, Copy Feed URL and Remove Source are in the menus only.
+  Import OPML, Export OPML, Quit, Rename Folder, Remove Folder, Remove Feed, Move to Folder, Copy Feed URL and Remove Source are in the menus only.
   The context menu of a sidebar row keeps the removal, rename, Move to Folder and Copy Feed URL items.
   The context menu of an article row has its own items.
 - Open in Browser is in the toolbar, in the Article menu, in the title of the article view and in the context menu of an article row only.
@@ -257,7 +258,7 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
 ### Actions
 
 - The menus, the toolbar, the list header and the context menu of an article row offer only these actions.
-  Add Feed, Import OPML, Export OPML, Add FreshRSS Account, Enter API Password, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Copy Article URL, Remove Feed, Move to Folder, Copy Feed URL, Rename Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle, the images toggle and Reset Pane Widths.
+  Add Feed, Import OPML, Export OPML, Add FreshRSS Account, Enter API Password, Quit, Open in Browser, Star, Mark as Unread, Next Unread, Mark All Read, Mark Below as Read, Select in Sidebar, Mark All Read in a feed, Copy Article URL, Remove Feed, Move to Folder, Copy Feed URL, Rename Folder, Remove Folder, Remove Source, Refresh All, Refresh Feed, the sidebar toggle, the unread filter toggle, the images toggle and Reset Pane Widths.
   Search is not part of this area.
 - Copy Feed URL puts the feed URL on the clipboard.
   The feed URL is the URL that the app stores for the feed.
@@ -283,8 +284,8 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The toolbar button or header button of a disabled action has a tooltip with the reason, as the Toolbar section says.
 - The app offers no Feedly login.
   The app makes the local source (id 1), and a FreshRSS source for a FreshRSS account.
-- Remove Feed and Remove Source ask for confirmation first, from the menus and the context menu.
-  A small dialog names the feed or the source that the action acts on, and says what goes with it.
+- Remove Folder, Remove Feed and Remove Source ask for confirmation first, from the menus and the context menu.
+  A small dialog names the feed, the folder or the source that the action acts on, and says what goes with it.
   It has Remove and Cancel buttons.
   For the FreshRSS source it is the [Remove Source dialog](#remove-source-dialog), which also sends the pending marks.
   Cancel has the initial focus, so Enter does not remove.
@@ -294,14 +295,25 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   The app counts them when it opens the dialog.
   The count line comes after the lines that name the feed or the source and say what goes with it.
   The removal is local, and the dialog says so, after the count line: "This removes it from R2S2 only."
-- Remove Feed, Rename Folder and Remove Source in the menus act on the selected sidebar row.
+- Remove Folder removes only the folder.
+  Its feeds move to "Unfiled" of the same source.
+  No feed and no article is lost.
+- Remove Folder always asks for confirmation first, also for a folder with no feeds.
+  A small dialog has the title "Remove Folder".
+  It asks "Remove the folder “<name>”?", where "<name>" is the folder name.
+  Then it says "Its feeds move to Unfiled. This removes it from R2S2 only."
+  For a folder with no feeds, it says "It has no feeds. This removes it from R2S2 only."
+  The app checks for feeds when it opens the dialog.
+- When Remove Folder removes a folder, an open Rename Folder dialog for that folder closes.
+- When the store write of Remove Folder fails, nothing changes on screen, and the app logs a warning.
+- Remove Feed, Rename Folder, Remove Folder and Remove Source in the menus act on the selected sidebar row.
   In the context menu they act on the row that the menu opened on, and do not change the selection.
   Each is disabled unless the selected row is of its kind: a feed, a folder or a source.
   Remove Source is also disabled for the local source (id 1), as the context menu is.
-  Rename Folder is also disabled for the synthetic "Unfiled" folder (id -1), in the menus and the context menu.
-  While the [Remove Source dialog](#remove-source-dialog) sends, Remove Feed and Remove Source are also disabled.
+  Rename Folder and Remove Folder are also disabled for the synthetic "Unfiled" folder (id -1) of every source, in the menus and the context menu.
+  While the [Remove Source dialog](#remove-source-dialog) sends, Remove Folder, Remove Feed and Remove Source are also disabled.
   That holds for every source, in the menus and the context menus.
-- Remove Feed, Move to Folder and Rename Folder are disabled for the feeds and folders of the FreshRSS source.
+- Remove Feed, Move to Folder, Rename Folder and Remove Folder are disabled for the feeds and folders of the FreshRSS source.
   That covers the menus and the context menus.
 - Move to Folder in the Edit menu acts on the selected feed, and is disabled unless the selected row is a feed.
   In the context menu it acts on the row that the menu opened on, and does not change the selection.
@@ -402,12 +414,13 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   A step that ends on a source row selects nothing.
   A click on the selected row is not a step, and loads the list again.
   A key step opens no article, and marks nothing read.
-- The context menu of a row holds Remove Source, Rename Folder…, or the items of a feed row, by row kind.
+- The context menu of a row holds Remove Source, the items of a folder row, or the items of a feed row, by row kind.
+  A folder row holds Rename Folder…, and Remove Folder right after it.
   A feed row holds Remove Feed, Move to Folder, a separator, and "Copy Feed URL".
   The context menu of the FreshRSS source header holds "Enter API Password…", a separator, and "Remove Source".
   Move to Folder is a submenu, and the Menu bar section states its entries.
   The local source (id 1) has no context menu.
-  For the "Unfiled" folder, Rename Folder… is shown disabled.
+  For the "Unfiled" folder, Rename Folder… and Remove Folder show disabled.
 - Feed rows, folder rows and source rows are selectable for accessibility, and report their selected state.
 - Removing a feed clears the feed, the article and the article view on screen when that feed is selected.
   When a folder or a source is selected, the article list reloads.
@@ -418,6 +431,12 @@ Code: `crates/r2s2-slint/ui/*.slint`, `crates/r2s2-slint/src/app.rs` and `crates
   Nothing is selected, and the open article closes, as when the selected feed is removed.
   A real folder that loses its last feed keeps its row and its selection.
   Removing a feed does not change the saved selection keys.
+- When Remove Folder removes the selected folder, nothing is selected, and the open article closes.
+  The app also clears the saved keys of that folder: it sets `selected_folder_id` to -2, and `selected_folder_source_id` to -1.
+- Removing a folder that is not selected keeps the selection, as a move does.
+  A selected feed of that folder stays selected, and the sidebar scrolls to its row.
+  A selected "Unfiled" folder of the same source reloads its list, and keeps the filter state and the open article.
+  A selected source or the Starred row does not reload its list.
 - Removing a source clears the selection on screen, and the saved keys `selected_feed_id`, `selected_folder_id`, `selected_folder_source_id`, `selected_source_id`, `selected_article_id` and `selected_starred`.
   It does so only when the selection is that source, or one of its folders or feeds.
   Removing a source that holds no part of the selection leaves the selection as it is.
@@ -841,7 +860,7 @@ Its place is not the one that the design draws.
   Mark All Read marks every article that the list shows as read, an unstarred row that stays too, and never selects another row.
   Next Unread looks only in the Starred list, and is disabled when no starred article is unread, with the reason "No unread articles."
   N and L never jump from the Starred row to another row, and never jump into it.
-  The Starred row has no context menu, and the existing disabled rules for its kind apply to Refresh Feed, Remove Feed, Rename Folder and Remove Source.
+  The Starred row has no context menu, and the existing disabled rules for its kind apply to Refresh Feed, Remove Feed, Rename Folder, Remove Folder and Remove Source.
   With feeds and no starred article, the list shows "No starred articles."
   With no feeds, the list shows "No articles yet." also while the Starred row is selected.
   With starred articles that the filter hides, it shows "No unread articles."
@@ -1550,53 +1569,3 @@ Where the design differs from a rule here, the rule holds.
 
 The rules of the FreshRSS account and its sync are in [freshrss.md](freshrss.md).
 That file defines "FreshRSS sync".
-
-### Menu bar
-
-- **Not built** The Edit menu has the item "Remove Folder", right after "Rename Folder…".
-  It has no shortcut key and no ellipsis.
-  This changes the line "Edit holds Rename Folder…, Remove Feed, Move to Folder, Copy Feed URL and Remove Source."
-  It adds Remove Folder to the line "Remove Feed and Remove Source have none, because a confirmation asks for no input."
-  It also adds to the line "Import OPML, Export OPML, Quit, Rename Folder, Remove Feed, Move to Folder, Copy Feed URL and Remove Source are in the menus only."
-
-### Actions
-
-- **Not built** Remove Folder removes only the folder.
-  Its feeds move to "Unfiled" of the same source.
-  No feed and no article is lost.
-  This adds Remove Folder to the line that starts "The menus, the toolbar, the list header and the context menu of an article row offer only these actions."
-- **Not built** Remove Folder always asks for confirmation first, also for a folder with no feeds.
-  A small dialog has the title "Remove Folder".
-  It asks "Remove the folder “<name>”?", where "<name>" is the folder name.
-  Then it says "Its feeds move to Unfiled. This removes it from R2S2 only."
-  For a folder with no feeds, it says "It has no feeds. This removes it from R2S2 only."
-  The app checks for feeds when it opens the dialog.
-  It has Remove and Cancel buttons.
-  Cancel has the initial focus, so Enter does not remove.
-  Escape cancels.
-  This adds to the line "Remove Feed and Remove Source ask for confirmation first, from the menus and the context menu."
-- **Not built** Remove Folder in the Edit menu acts on the selected folder, and is disabled unless the selected row is a folder.
-  In the context menu it acts on the folder of the row that the menu opened on, and does not change the selection.
-  This adds to the line "Remove Feed, Rename Folder and Remove Source in the menus act on the selected sidebar row."
-  It also adds to the line "The Starred row has no context menu, and the existing disabled rules for its kind apply to Refresh Feed, Remove Feed, Rename Folder and Remove Source."
-- **Not built** Remove Folder is disabled for the "Unfiled" folder of every source, and for the folders of the FreshRSS source.
-  That covers the Edit menu and the context menu.
-  This adds to the lines "Rename Folder is also disabled for the synthetic "Unfiled" folder (id -1), in the menus and the context menu."
-  and "Remove Feed, Move to Folder and Rename Folder are disabled for the feeds and folders of the FreshRSS source."
-- **Not built** Remove Folder is also disabled while the [Remove Source dialog](#remove-source-dialog) sends.
-  That holds for every source, in the Edit menu and in the context menu.
-  This adds to the line "While the [Remove Source dialog](#remove-source-dialog) sends, Remove Feed and Remove Source are also disabled."
-- **Not built** When Remove Folder removes the selected folder, nothing is selected, and the open article closes.
-  The app also clears the saved keys of that folder: it sets `selected_folder_id` to -2, and `selected_folder_source_id` to -1.
-- **Not built** Removing a folder that is not selected keeps the selection, as a move does.
-  A selected feed of that folder stays selected, and the sidebar scrolls to its row.
-  A selected "Unfiled" folder of the same source reloads its list, and keeps the filter state and the open article.
-  A selected source or the Starred row does not reload its list.
-- **Not built** When the store write of Remove Folder fails, nothing changes on screen, and the app logs a warning.
-
-### Sidebar
-
-- **Not built** The context menu of a folder row holds Rename Folder…, and Remove Folder right after it.
-  This changes the line "The context menu of a row holds Remove Source, Rename Folder…, or the items of a feed row, by row kind."
-  For the "Unfiled" folder, both items show disabled.
-  This changes the line "For the "Unfiled" folder, Rename Folder… is shown disabled."
