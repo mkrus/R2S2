@@ -16,6 +16,8 @@ It fetches feeds itself, and can also sync with a [FreshRSS](#freshrss) server.
 - [Moves a Local feed to FreshRSS](#local-feeds-that-are-also-on-the-server) when the server has the same feed.
   This move cannot be undone.
 - Moves a Local feed to another folder, by dragging its row onto a folder, or with Move to Folder in the Edit menu and in the context menu of a feed.
+- Removes a Local folder with Remove Folder, in the Edit menu and in the context menu of a folder.
+  It asks first, and the feeds of the folder move to "Unfiled".
 - Copies the URL of a feed with Copy Feed URL, in the Edit menu and in the context menu of a feed.
 - Shows three panes: the sidebar with folders and feeds, the article list, and the article view.
 - Stars the open article with the Star button in the article view, the Article menu, or S.
@@ -148,7 +150,7 @@ File > Enter API Password… signs in again, and keeps the local data.
 - A read, unread, star or unstar change goes to the server at the next sync, not at once.
   Until the server takes it, it stays pending, also after a restart, and it wins over the server state.
 - You manage the feeds and folders of the FreshRSS source in the FreshRSS web page.
-  R2S2 cannot add, remove or move them, or rename their folders.
+  R2S2 cannot add, remove or move them, or rename or remove their folders.
   Add Feed and Import OPML put feeds in the Local source.
 - A feed that you unsubscribe on the server leaves R2S2 at the next sync, with its starred articles.
 - **A feed that you set to "hidden" on the server also leaves R2S2, with its starred articles.**

@@ -109,6 +109,7 @@ pub fn apply(window: &AppWindow, ui: &UiState) {
     window.set_remove_feed_action(window_action(a.remove_feed));
     window.set_move_feed_action(window_action(a.move_feed));
     window.set_rename_folder_action(window_action(a.rename_folder));
+    window.set_remove_folder_action(window_action(a.remove_folder));
     window.set_remove_source_action(window_action(a.remove_source));
     window.set_refresh_all_action(window_action(a.refresh_all));
     window.set_refresh_feed_action(window_action(a.refresh_feed));

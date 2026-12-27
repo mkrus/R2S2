@@ -1447,6 +1447,37 @@ mod tests {
         assert!(get_folder_expanded(&db, folder_id).unwrap());
     }
 
+    #[test]
+    fn delete_folder_keeps_the_feeds_and_their_articles_and_drops_the_expand_state() {
+        let db = test_db();
+        let second = insert_source(&db, SourceKind::Local, "Second").unwrap();
+        let news = insert_folder_in_source(&db, "News", second).unwrap();
+        let tech = insert_folder_in_source(&db, "Tech", second).unwrap();
+        let a = insert_feed_in_source(&db, "https://a.example/rss", Some(news), second).unwrap();
+        let b = insert_feed_in_source(&db, "https://b.example/rss", Some(tech), second).unwrap();
+        upsert_articles(&db, &[make_article(a, "g1", true), make_article(a, "g2", false)]).unwrap();
+        let starred = get_articles_for_feed(&db, a).unwrap()[0].id;
+        set_starred(&db, starred, true).unwrap();
+        set_folder_expanded(&db, news, false).unwrap();
+        set_folder_expanded(&db, tech, false).unwrap();
+        let articles = get_articles_for_feed(&db, a).unwrap();
+        let expand_rows = |db: &Connection| -> Vec<i64> {
+            let mut statement = db.prepare("SELECT folder_id FROM folder_expand_state ORDER BY folder_id").unwrap();
+            statement.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+        };
+
+        delete_folder(&db, news).unwrap();
+
+        let feeds = get_feeds(&db).unwrap();
+        assert_eq!(
+            feeds.iter().map(|f| (f.id, f.source_id, f.folder_id)).collect::<Vec<_>>(),
+            [(a, second, None), (b, second, Some(tech))]
+        );
+        assert_eq!(get_articles_for_feed(&db, a).unwrap(), articles);
+        assert_eq!(expand_rows(&db), [tech]);
+        assert_eq!(get_folders(&db).unwrap().iter().map(|f| f.id).collect::<Vec<_>>(), [tech]);
+    }
+
     fn folder_of(db: &Connection, feed_id: i64) -> Option<i64> {
         get_feeds(db).unwrap().into_iter().find(|f| f.id == feed_id).unwrap().folder_id
     }

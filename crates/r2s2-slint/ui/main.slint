@@ -133,6 +133,7 @@ export component AppWindow inherits Window {
     callback open-list-top();
     callback remove-source(int);
     callback rename-folder(int, string);
+    callback remove-folder(int);
     callback remove-feed(int);
     callback move-feed(int, int);
     callback copy-feed-url(int);
@@ -229,6 +230,7 @@ export component AppWindow inherits Window {
     callback toggle-images();
     // The Edit menu acts on the selected row.
     callback rename-selected-folder();
+    callback remove-selected-folder();
     callback remove-selected-feed();
     callback move-selected-feed(int);
     callback remove-selected-source();
@@ -257,6 +259,7 @@ export component AppWindow inherits Window {
     in property <[MoveTarget]> move-targets;
     in property <int> move-current-folder: -2;
     in property <ActionState> rename-folder-action;
+    in property <ActionState> remove-folder-action;
     in property <ActionState> remove-source-action;
     // True while the send before a Remove Source runs, which blocks each other removal.
     in property <bool> removal-sending;
@@ -371,6 +374,14 @@ export component AppWindow inherits Window {
                 enabled: root.rename-folder-action.enabled;
                 activated => {
                     root.rename-selected-folder();
+                }
+            }
+
+            MenuItem {
+                title: "Remove Folder";
+                enabled: root.remove-folder-action.enabled;
+                activated => {
+                    root.remove-selected-folder();
                 }
             }
 
@@ -811,6 +822,9 @@ export component AppWindow inherits Window {
                         }
                         rename-folder(id, name) => {
                             root.rename-folder(id, name);
+                        }
+                        remove-folder(id) => {
+                            root.remove-folder(id);
                         }
                         remove-feed(id) => {
                             root.remove-feed(id);
