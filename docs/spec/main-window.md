@@ -1550,3 +1550,53 @@ Where the design differs from a rule here, the rule holds.
 
 The rules of the FreshRSS account and its sync are in [freshrss.md](freshrss.md).
 That file defines "FreshRSS sync".
+
+### Menu bar
+
+- **Not built** The Edit menu has the item "Remove Folder", right after "Rename Folder…".
+  It has no shortcut key and no ellipsis.
+  This changes the line "Edit holds Rename Folder…, Remove Feed, Move to Folder, Copy Feed URL and Remove Source."
+  It adds Remove Folder to the line "Remove Feed and Remove Source have none, because a confirmation asks for no input."
+  It also adds to the line "Import OPML, Export OPML, Quit, Rename Folder, Remove Feed, Move to Folder, Copy Feed URL and Remove Source are in the menus only."
+
+### Actions
+
+- **Not built** Remove Folder removes only the folder.
+  Its feeds move to "Unfiled" of the same source.
+  No feed and no article is lost.
+  This adds Remove Folder to the line that starts "The menus, the toolbar, the list header and the context menu of an article row offer only these actions."
+- **Not built** Remove Folder always asks for confirmation first, also for a folder with no feeds.
+  A small dialog has the title "Remove Folder".
+  It asks "Remove the folder “<name>”?", where "<name>" is the folder name.
+  Then it says "Its feeds move to Unfiled. This removes it from R2S2 only."
+  For a folder with no feeds, it says "It has no feeds. This removes it from R2S2 only."
+  The app checks for feeds when it opens the dialog.
+  It has Remove and Cancel buttons.
+  Cancel has the initial focus, so Enter does not remove.
+  Escape cancels.
+  This adds to the line "Remove Feed and Remove Source ask for confirmation first, from the menus and the context menu."
+- **Not built** Remove Folder in the Edit menu acts on the selected folder, and is disabled unless the selected row is a folder.
+  In the context menu it acts on the folder of the row that the menu opened on, and does not change the selection.
+  This adds to the line "Remove Feed, Rename Folder and Remove Source in the menus act on the selected sidebar row."
+  It also adds to the line "The Starred row has no context menu, and the existing disabled rules for its kind apply to Refresh Feed, Remove Feed, Rename Folder and Remove Source."
+- **Not built** Remove Folder is disabled for the "Unfiled" folder of every source, and for the folders of the FreshRSS source.
+  That covers the Edit menu and the context menu.
+  This adds to the lines "Rename Folder is also disabled for the synthetic "Unfiled" folder (id -1), in the menus and the context menu."
+  and "Remove Feed, Move to Folder and Rename Folder are disabled for the feeds and folders of the FreshRSS source."
+- **Not built** Remove Folder is also disabled while the [Remove Source dialog](#remove-source-dialog) sends.
+  That holds for every source, in the Edit menu and in the context menu.
+  This adds to the line "While the [Remove Source dialog](#remove-source-dialog) sends, Remove Feed and Remove Source are also disabled."
+- **Not built** When Remove Folder removes the selected folder, nothing is selected, and the open article closes.
+  The app also clears the saved keys of that folder: it sets `selected_folder_id` to -2, and `selected_folder_source_id` to -1.
+- **Not built** Removing a folder that is not selected keeps the selection, as a move does.
+  A selected feed of that folder stays selected, and the sidebar scrolls to its row.
+  A selected "Unfiled" folder of the same source reloads its list, and keeps the filter state and the open article.
+  A selected source or the Starred row does not reload its list.
+- **Not built** When the store write of Remove Folder fails, nothing changes on screen, and the app logs a warning.
+
+### Sidebar
+
+- **Not built** The context menu of a folder row holds Rename Folder…, and Remove Folder right after it.
+  This changes the line "The context menu of a row holds Remove Source, Rename Folder…, or the items of a feed row, by row kind."
+  For the "Unfiled" folder, both items show disabled.
+  This changes the line "For the "Unfiled" folder, Rename Folder… is shown disabled."
