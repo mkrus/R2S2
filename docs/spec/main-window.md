@@ -1533,3 +1533,34 @@ Where the design differs from a rule here, the rule holds.
 
 The rules of the FreshRSS account and its sync are in [freshrss.md](freshrss.md).
 That file defines "FreshRSS sync".
+
+### Menu bar
+
+- **Not built** The Edit menu has the item "Copy Feed URL", right after Move to Folder and before Remove Source.
+  It has no shortcut key and no ellipsis.
+  This changes the line "Edit holds Rename Folder…, Remove Feed, Move to Folder and Remove Source."
+- **Not built** Copy Feed URL has no toolbar button, and is not in the Article menu or in the context menu of an article row.
+  This adds to the lines "Each action appears in one menu." and the two lines under it.
+  It also adds to the line "Import OPML, Export OPML, Quit, Rename Folder, Remove Feed, Move to Folder and Remove Source are in the menus only."
+  It also adds to the line "The context menu of a sidebar row keeps the removal, rename and Move to Folder items."
+
+### Actions
+
+- **Not built** Copy Feed URL puts the feed URL on the clipboard.
+  The feed URL is the URL that the app stores for the feed.
+  For a Local feed, the app fetches that URL.
+  For a FreshRSS feed, a [FreshRSS sync](freshrss.md#sync) stores it, and the server fetches the feed.
+  The stored URL of a FreshRSS feed can [differ from the URL on the server](freshrss.md#feeds-and-sources).
+  Copy Feed URL copies the full stored URL unchanged, query string included, with no link check.
+  Copy Feed URL shows no confirmation and no message.
+  Copy Feed URL changes no selection, no open article and no focused pane.
+  This adds Copy Feed URL to the line that starts "The menus, the toolbar, the list header and the context menu of an article row offer only these actions."
+- **Not built** Copy Feed URL in the Edit menu acts on the selected feed, and is disabled unless the selected row is a feed.
+  In the context menu it acts on the feed of the row that the menu opened on.
+- **Not built** Copy Feed URL is enabled for every feed, of the Local source and of the FreshRSS source.
+  It stays enabled while a sync runs, and while the [Remove Source dialog](#remove-source-dialog) sends.
+
+### Sidebar
+
+- **Not built** The context menu of a feed row holds Remove Feed, Move to Folder, a separator, and "Copy Feed URL".
+  This changes the line "The context menu of a row holds Remove Source, Rename Folder…, or Remove Feed then Move to Folder, by row kind."
