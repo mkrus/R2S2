@@ -2951,6 +2951,20 @@ fn connect_copy_article_url(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+/// Connect Copy Feed URL, for the context menu item of a feed row and the Edit menu item.
+fn connect_copy_feed_url(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    window.on_copy_feed_url({
+        let state = state.clone();
+        let window_weak = window.as_weak();
+        move |id| {
+            let Some(win) = window_weak.upgrade() else { return };
+            let Some(url) = state.borrow().listed_feed(i64::from(id)).map(|f| f.url.clone()) else { return };
+            win.set_clipboard_text(url.into());
+            win.invoke_copy_clipboard_text();
+        }
+    });
+}
+
 /// Runs a change of an article, and refreshes the window after a change.
 fn change_article(
     state: &Rc<RefCell<AppState>>,
@@ -4379,6 +4393,7 @@ pub fn run() -> anyhow::Result<()> {
     connect_select_feed_in_sidebar(&window, &state);
     connect_mark_feed_read(&window, &state);
     connect_copy_article_url(&window, &state);
+    connect_copy_feed_url(&window, &state);
 
     // ── Sync loop ─────────────────────────────────────────────────────────────
 
@@ -7607,6 +7622,7 @@ mod tests {
         let removal = connect_removal(&window, &state, &test_removal());
         let rename = connect_rename(&window, &state);
         connect_move_feed(&window, &state);
+        connect_copy_feed_url(&window, &state);
         crate::ui_test::show(&window);
         ui_state::refresh(&window, &state.borrow());
         MenuFixture { state, window, removal, rename }
@@ -7663,7 +7679,8 @@ mod tests {
                 "Quit",
             ]
         );
-        assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Move to Folder", "Remove Source"]);
+        assert_eq!(items("Edit"), ["Rename Folder…", "Remove Feed", "Move to Folder", "Copy Feed URL", "Remove Source"]);
+        assert_eq!(labels(&fixture.window, "MenuItemBase::shortcut")[3], "", "Copy Feed URL has no key");
         assert_eq!(
             items("View"),
             ["Hide Sidebar", "Hide Read Articles", "Hide Images", "Refresh All", "Refresh Feed", "Reset Pane Widths"]
@@ -7710,7 +7727,7 @@ mod tests {
             .find_all()
             .iter()
             .filter_map(|e| Some((e.accessible_label()?.to_string(), item_enabled(e))))
-            .skip(4)
+            .skip(5)
             .collect();
         crate::ui_test::close_menu(window);
         entries
@@ -7975,7 +7992,7 @@ mod tests {
     fn context_submenu_entries(fixture: &MenuFixture, feed: i64) -> Vec<(String, bool)> {
         open_feed_menu(fixture, feed);
         crate::ui_test::click(&crate::ui_test::menu_entry(&fixture.window, "Move to Folder"));
-        let entries = open_menu_entries(&fixture.window).split_off(2);
+        let entries = open_menu_entries(&fixture.window).split_off(3);
         crate::ui_test::close_menu(&fixture.window);
         entries
     }
@@ -8021,7 +8038,7 @@ mod tests {
     }
 
     #[test]
-    fn the_context_menu_of_a_feed_row_holds_remove_feed_then_move_to_folder() {
+    fn the_context_menu_of_a_feed_row_holds_the_removal_the_move_and_then_the_copy() {
         let mut s = test_state();
         let w = move_world(&mut s);
         let fixture = context_fixture(s);
@@ -8029,8 +8046,13 @@ mod tests {
         open_feed_menu(&fixture, w.a);
 
         assert_eq!(
-            open_menu_entries(&fixture.window),
-            [("Remove Feed".to_string(), true), ("Move to Folder".to_string(), true)]
+            article_menu_entries(&fixture.window),
+            [
+                ("Remove Feed".to_string(), true),
+                ("Move to Folder".to_string(), true),
+                (SEPARATOR.to_string(), false),
+                ("Copy Feed URL".to_string(), true)
+            ]
         );
     }
 
@@ -8121,6 +8143,86 @@ mod tests {
             context_submenu_entries(&fixture, w.u),
             [("News".to_string(), true), ("Tech".to_string(), true), ("Unfiled".to_string(), false)]
         );
+    }
+
+    #[test]
+    fn edit_copy_feed_url_copies_the_url_of_the_selected_feed() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        s.select_feed(w.c);
+        let fixture = menu_fixture(s);
+        show_selection(&fixture.window, &Selection::Feed(w.c));
+
+        fixture.click("Edit", "Copy Feed URL");
+
+        assert_eq!(pasted_text(), "https://c.example/feed");
+    }
+
+    #[test]
+    fn the_context_menu_copies_the_url_of_its_row_and_changes_nothing_else() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        s.select_feed(w.a);
+        let a1 = article_of(&s, w.a, "a1");
+        s.open_article(a1);
+        let fixture = context_fixture(s);
+        show_selection(&fixture.window, &Selection::Feed(w.a));
+        fixture.window.set_focused_panel(1);
+        fixture.window.set_selected_article_id(a1 as i32);
+        fixture.window.set_article_has_content(true);
+        let rows = sidebar_rows(&fixture.state.borrow());
+
+        open_feed_menu(&fixture, w.c);
+        crate::ui_test::click(&menu_item(&fixture.window, "Copy Feed URL"));
+
+        assert_eq!(pasted_text(), "https://c.example/feed");
+        assert!(open_menu_entries(&fixture.window).is_empty(), "no menu stays open");
+        let s = fixture.state.borrow();
+        assert_eq!((s.selected.clone(), s.selected_article), (Selection::Feed(w.a), Some(a1)));
+        assert_eq!(sidebar_rows(&s), rows);
+        let window = &fixture.window;
+        assert_eq!(window.get_selected_feed_id(), w.a as i32);
+        assert_eq!(window.get_focused_panel(), 1);
+        assert_eq!((window.get_selected_article_id(), window.get_article_has_content()), (a1 as i32, true));
+        assert_eq!(window.get_sync_message().sentence, "", "no message");
+        assert!(fixture.removal.borrow().is_none() && fixture.rename.borrow().is_none(), "no dialog");
+    }
+
+    #[test]
+    fn copy_feed_url_copies_the_stored_url_unchanged_from_both_entries() {
+        let mut s = test_state();
+        let url = "https://a.example/é/feed?token=a%20b&amp;x=1#top";
+        let feed = s.store.insert_feed(url, None).unwrap();
+        s.reload_sidebar();
+        s.select_feed(feed);
+        let fixture = context_fixture(s);
+        show_selection(&fixture.window, &Selection::Feed(feed));
+        let clear = || {
+            fixture.window.set_clipboard_text("cleared".into());
+            fixture.window.invoke_copy_clipboard_text();
+            assert_eq!(pasted_text(), "cleared");
+        };
+
+        fixture.click("Edit", "Copy Feed URL");
+        assert_eq!(pasted_text(), url);
+
+        clear();
+        open_feed_menu(&fixture, feed);
+        crate::ui_test::click(&menu_item(&fixture.window, "Copy Feed URL"));
+        assert_eq!(pasted_text(), url);
+    }
+
+    #[test]
+    fn a_feed_that_no_source_lists_leaves_the_clipboard_as_it_is() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        let fixture = menu_fixture(s);
+        fixture.window.invoke_copy_feed_url(w.a as i32);
+        assert_eq!(pasted_text(), "https://a.example/feed");
+
+        fixture.window.invoke_copy_feed_url(9999);
+
+        assert_eq!(pasted_text(), "https://a.example/feed");
     }
 
     #[test]
@@ -8323,9 +8425,9 @@ mod tests {
         assert_eq!(folder_of(&fixture.state.borrow(), w.a), Some(w.news));
     }
 
-    /// Clicks the three Edit items for a selection.
-    /// Returns how often each of the window callbacks ran: rename, remove feed, remove source.
-    fn edit_item_runs(selection: impl FnOnce(&mut AppState, i64)) -> [u32; 3] {
+    /// Clicks the four Edit items for a selection.
+    /// Returns how often each of the window callbacks ran: rename, remove feed, remove source, copy feed URL.
+    fn edit_item_runs(selection: impl FnOnce(&mut AppState, i64)) -> [u32; 4] {
         let mut s = test_state();
         let (local_feed, _) = two_unfiled_sources(&mut s);
         let folder_id = s.store.insert_folder("News").unwrap();
@@ -8333,7 +8435,11 @@ mod tests {
         s.reload_sidebar();
         selection(&mut s, local_feed);
         let window = crate::ui_test::new_window();
-        let runs: Rc<RefCell<[u32; 3]>> = Rc::default();
+        let runs: Rc<RefCell<[u32; 4]>> = Rc::default();
+        window.on_copy_feed_url({
+            let runs = runs.clone();
+            move |_| runs.borrow_mut()[3] += 1
+        });
         window.on_rename_selected_folder({
             let runs = runs.clone();
             move || runs.borrow_mut()[0] += 1
@@ -8349,7 +8455,7 @@ mod tests {
         ui_state::refresh(&window, &s);
         crate::ui_test::show(&window);
 
-        for item in ["Rename Folder…", "Remove Feed", "Remove Source"] {
+        for item in ["Rename Folder…", "Remove Feed", "Remove Source", "Copy Feed URL"] {
             crate::ui_test::click_menu_item(&window, "Edit", item);
         }
 
@@ -8361,12 +8467,12 @@ mod tests {
         let folder = |s: &AppState| {
             s.source_states[0].folder_states.iter().find(|f| f.folder.name == "News").unwrap().folder.id
         };
-        assert_eq!(edit_item_runs(|_, _| {}), [0, 0, 0]);
-        assert_eq!(edit_item_runs(|s, feed| s.select_feed(feed)), [0, 1, 0]);
-        assert_eq!(edit_item_runs(|s, _| s.select_folder(1, folder(s))), [1, 0, 0]);
-        assert_eq!(edit_item_runs(|s, _| s.select_folder(1, UNFILED_FOLDER_ID)), [0, 0, 0]);
-        assert_eq!(edit_item_runs(|s, _| s.select_source(source_ids(s)[1])), [0, 0, 1]);
-        assert_eq!(edit_item_runs(|s, _| s.select_source(1)), [0, 0, 0]);
+        assert_eq!(edit_item_runs(|_, _| {}), [0, 0, 0, 0]);
+        assert_eq!(edit_item_runs(|s, feed| s.select_feed(feed)), [0, 1, 0, 1]);
+        assert_eq!(edit_item_runs(|s, _| s.select_folder(1, folder(s))), [1, 0, 0, 0]);
+        assert_eq!(edit_item_runs(|s, _| s.select_folder(1, UNFILED_FOLDER_ID)), [0, 0, 0, 0]);
+        assert_eq!(edit_item_runs(|s, _| s.select_source(source_ids(s)[1])), [0, 0, 1, 0]);
+        assert_eq!(edit_item_runs(|s, _| s.select_source(1)), [0, 0, 0, 0]);
     }
 
     #[test]
@@ -15218,7 +15324,7 @@ mod tests {
             titles
         };
 
-        assert_eq!(entries_of(SidebarKind::Feed, f.w.a), ["Remove Feed", "Move to Folder"]);
+        assert_eq!(entries_of(SidebarKind::Feed, f.w.a), ["Remove Feed", "Move to Folder", "Copy Feed URL"]);
         assert_eq!(entries_of(SidebarKind::Folder, f.w.folder), ["Rename Folder…"]);
         assert!(entries_of(SidebarKind::Starred, 0).is_empty(), "the Starred row has no menu");
     }
@@ -18889,7 +18995,34 @@ mod tests {
             [on("Enter API Password…"), (SEPARATOR.to_string(), false), on("Remove Source")]
         );
         assert_eq!(entries(SidebarKind::Folder, r.folder), [off("Rename Folder…")]);
-        assert_eq!(entries(SidebarKind::Feed, r.feed), [off("Remove Feed"), off("Move to Folder")]);
+        assert_eq!(
+            entries(SidebarKind::Feed, r.feed),
+            [off("Remove Feed"), off("Move to Folder"), (SEPARATOR.to_string(), false), on("Copy Feed URL")]
+        );
+    }
+
+    #[test]
+    fn both_copy_feed_url_entries_copy_the_stored_url_of_a_freshrss_feed() {
+        let fx = sign_in_fixture();
+        connect_copy_feed_url(&fx.f.window, &fx.f.state);
+        let r = add_account(&fx.f);
+        let url = fx.f.state.borrow().listed_feed(r.feed).unwrap().url.clone();
+        fx.f.window.invoke_feed_selected(r.feed as i32);
+        ui_state::refresh(&fx.f.window, &fx.f.state.borrow());
+        assert!(fx.f.window.get_copy_feed_url_action().enabled);
+
+        fx.f.click("Edit", "Copy Feed URL");
+        assert_eq!(pasted_text(), url);
+
+        fx.f.window.set_clipboard_text("cleared".into());
+        fx.f.window.invoke_copy_clipboard_text();
+        let row = kind_row(&fx.f.state.borrow(), SidebarKind::Feed, r.source, r.feed);
+        ElementHandle::find_by_element_id(&fx.f.window, "FeedList::main-area")
+            .nth(row)
+            .unwrap()
+            .mock_single_click(slint::platform::PointerEventButton::Right);
+        crate::ui_test::click(&crate::ui_test::menu_entry(&fx.f.window, "Copy Feed URL"));
+        assert_eq!(pasted_text(), url);
     }
 
     #[test]
@@ -20127,12 +20260,33 @@ mod tests {
         open_feed_menu(&fixture, w.a);
         assert_eq!(
             open_menu_entries(&fixture.window),
-            [("Remove Feed".to_string(), false), ("Move to Folder".to_string(), true)]
+            [("Remove Feed".to_string(), false), ("Move to Folder".to_string(), true), ("Copy Feed URL".to_string(), true)]
         );
         crate::ui_test::close_menu(&fixture.window);
         let row = fixture.state.borrow().sidebar_row(SidebarKind::Source, second as i32, second as i32).unwrap();
         feed_row_area(&fixture.window, row).mock_single_click(slint::platform::PointerEventButton::Right);
         assert_eq!(open_menu_entries(&fixture.window), [("Remove Source".to_string(), false)]);
+    }
+
+    #[test]
+    fn both_copy_feed_url_entries_stay_enabled_while_a_sync_runs_and_a_send_runs() {
+        let mut s = test_state();
+        let w = move_world(&mut s);
+        s.select_feed(w.a);
+        let fixture = context_fixture(s);
+        for (sync_running, removal_sending) in [(true, false), (false, true)] {
+            {
+                let mut s = fixture.state.borrow_mut();
+                s.sync_running = sync_running;
+                s.removal_sending = removal_sending;
+                ui_state::refresh(&fixture.window, &s);
+            }
+            assert!(fixture.window.get_copy_feed_url_action().enabled);
+            open_feed_menu(&fixture, w.a);
+            let entries = open_menu_entries(&fixture.window);
+            assert!(entries.contains(&("Copy Feed URL".to_string(), true)), "{entries:?}");
+            crate::ui_test::close_menu(&fixture.window);
+        }
     }
 
     const REMOVED: &str = "The source is removed from R2S2. The server keeps the old state of these articles.";
